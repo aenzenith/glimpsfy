@@ -96,6 +96,7 @@ import * as annotations from "./annotations";
 import { read as readColor } from "../lib/color";
 import { cssColor, drawLens, ensureContext, hex, loadFrame, pixelAt } from "./frame";
 import { place, placeLoupe, type Placement, type Rect } from "./layout";
+import { keyLetter } from "../lib/key-letter";
 import { ACTIONS, TOOLS, WORKING_ACTIONS, actionForChord, toolForKey, toolIcon, type ActionId, type ToolId } from "./tools";
 import { uploadsAllowed } from "../lib/network";
 import FirstUploadDialog from "../upload/FirstUploadDialog.vue";
@@ -1338,7 +1339,7 @@ function scrollKey(e: KeyboardEvent): void {
     if (!e.repeat) void toggleAuto();
     return;
   }
-  if (command && !e.shiftKey && e.key.toLowerCase() === "z") {
+  if (command && !e.shiftKey && keyLetter(e) === "z") {
     e.preventDefault();
     void undoScroll();
   }
@@ -1865,7 +1866,7 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   // F turns beautify on or off for this capture at any moment, during a drag too; ⇧F is free.
-  if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && beautifiable.value) {
+  if (keyLetter(e) === "f" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && beautifiable.value) {
     e.preventDefault();
     beautify.toggle();
     return;
@@ -1929,13 +1930,13 @@ function onKeyDown(e: KeyboardEvent): void {
     return close();
   }
   // I before a selection picks a colour instead.
-  if (e.key.toLowerCase() === "i" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && mode.value === "idle" && heldElsewhere.value === null) {
+  if (keyLetter(e) === "i" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && mode.value === "idle" && heldElsewhere.value === null) {
     e.preventDefault();
     openPicker();
     return;
   }
   // M before a selection measures the frozen screen instead.
-  if (e.key.toLowerCase() === "m" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && mode.value === "idle" && heldElsewhere.value === null) {
+  if (keyLetter(e) === "m" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && mode.value === "idle" && heldElsewhere.value === null) {
     e.preventDefault();
     openRuler();
     return;
@@ -1973,7 +1974,7 @@ function onKeyDown(e: KeyboardEvent): void {
   }
   // ⌘ on macOS, where ⌃ has always worked too; Ctrl elsewhere, where the Windows key is the system's.
   const command = isMac() ? e.metaKey || e.ctrlKey : e.ctrlKey;
-  if (command && !e.shiftKey && e.key.toLowerCase() === "o") {
+  if (command && !e.shiftKey && keyLetter(e) === "o") {
     e.preventDefault();
     void handOff();
     return;
@@ -2020,7 +2021,7 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   if (command) {
-    const k = e.key.toLowerCase();
+    const k = keyLetter(e);
     if (k === "z") {
       e.preventDefault();
       if (e.shiftKey) annotations.redo();
@@ -2046,7 +2047,7 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   if (e.altKey) return;
-  const match = toolForKey(e.key);
+  const match = toolForKey(keyLetter(e));
   if (match) setTool(match.id);
 }
 

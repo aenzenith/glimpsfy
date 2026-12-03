@@ -12,6 +12,7 @@
 
 import { ref } from "vue";
 
+import { keyLetter } from "../lib/key-letter";
 import type { AnnotationDocument, AnnotationObject, BeautifyStyle, Color, MagnifyFactor, Point, Rect } from "../lib/annotate";
 import { textSize } from "./draw";
 import { boxTo, clamp, contains, frameOf, handlesOf, hits, moved, rectFrom, resized, snapAngle, type Handle } from "./geometry";
@@ -1263,7 +1264,7 @@ export class AnnotationEngine {
       this.deleteSelected();
       return true;
     }
-    if (command && !e.shiftKey && e.key.toLowerCase() === "d") {
+    if (command && !e.shiftKey && keyLetter(e) === "d") {
       this.duplicate();
       return true;
     }
@@ -1271,11 +1272,11 @@ export class AnnotationEngine {
       this.shift(object.id, e.key === "]" ? 1 : -1);
       return true;
     }
-    if (command && !e.shiftKey && e.key.toLowerCase() === "l") {
+    if (command && !e.shiftKey && keyLetter(e) === "l") {
       this.setLocked(object.id, !object.locked);
       return true;
     }
-    if (command && e.shiftKey && e.key.toLowerCase() === "h") {
+    if (command && e.shiftKey && keyLetter(e) === "h") {
       this.setHidden(object.id, !object.hidden);
       return true;
     }

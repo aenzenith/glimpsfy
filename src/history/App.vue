@@ -8,6 +8,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRe
 
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import GIcon from "../components/GIcon.vue";
+import { keyLetter } from "../lib/key-letter";
 import { capture_start } from "../lib/api/capture";
 import { ApiError, on } from "../lib/api/core";
 import {
@@ -874,7 +875,7 @@ function key(event: KeyboardEvent): void {
   if (sheet.value || combining.value || confirming.value || menu.value) return;
   const target = event.target as HTMLElement;
   const typing = target.matches("input:not([type=range]):not([type=checkbox]), textarea, select");
-  const k = event.key.toLowerCase();
+  const k = keyLetter(event);
   const cmd = commandHeld(event);
   const ids = selection.value.ids;
   const one = ids.length === 1 ? ids[0] : null;

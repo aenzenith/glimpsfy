@@ -20,6 +20,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, 
 
 import GIcon from "../components/GIcon.vue";
 import KeyCaps from "../components/KeyCaps.vue";
+import { keyLetter } from "../lib/key-letter";
 import { on } from "../lib/api/core";
 import { permissions_open_settings, permissions_request, permissions_status, type Permissions, type PermissionState } from "../lib/api/permissions";
 import {
@@ -738,7 +739,7 @@ function onKeyDown(event: KeyboardEvent): void {
     };
     if (can("windowCapture")) keys.w = "window";
     if (can("cameraBubble")) keys.c = event.shiftKey ? "cameraMenu" : "camera";
-    const id = keys[event.key.toLowerCase()];
+    const id = keys[keyLetter(event)];
     if (!id) return;
     event.preventDefault();
     void setupAction(id);

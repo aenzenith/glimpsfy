@@ -29,6 +29,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef
 
 import { TEXT_LAYER } from "../annotate/textLayer";
 import GIcon from "../components/GIcon.vue";
+import { keyLetter } from "../lib/key-letter";
 import { ocr_copy, type CodeResult, type OcrResult } from "../lib/api/ocr";
 import { app_open_url, window_open_settings } from "../lib/api/windows";
 import { language, t } from "../lib/i18n";
@@ -289,7 +290,7 @@ function onKeyDown(e: KeyboardEvent): void {
   };
   if (actions.onKey(e)) return take();
   if (e.altKey || !(e.metaKey || e.ctrlKey)) return;
-  const key = e.key.toLowerCase();
+  const key = keyLetter(e);
   if (key === "c" && !e.shiftKey) {
     const text = selectionText();
     if (!text) return;

@@ -8,6 +8,7 @@
 import { computed, onMounted, onUnmounted, onUpdated, ref, shallowRef } from "vue";
 
 import GIcon from "../../components/GIcon.vue";
+import { keyLetter } from "../../lib/key-letter";
 import type { LogicalRect, OverlayFrame } from "../../lib/api/capture";
 import { app_copy_text } from "../../lib/api/windows";
 import { t } from "../../lib/i18n";
@@ -153,7 +154,7 @@ function key(e: KeyboardEvent): boolean {
     return true;
   }
   if (commandHeld(e)) {
-    if (e.key.toLowerCase() !== "c" || e.shiftKey) return false;
+    if (keyLetter(e) !== "c" || e.shiftKey) return false;
     copy();
     return true;
   }
@@ -169,7 +170,7 @@ function key(e: KeyboardEvent): boolean {
     return true;
   }
   if (e.altKey) return false;
-  switch (e.key.toLowerCase()) {
+  switch (keyLetter(e)) {
     case "backspace":
     case "delete":
       if (!from) measures.value = measures.value.slice(0, -1);

@@ -8,6 +8,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from "vue";
 
 import GIcon from "../components/GIcon.vue";
+import { keyLetter } from "../lib/key-letter";
 import type { OverlayFrame } from "../lib/api/capture";
 import { color_copy, color_set_format, color_state } from "../lib/api/color";
 import {
@@ -298,13 +299,13 @@ function key(e: KeyboardEvent): boolean {
   // ⌘C on macOS, Ctrl+C elsewhere; the other modifier copies too, since nothing else takes C here.
   const command = e.metaKey || e.ctrlKey;
   if (command) {
-    if (e.key.toLowerCase() !== "c" && e.code !== "KeyC") return false;
+    if (keyLetter(e) !== "c" && e.code !== "KeyC") return false;
     if (compare.value) copyPair();
     else copyLive("stay");
     return true;
   }
   if (e.altKey) return false;
-  if (e.key.toLowerCase() === "x") {
+  if (keyLetter(e) === "x") {
     if (held.value) swapped.value = !swapped.value;
     return true;
   }

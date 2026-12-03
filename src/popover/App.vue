@@ -25,6 +25,7 @@ import TipWrap from "../components/TipWrap.vue";
 import Menu, { type MenuItem } from "../history/Menu.vue";
 import { copyable, mediaPath } from "../history/model";
 import { sendMenuItems } from "../history/send";
+import { keyLetter } from "../lib/key-letter";
 import {
   CAPTURE_COUNTDOWN,
   CAPTURE_INTERVAL,
@@ -1016,7 +1017,7 @@ function onKey(event: KeyboardEvent): void {
   }
 
   if (mod) {
-    const k = event.key.toLowerCase();
+    const k = keyLetter(event);
     // The form and a running series hide the picked capture, so its keys rest with it.
     const entry = formOpen.value || intervalNow.value ? null : selected.value;
     const offered = (id: ActId) => (entry && actionsFor(entry).some((a) => a.id === id) ? entry : null);

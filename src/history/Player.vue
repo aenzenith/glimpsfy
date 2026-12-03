@@ -4,6 +4,7 @@
 import { computed, ref } from "vue";
 
 import GIcon from "../components/GIcon.vue";
+import { keyLetter } from "../lib/key-letter";
 import { t } from "../lib/i18n";
 import { commandHeld } from "../lib/keys";
 import { formatDuration } from "./model";
@@ -38,7 +39,7 @@ function key(event: KeyboardEvent): void {
   if (event.key === " ") toggle();
   else if (event.key === "ArrowLeft") v.currentTime = Math.max(0, v.currentTime - 5);
   else if (event.key === "ArrowRight") v.currentTime = Math.min(length.value, v.currentTime + 5);
-  else if (event.key.toLowerCase() === "m" && !commandHeld(event)) mute();
+  else if (keyLetter(event) === "m" && !commandHeld(event)) mute();
   else return;
   event.preventDefault();
   event.stopPropagation();

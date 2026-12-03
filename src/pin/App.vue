@@ -16,6 +16,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import GIcon from "../components/GIcon.vue";
 import KeyCaps from "../components/KeyCaps.vue";
 import TipWrap from "../components/TipWrap.vue";
+import { keyLetter } from "../lib/key-letter";
 import type { LogicalRect } from "../lib/api/capture";
 import { onWindow } from "../lib/api/core";
 import {
@@ -376,7 +377,7 @@ function onKey(event: KeyboardEvent): void {
   }
   // ⌘ on macOS, where ⌃ has always worked too; Ctrl elsewhere, where the Windows key is the system's.
   const mod = isMac() ? event.metaKey || event.ctrlKey : event.ctrlKey;
-  const key = event.key.toLowerCase();
+  const key = keyLetter(event);
   let handled = true;
   if (mod && event.altKey && event.code === "KeyW") void closeAll();
   else if (mod && key === "l" && can("pinLock")) void toggleLock();

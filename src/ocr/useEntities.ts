@@ -9,6 +9,7 @@
 
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from "vue";
 
+import { keyLetter } from "../lib/key-letter";
 import type { Bounds, Entity, OcrResult } from "../lib/api/ocr";
 import { ocr_detect_entities } from "../lib/api/ocr";
 import { app_add_to_calendar, app_can_open_url, app_open_url } from "../lib/api/windows";
@@ -257,7 +258,7 @@ export function useEntities(o: Options) {
       active.value = active.value === "main" || mainOff ? "copy" : "main";
       return true;
     }
-    if (commandHeld(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") {
+    if (commandHeld(e) && !e.shiftKey && !e.altKey && keyLetter(e) === "c") {
       void run("copy");
       return true;
     }

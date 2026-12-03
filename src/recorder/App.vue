@@ -19,6 +19,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, 
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import GIcon from "../components/GIcon.vue";
 import TipWrap from "../components/TipWrap.vue";
+import { keyLetter } from "../lib/key-letter";
 import {
   onRecordExportProgress,
   onRecordTrim,
@@ -566,13 +567,13 @@ function onKeyDown(event: KeyboardEvent): void {
   const mod = isMac() ? event.metaKey || event.ctrlKey : event.ctrlKey;
   const inField = !!target?.closest("input, select, textarea");
   // ⇧⌘Z puts back the cut ⌘Z took away; inside a field both belong to the field's own text.
-  if (mod && !event.altKey && event.shiftKey && event.key.toLowerCase() === "z" && !inField) {
+  if (mod && !event.altKey && event.shiftKey && keyLetter(event) === "z" && !inField) {
     event.preventDefault();
     redo();
     return;
   }
   if (mod && !event.altKey && !event.shiftKey) {
-    const key = event.key.toLowerCase();
+    const key = keyLetter(event);
     // ⌘C copies the words selected in the Text panel while the panel has the focus.
     if (key === "c" && textPanel.value?.copySelection(target)) {
       event.preventDefault();
