@@ -369,8 +369,11 @@ fn a_delete_removes_what_it_was_asked_to_and_keeps_the_link_when_the_host_fails(
     let a = add_owned(&f, "a", NOW, true);
     let b = add_owned(&f, "b", NOW, true);
     f.store.set_pinned(&b.id, true).unwrap();
-    let report = f.store.clear().unwrap();
+    let running = add_owned(&f, "running", NOW, true);
+    let report = f.store.clear(std::slice::from_ref(&running.id)).unwrap();
     assert_eq!(report.removed(), vec![a.id.clone()]);
+    assert_eq!(report.kept(), vec![running.id.clone()]);
+    assert!(f.store.get(&running.id).is_ok() && running.file.as_ref().unwrap().exists());
     assert!(a.saved_path.as_ref().unwrap().exists() && f.trash.moved.lock().unwrap().is_empty());
     assert!(f.store.get(&b.id).is_ok() && b.file.as_ref().unwrap().exists());
 }
@@ -654,7 +657,7 @@ fn search_finds_turkish_text_by_any_i_and_forgets_deleted_entries() {
     assert_eq!(f.store.search("istanbul", &HistoryQuery::default()).unwrap().total, 0);
     f.store.sweep(NOW, Retention::Days7, SweepOptions::default()).unwrap();
     f.store.set_pinned(&keyboard.id, true).unwrap();
-    f.store.clear().unwrap();
+    f.store.clear(&[]).unwrap();
     assert_eq!(ids(&f.store.search("ışık", &HistoryQuery::default()).unwrap()), vec!["Klavye".to_string()]);
     for gone in [&invoice, &red, &lights] {
         assert!(f.store.get(&gone.id).is_err());

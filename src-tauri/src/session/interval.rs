@@ -40,7 +40,7 @@ use glimpsfy_capture::{
 use glimpsfy_history::{EntryDisplay, EntryId, EntryKind, EntrySource, NewEntry, PixelSize, SeriesFrame};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::capture::{events::INTERVAL, CaptureMode, CloseReason, IntervalState, Selection};
+use crate::commands::capture::{events::INTERVAL, CloseReason, IntervalState, Selection};
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
 use crate::settings::{IntervalEnd, IntervalPlan, IntervalTarget, Output, WindowBackground};
 use crate::windows::{SeriesStop, Toast, ToastKind};
@@ -55,8 +55,6 @@ const STALL_AFTER: u32 = 5;
 const QUEUE: usize = 2;
 /// The history's card follows the newest frame at most this often.
 const THUMBNAIL_EVERY: Duration = Duration::from_secs(2);
-/// An area series waits this long for its selection; an older plan is not used.
-const AREA_WAIT: Duration = Duration::from_secs(30);
 
 /// What a running series takes each tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,8 +93,6 @@ static RUN: Mutex<Option<Run>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The last series, which the stalled toast's Restart takes again.
 static LAST: Mutex<Option<(IntervalPlan, Target, About)>> = Mutex::new(None);
-/// The plan of an area series whose overlay is opening; `capture_frozen` takes it.
-static AREA: Mutex<Option<(IntervalPlan, Instant)>> = Mutex::new(None);
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
@@ -119,9 +115,22 @@ pub fn is_running() -> bool {
     lock(&RUN).is_some()
 }
 
-/// The plan an area capture opening now belongs to, if an interval series asked for it.
-pub(crate) fn take_area_plan() -> Option<IntervalPlan> {
-    lock(&AREA).take().filter(|(_, at)| at.elapsed() < AREA_WAIT).map(|(plan, _)| plan)
+/// Held while a series adds its entry and publishes the id, and while Clear history reads the id
+/// and removes. Without it Clear could read no id, the entry could land, and Clear's removal would
+/// take it, which stops the series.
+static ENTRY: Mutex<()> = Mutex::new(());
+
+/// Runs Clear history's removal with the entry the running series adds its frames to, which it
+/// leaves alone; no series opens its entry meanwhile.
+pub(crate) fn clearing<T>(clear: impl FnOnce(Option<EntryId>) -> T) -> T {
+    let _entry = lock(&ENTRY);
+    clear(lock(&RUN).as_ref().and_then(|run| run.state.entry_id.clone()))
+}
+
+/// Adds a series' entry and publishes its id as one step, as `clearing` sees it.
+fn opening_entry<T>(open: impl FnOnce() -> T) -> T {
+    let _entry = lock(&ENTRY);
+    open()
 }
 
 /// ⌥⇧⌘K and the menu: stops the series that runs, or starts one with the plan of Settings.
@@ -168,11 +177,8 @@ pub fn start(app: &AppHandle, plan: Option<IntervalPlan>) -> CommandResult<Inter
             if super::delay::is_running() || !state.sessions.is_idle() {
                 return Err(CommandError::new(ErrorCode::Busy, "another capture is open"));
             }
-            *lock(&AREA) = Some((plan, Instant::now()));
-            if let Err(error) = super::start_now(app, CaptureMode::Area, Instant::now()) {
-                *lock(&AREA) = None;
-                return Err(error);
-            }
+            // The plan travels with this one capture, so a capture that fails takes it along.
+            super::start_area_series(app, plan, Instant::now())?;
             Ok(self::state())
         }
         IntervalTarget::Window => {
@@ -745,7 +751,16 @@ impl Writer {
             series_interval_ms: Some(self.plan.every_seconds as u64 * 1000),
             ..NewEntry::default()
         };
-        match crate::commands::history::record_series(&self.app, new) {
+        let (app, generation) = (&self.app, self.generation);
+        let recorded = opening_entry(|| {
+            let recorded = crate::commands::history::record_series(app, new);
+            if let Ok(Some(entry)) = &recorded {
+                let id = entry.id.clone();
+                update(app, generation, |s| s.entry_id = Some(id));
+            }
+            recorded
+        });
+        match recorded {
             Ok(Some(entry)) => {
                 self.entry = Some(entry.id);
                 for row in std::mem::take(&mut self.waiting) {
@@ -774,5 +789,62 @@ impl Writer {
             }
             Err(error) => trace::log(format!("[glimpsfy] a series frame was not recorded: {}", error.message)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use glimpsfy_history::{HistoryPaths, HistoryStore, OwnFile, Trash};
+
+    use super::*;
+
+    struct NoTrash;
+
+    impl Trash for NoTrash {
+        fn trash(&self, _: &Path) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn clear_history_keeps_a_series_entry_that_opens_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(HistoryStore::open(HistoryPaths::new(dir.path()), Arc::new(NoTrash)).unwrap());
+        let folder = dir.path().to_path_buf();
+        let entry = move |kind, name: &str| NewEntry {
+            kind: Some(kind),
+            name: name.into(),
+            saved_path: (kind == EntryKind::Series).then(|| folder.clone()),
+            series_interval_ms: (kind == EntryKind::Series).then_some(5000),
+            ..NewEntry::default()
+        };
+        let other = store.add(entry(EntryKind::Screenshot, "other"), OwnFile::None).unwrap();
+        let idle = Run { generation: 0, stop: Arc::new(AtomicBool::new(false)), state: IntervalState::default() };
+        *lock(&RUN) = Some(idle);
+
+        let (added, heard) = mpsc::channel();
+        let writer = {
+            let store = store.clone();
+            thread::spawn(move || {
+                opening_entry(|| {
+                    let series = store.add(entry(EntryKind::Series, "series"), OwnFile::None).unwrap();
+                    added.send(()).unwrap();
+                    // Clear history would read no id and take the row here, if it did not wait.
+                    thread::sleep(Duration::from_millis(200));
+                    lock(&RUN).as_mut().unwrap().state.entry_id = Some(series.id.clone());
+                    series.id
+                })
+            })
+        };
+        heard.recv().unwrap();
+        let report = clearing(|running| store.clear(&running.into_iter().collect::<Vec<_>>())).unwrap();
+        let series = writer.join().unwrap();
+        *lock(&RUN) = None;
+
+        assert_eq!(report.removed(), vec![other.id]);
+        assert_eq!(report.kept(), vec![series.clone()]);
+        assert!(store.get(&series).is_ok());
     }
 }

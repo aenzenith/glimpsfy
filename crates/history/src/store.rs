@@ -883,18 +883,22 @@ impl HistoryStore {
     }
 
     /// Removes every entry that is not pinned, with the files it owns. Files the user saved and
-    /// hosted copies stay.
-    pub fn clear(&self) -> Result<DeleteReport> {
+    /// hosted copies stay. The entries in `keep` stay too, such as a series that is still being
+    /// taken, and the report lists them as kept.
+    pub fn clear(&self, keep: &[EntryId]) -> Result<DeleteReport> {
         let entries = self.select("e.pinned = 0", &[])?;
-        self.remove(
-            entries
+        let (kept, doomed): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| keep.contains(&e.id));
+        let mut report = self.remove(
+            doomed
                 .into_iter()
                 .map(|e| {
                     let id = e.id.clone();
                     (e, DeleteOutcome::new(id))
                 })
                 .collect(),
-        )
+        )?;
+        report.outcomes.extend(kept.into_iter().map(|e| DeleteOutcome::new(e.id)));
+        Ok(report)
     }
 
     /// Removes the unpinned entries created before [`Retention::cutoff_ms`], with the files they

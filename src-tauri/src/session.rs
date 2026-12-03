@@ -388,19 +388,19 @@ pub fn start_from_menu(app: &AppHandle, mode: CaptureMode) {
 /// Runs `mode` now, without a delay.
 pub fn start_now(app: &AppHandle, mode: CaptureMode, at: Instant) -> CommandResult<()> {
     match mode {
-        CaptureMode::Area | CaptureMode::AreaDelayed => start_overlay(app, CaptureMode::Area, at, false),
+        CaptureMode::Area | CaptureMode::AreaDelayed => start_overlay(app, CaptureMode::Area, at, false, None),
         CaptureMode::Window
         | CaptureMode::CopyText
         | CaptureMode::Ruler
         | CaptureMode::PickColor
-        | CaptureMode::ScrollCapture => start_overlay(app, mode, at, false),
+        | CaptureMode::ScrollCapture => start_overlay(app, mode, at, false, None),
         CaptureMode::Display => start_direct(app, Direct::Display, at),
         CaptureMode::AllDisplays => start_direct(app, Direct::AllDisplays, at),
         CaptureMode::RepeatLastArea => {
             let last = *app.state::<AppState>().sessions.last_area.lock().unwrap_or_else(|p| p.into_inner());
             match last {
                 Some(area) => start_direct(app, Direct::Repeat(area), at),
-                None => start_overlay(app, CaptureMode::Area, at, false),
+                None => start_overlay(app, CaptureMode::Area, at, false, None),
             }
         }
     }
@@ -408,7 +408,12 @@ pub fn start_now(app: &AppHandle, mode: CaptureMode, at: Instant) -> CommandResu
 
 /// The area capture of the measurement loop and the old entry point.
 pub fn start_area(app: &AppHandle, at: Instant, auto: bool) -> CommandResult<()> {
-    start_overlay(app, CaptureMode::Area, at, auto)
+    start_overlay(app, CaptureMode::Area, at, auto, None)
+}
+
+/// The area capture whose selection starts an interval series with `plan`.
+pub(crate) fn start_area_series(app: &AppHandle, plan: settings::IntervalPlan, at: Instant) -> CommandResult<()> {
+    start_overlay(app, CaptureMode::Area, at, false, Some(plan))
 }
 
 /// Whether a capture is open or being taken, closing an open one that is stuck.
@@ -469,7 +474,13 @@ fn permitted(app: &AppHandle, synthetic: bool) -> CommandResult<()> {
     Err(CommandError::new(ErrorCode::PermissionDenied, "screen recording permission is missing"))
 }
 
-fn start_overlay(app: &AppHandle, mode: CaptureMode, at: Instant, auto: bool) -> CommandResult<()> {
+fn start_overlay(
+    app: &AppHandle,
+    mode: CaptureMode,
+    at: Instant,
+    auto: bool,
+    interval: Option<settings::IntervalPlan>,
+) -> CommandResult<()> {
     let Some(generation) = claim(app) else {
         return Ok(());
     };
@@ -482,7 +493,7 @@ fn start_overlay(app: &AppHandle, mode: CaptureMode, at: Instant, auto: bool) ->
     windows::prewarm_overlays(app);
     let app = app.clone();
     let spawned = thread::Builder::new().name("glimpsfy-capture".into()).spawn(move || {
-        let result = capture_frozen(&app, mode, at, synthetic, auto);
+        let result = capture_frozen(&app, mode, at, synthetic, auto, interval);
         if is_claimed(&app, generation) {
             match result {
                 Ok(session) => publish(&app, session),
@@ -515,6 +526,7 @@ fn capture_frozen(
     at: Instant,
     synthetic: bool,
     auto: bool,
+    interval: Option<settings::IntervalPlan>,
 ) -> Result<CaptureSession, CaptureError> {
     let state = app.state::<AppState>();
     let settings = state.settings.get();
@@ -558,7 +570,6 @@ fn capture_frozen(
     let pointer = pointer();
     let pointer_display = displays.iter().find(|d| d.frame.contains(pointer)).map(|d| d.id);
     let front = front_window(&all_windows);
-    let interval = if mode == CaptureMode::Area { interval::take_area_plan() } else { None };
     let agent = if mode == CaptureMode::Area && interval.is_none() { crate::agents::take_pick() } else { None };
 
     let entries = frames
@@ -752,7 +763,7 @@ fn start_direct(app: &AppHandle, kind: Direct, at: Instant) -> CommandResult<()>
             }
             Ok(None) => {
                 trace::log("[glimpsfy] the last area's display is gone or resized; an area capture starts instead");
-                if let Err(error) = start_overlay(&app, CaptureMode::Area, at, false) {
+                if let Err(error) = start_overlay(&app, CaptureMode::Area, at, false, None) {
                     windows::toast_failure(&app, None, &error);
                 }
             }

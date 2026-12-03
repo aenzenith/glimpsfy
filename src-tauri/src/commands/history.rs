@@ -1345,10 +1345,14 @@ pub async fn history_rename(app: AppHandle, entry_id: EntryId, name: String) -> 
     Ok(entry)
 }
 
-/// Removes every entry that is not pinned. Files the user saved and hosted copies stay.
+/// Removes every entry that is not pinned. Files the user saved and hosted copies stay, and so
+/// does the series an interval capture is still adding to, which would otherwise stop.
 #[tauri::command]
 pub async fn history_clear(app: AppHandle) -> CommandResult<DeleteReport> {
-    let report = with_store(&app, |store| store.clear()).await?;
+    let report = with_store(&app, |store| {
+        crate::session::interval::clearing(|running| store.clear(&running.into_iter().collect::<Vec<EntryId>>()))
+    })
+    .await?;
     trace::log(format!("[glimpsfy] history: cleared {} entries", report.removed().len()));
     announce(&app, &report).await;
     Ok(report)
@@ -1567,10 +1571,11 @@ pub async fn history_export(app: AppHandle, entry_ids: Vec<EntryId>) -> CommandR
             let stem = file_stem_of(&app, &entry);
             // The shared writer cuts a long name to what a file system takes and claims the name
             // in the same step as it creates the file, so a file made meanwhile is never replaced.
-            match crate::output::copy_picked(&folder.join(format!("{stem}.{extension}")), &source) {
+            // Not `copy_picked`: exporting into the capture's own folder is a copy too, which gets " (2)".
+            match crate::output::copy_named(&folder, &stem, &extension, &source) {
                 Ok(_) => report.exported += 1,
                 Err(error) => {
-                    trace::log(format!("[glimpsfy] history: {} was not exported: {}", entry.id, error.message));
+                    trace::log(format!("[glimpsfy] history: {} was not exported: {error}", entry.id));
                     report.skipped.push(entry.id);
                 }
             }

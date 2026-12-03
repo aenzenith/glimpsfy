@@ -49,7 +49,9 @@ use crate::settings::{HistoryRetention, ImageFormat, Output, RetinaScale};
 use crate::windows::{Toast, ToastKind};
 use crate::{events, session, trace, windows, AppState};
 
-pub use naming::{file_stem, file_stem_titled, first_line, save_named, save_unique, save_unique_titled, Naming};
+pub use naming::{
+    copy_named, file_stem, file_stem_titled, first_line, save_named, save_unique, save_unique_titled, Naming,
+};
 pub(crate) use platform::bring_forward;
 
 /// The toast's thumbnail fits in this many pixels (2× its 64 × 44 point slot).
