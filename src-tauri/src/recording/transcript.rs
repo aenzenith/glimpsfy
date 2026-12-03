@@ -128,11 +128,25 @@ fn fingerprint(known: &Known) -> Fingerprint {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
+    // The length is the container's own: a take counts to the end of its video and the history
+    // measures the file, and the two need not agree.
+    let measured = glimpsfy_record::platform::inspect(&known.result.path).ok().map(|i| i.duration_ms);
     Fingerprint {
         bytes: meta.map(|m| m.len()).unwrap_or(known.result.file_bytes),
-        duration_ms: known.result.duration_ms,
+        duration_ms: measured.unwrap_or(known.result.duration_ms),
         modified_ms,
     }
+}
+
+/// How far the lengths of one file may differ: transcripts written before the length was measured
+/// hold the take's own count.
+const LENGTH_SLACK_MS: u64 = 1000;
+
+/// Whether a transcript with the fingerprint `saved` is still the text of the file `now`.
+fn belongs(saved: &Fingerprint, now: &Fingerprint) -> bool {
+    saved.bytes == now.bytes
+        && saved.modified_ms == now.modified_ms
+        && saved.duration_ms.abs_diff(now.duration_ms) <= LENGTH_SLACK_MS
 }
 
 fn read(path: &Path) -> Option<Transcript> {
@@ -155,7 +169,8 @@ fn saved(app: &AppHandle, known: &Known) -> CommandResult<Option<Transcript>> {
             let _ = std::fs::rename(&take, &path);
         }
     }
-    Ok(read(&path).filter(|t| t.fingerprint == fingerprint(known)))
+    let now = fingerprint(known);
+    Ok(read(&path).filter(|t| belongs(&t.fingerprint, &now)))
 }
 
 pub fn get(app: &AppHandle, id: &RecordingId) -> CommandResult<TranscriptState> {
@@ -303,7 +318,7 @@ fn run(
     let path = path_of(app, &key(known))?;
     let fingerprint = fingerprint(known);
     // A new reading of the same file (another language) keeps the cuts the user made.
-    let cuts = read(&path).filter(|t| t.fingerprint == fingerprint).map(|t| t.cuts).unwrap_or_default();
+    let cuts = read(&path).filter(|t| belongs(&t.fingerprint, &fingerprint)).map(|t| t.cuts).unwrap_or_default();
     let transcript = Transcript {
         version: glimpsfy_speech::TRANSCRIPT_VERSION,
         fingerprint,
@@ -521,5 +536,20 @@ fn sweep(app: &AppHandle) {
     }
     if removed > 0 {
         trace::log(format!("[glimpsfy] speech: removed {removed} transcript(s) no recording opens"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A transcript that stops matching its file is written over, with the user's corrections.
+    #[test]
+    fn a_transcript_survives_a_slightly_different_length_but_not_a_changed_file() {
+        let saved = Fingerprint { bytes: 10, duration_ms: 5_000, modified_ms: 7 };
+        assert!(belongs(&saved, &Fingerprint { duration_ms: 5_001, ..saved }));
+        assert!(!belongs(&saved, &Fingerprint { duration_ms: 7_000, ..saved }));
+        assert!(!belongs(&saved, &Fingerprint { bytes: 11, ..saved }));
+        assert!(!belongs(&saved, &Fingerprint { modified_ms: 8, ..saved }));
     }
 }

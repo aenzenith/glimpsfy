@@ -237,6 +237,7 @@ struct Shared {
     writers: Arc<dyn WriterFactory>,
     on_fault: Arc<dyn Fn(&RecordingId) + Send + Sync>,
     /// Host time from which buffers belong to the take; 0 while the countdown runs.
+    free_bytes: FreeBytes,
     armed_at: AtomicU64,
     muted: AtomicBool,
     microphone_level: AtomicU32,
@@ -254,6 +255,8 @@ struct Fault {
     message: String,
     disk_full: bool,
 }
+
+type FreeBytes = Arc<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
 
 struct Inner {
     timeline: Timeline,
@@ -293,6 +296,25 @@ impl Shared {
 
     fn track_of(&self, kind: TrackKind) -> Option<usize> {
         self.tracks.iter().position(|&k| k == kind)
+    }
+
+    /// Every [`DISK_CHECK_NS`] of media time, ends the take while there is still room to
+    /// finish its file. Gives the lock back when the take goes on.
+    fn check_disk<'a>(&self, mut inner: MutexGuard<'a, Inner>, media: u64) -> Option<MutexGuard<'a, Inner>> {
+        if media.saturating_sub(inner.last_disk_check) < DISK_CHECK_NS {
+            return Some(inner);
+        }
+        inner.last_disk_check = media;
+        let folder = self.path.parent().unwrap_or(Path::new("/"));
+        match (self.free_bytes)(folder) {
+            Ok(free) if free < files::LOW_DISK_BYTES => {
+                inner.closed = true;
+                drop(inner);
+                self.set_fault("io", format!("only {free} bytes are free"), true);
+                None
+            }
+            _ => Some(inner),
+        }
     }
 
     fn append_audio(&self, inner: &mut Inner, track: usize, position: u64, samples: &[f32]) {
@@ -365,17 +387,7 @@ impl StreamSink for Sink {
                 return;
             }
         }
-        if media.saturating_sub(inner.last_disk_check) >= DISK_CHECK_NS {
-            inner.last_disk_check = media;
-            let folder = shared.path.parent().unwrap_or(Path::new("/"));
-            if let Ok(free) = files::free_bytes(folder) {
-                if free < files::LOW_DISK_BYTES {
-                    inner.closed = true;
-                    drop(inner);
-                    shared.set_fault("io", format!("only {free} bytes are free"), true);
-                }
-            }
-        }
+        shared.check_disk(inner, media);
     }
 
     fn audio(&self, buffer: AudioBuffer) {
@@ -391,11 +403,13 @@ impl StreamSink for Sink {
         if !shared.armed(buffer.timestamp) {
             return;
         }
-        let mut inner = lock(&shared.inner);
+        let inner = lock(&shared.inner);
         if inner.closed || inner.writer.is_none() {
             return;
         }
         let Some(media) = inner.timeline.map(buffer.timestamp) else { return };
+        // A still screen sends no frames, so the sound has to watch the disk as well.
+        let Some(mut inner) = shared.check_disk(inner, media) else { return };
         let mut samples = inner.conformers[source].conform(&buffer.samples, buffer.channels, buffer.sample_rate);
         if muted {
             // Muting keeps the timeline: the microphone's track goes on, silent.
@@ -520,12 +534,18 @@ struct Inside {
 /// (`begin`, `stop`, `discard`, `finish_fault`) run on a worker thread in the app.
 pub struct Recorder {
     env: Env,
+    /// [`files::free_bytes`], replaced by the tests that fill the disk.
+    free_bytes: FreeBytes,
     inside: Mutex<Inside>,
 }
 
 impl Recorder {
     pub fn new(env: Env) -> Recorder {
-        Recorder { env, inside: Mutex::new(Inside { machine: Machine::new(), take: None, resume_on_keep: false }) }
+        Recorder {
+            env,
+            free_bytes: Arc::new(files::free_bytes),
+            inside: Mutex::new(Inside { machine: Machine::new(), take: None, resume_on_keep: false }),
+        }
     }
 
     pub fn state(&self) -> RecordingState {
@@ -600,7 +620,7 @@ impl Recorder {
     fn open(&self, id: RecordingId, config: RecordingConfig, path: PathBuf, own: &OwnWindows) -> Result<Take> {
         let folder = path.parent().unwrap_or(Path::new("/"));
         std::fs::create_dir_all(folder)?;
-        let free = files::free_bytes(folder)?;
+        let free = (self.free_bytes)(folder)?;
         if free < files::LOW_DISK_BYTES {
             return Err(RecordError::DiskFull { path: folder.to_path_buf(), free_bytes: free });
         }
@@ -622,6 +642,7 @@ impl Recorder {
             tracks,
             writers: self.env.writers.clone(),
             on_fault: self.env.on_fault.clone(),
+            free_bytes: self.free_bytes.clone(),
             armed_at: AtomicU64::new(0),
             muted: AtomicBool::new(false),
             microphone_level: AtomicU32::new(0),
@@ -1195,5 +1216,37 @@ mod tests {
         }
         assert_eq!(rig.streams.running.load(Ordering::SeqCst), 0);
         assert_eq!(rig.files(), vec!["early.mp4"]);
+    }
+
+    /// A still screen sends no frames: the sound alone has to notice a filling disk, while the
+    /// file can still be finished.
+    #[test]
+    fn sound_alone_saves_the_take_before_the_disk_is_full() {
+        let mut rig = rig();
+        let free = Arc::new(AtomicU64::new(u64::MAX));
+        let probe = free.clone();
+        rig.recorder.free_bytes = Arc::new(move |_| Ok(probe.load(Ordering::SeqCst)));
+        let mut config = config(rig.dir.path());
+        config.audio.system = true;
+        let path = rig.dir.path().join("still.mp4");
+        rig.recorder.begin(RecordingId("still".into()), config, path, &OwnWindows::default()).unwrap();
+        rig.recorder.go().unwrap();
+        rig.frames(1);
+        free.store(0, Ordering::SeqCst);
+        let timestamp = HostTime(rig.clock.0.fetch_add(3_000_000_000, Ordering::SeqCst) + 3_000_000_000);
+        lock(&rig.streams.sink).as_ref().unwrap().audio(AudioBuffer {
+            source: AudioSource::System,
+            timestamp,
+            sample_rate: 48_000,
+            channels: 2,
+            samples: vec![0.0; 960],
+        });
+        assert_eq!(rig.faults.load(Ordering::SeqCst), 1);
+        match rig.recorder.finish_fault() {
+            Some(RecordingOutcome::Saved { result }) => {
+                assert_eq!(result.stopped_because, Some(StopReason::DiskFull))
+            }
+            other => panic!("expected a saved take, got {other:?}"),
+        }
     }
 }

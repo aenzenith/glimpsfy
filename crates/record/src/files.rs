@@ -1,8 +1,13 @@
 //! The files a recording writes: free names, a rename that never replaces a file, free disk
 //! space, and the hidden working files an export writes before it takes its final name.
 
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 /// Below this much free space a recording does not start, and a running one stops while the
 /// file can still be finished.
@@ -21,12 +26,43 @@ fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
+/// Marks the working files as Glimpsfy's own, for [`remove_stale_parts`].
+const PART_MARK: &str = ".glimpsfy-";
+
+/// A random number drawn once per run, which names the run's working files. A process id would
+/// not do: after a crash a new run can get the same one back and meet the old run's files.
+fn run_nonce() -> u64 {
+    static NONCE: OnceLock<u64> = OnceLock::new();
+    *NONCE.get_or_init(|| RandomState::new().hash_one(std::process::id()))
+}
+
 /// A hidden working path next to `final_path`, which an export writes first; the dot keeps it
-/// out of Finder and the `.part` tells a person what it is if they see it.
+/// out of Finder and the `.part` tells a person what it is if they see it. Every call names a
+/// new file, so one an earlier run left behind is never in the way.
 pub fn part_path(final_path: &Path, job: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = final_path.parent().unwrap_or(Path::new("."));
     let name = final_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    dir.join(format!(".{name}.{job}.part"))
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(".{name}.{job}{PART_MARK}{:016x}-{n}.part", run_nonce()))
+}
+
+/// Removes the working files in `dir` that a run which died left behind and nothing has written
+/// to for `age`. Only the names [`part_path`] makes are touched.
+pub fn remove_stale_parts(dir: &Path, age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let run = name.strip_suffix(".part").and_then(|n| n.rsplit_once(PART_MARK)).map(|(_, run)| run);
+        let ours = name.starts_with('.')
+            && run.and_then(|r| r.split_once('-')).is_some_and(|(nonce, n)| {
+                u64::from_str_radix(nonce, 16).is_ok_and(|nonce| nonce != run_nonce()) && n.parse::<u64>().is_ok()
+            });
+        let stale = entry.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
+        if ours && stale.and_then(|t| t.elapsed().ok()).is_some_and(|idle| idle >= age) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Moves `from` to `to` only if no file has the name `to`; refuses with `AlreadyExists`

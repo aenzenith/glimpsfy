@@ -164,8 +164,9 @@ impl<W: Write> GifEncoder<W> {
             cur.copy_from_slice(next);
         }
 
+        let first = delay.min(u16::MAX as u64) as u16;
         let frame = gif::Frame {
-            delay: delay.min(u16::MAX as u64) as u16,
+            delay: first,
             dispose: gif::DisposalMethod::Keep,
             transparent: Some(TRANSPARENT),
             left: x0 as u16,
@@ -177,7 +178,25 @@ impl<W: Write> GifEncoder<W> {
             ..gif::Frame::default()
         };
         self.encoder.write_frame(&frame).map_err(gif_error)?;
-        self.written_cs += delay;
+        self.written_cs += u64::from(first);
+        // One frame holds at most 655.35 s; frames that draw nothing carry the rest.
+        let mut rest = delay - u64::from(first);
+        while rest > 0 {
+            let part = rest.min(u16::MAX as u64) as u16;
+            let blank = gif::Frame {
+                delay: part,
+                dispose: gif::DisposalMethod::Keep,
+                transparent: Some(0),
+                width: 1,
+                height: 1,
+                palette: Some(vec![0; 6]),
+                buffer: std::borrow::Cow::Borrowed(&[0]),
+                ..gif::Frame::default()
+            };
+            self.encoder.write_frame(&blank).map_err(gif_error)?;
+            self.written_cs += u64::from(part);
+            rest -= u64::from(part);
+        }
 
         let shown = self.shown.get_or_insert_with(|| rgba.to_vec());
         for y in 0..bh {

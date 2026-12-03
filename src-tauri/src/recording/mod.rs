@@ -228,6 +228,9 @@ pub fn setup(app: &AppHandle) {
         quitting: Mutex::new(None),
     });
     transcript::setup(app);
+    // An export that died with the app left its hidden working file in the folder.
+    let recordings = app.state::<AppState>().settings.get().recording.recordings_folder.clone();
+    std::thread::spawn(move || glimpsfy_record::files::remove_stale_parts(&recordings, Duration::from_secs(24 * 3600)));
     // A poster is read only in the run that wrote it, so an earlier run's posters serve no one.
     if let Some(dir) = poster_dir(app) {
         let started = std::time::SystemTime::now();
