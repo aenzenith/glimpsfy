@@ -270,6 +270,9 @@ pub enum ToastKind {
     /// Open clipboard in editor or Pin clipboard to screen found no image on the clipboard
     /// (`clipboard.rs`); an amber toast that says to copy one.
     ClipboardEmpty,
+    /// `settings.json` could not be read at launch: the app runs on the defaults and saves no
+    /// setting. It stays until dismissed.
+    SettingsUnreadable,
 }
 
 /// Why an interval series stopped before its end, for a `SeriesStopped` toast.

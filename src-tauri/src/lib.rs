@@ -159,6 +159,16 @@ pub fn run() {
             app.manage(update::Update::new(&handle));
             update::Update::start(&handle);
 
+            // A settings file that could not be read is said once the toast page has had time to
+            // load, since an event sent before it listens is lost.
+            if app.state::<AppState>().settings.unreadable() {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    windows::toast(&handle, None, windows::Toast::new(windows::ToastKind::SettingsUnreadable));
+                });
+            }
+
             // ScreenCaptureKit's first call is slow; pay it now, off the main thread.
             std::thread::spawn(move || backend.prepare());
 

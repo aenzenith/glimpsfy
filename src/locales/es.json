@@ -131,6 +131,8 @@
   "toast.subjects.one": "{n} sujeto · PNG transparente",
   "toast.subjects.other": "{n} sujetos · PNG transparente",
   "toast.saved": "Guardado en {folder}.",
+  "toast.settingsUnreadable": "No se pudieron leer los ajustes.",
+  "toast.settingsUnreadableBody": "Glimpsfy funciona con los valores predeterminados y no guarda cambios. Revisa los permisos de settings.json y vuelve a abrir la aplicación.",
   "toast.failed": "La captura falló.",
   "toast.showInFinder": "Mostrar en el Finder",
   "toast.showInFinder@windows": "Mostrar en el Explorador de archivos",

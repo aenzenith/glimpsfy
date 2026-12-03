@@ -583,7 +583,7 @@ pub struct Output {
     /// in the save folder) to the Trash. Off, the saved files are the user's and stay.
     pub trash_saved_files: bool,
     /// The apps of Send to app, in the order of the send list, whose digits 1–9 follow it.
-    pub send_targets: Vec<SendTarget>,
+    pub send_targets: Vec<Kept<SendTarget>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -610,6 +610,20 @@ pub struct SendTarget {
     /// The app's name when it was added, shown while the app is not installed.
     pub name: String,
     pub paste: SendPaste,
+    /// Fields a newer Glimpsfy gave the entry, kept as they are.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Output {
+    /// The targets this version reads, in their order; one a newer version wrote stays in the
+    /// file without being offered.
+    pub fn offered_targets(&self) -> impl Iterator<Item = &SendTarget> {
+        self.send_targets.iter().filter_map(|item| match item {
+            Kept::Known(target) => Some(target),
+            Kept::Other(_) => None,
+        })
+    }
 }
 
 impl Default for Output {
@@ -1099,6 +1113,20 @@ pub struct SettingsStore {
     path: PathBuf,
     current: RwLock<Settings>,
     secrets: SecretFields,
+    /// The file is there but could not be read or set aside, so no save may replace it.
+    unreadable: bool,
+}
+
+/// Moves a file that is not settings out of the way, under a name no earlier backup has.
+fn set_aside(path: &Path) -> std::io::Result<()> {
+    let mut n = 1u32;
+    loop {
+        let name = if n == 1 { "settings.corrupt.json".to_string() } else { format!("settings.corrupt-{n}.json") };
+        match glimpsfy_record::files::rename_no_replace(path, &path.with_file_name(name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            other => return other,
+        }
+    }
 }
 
 impl SettingsStore {
@@ -1109,29 +1137,41 @@ impl SettingsStore {
         SettingsStore::open_with(path, secret_fields(&providers))
     }
 
-    /// Reads the file, or starts from the defaults when there is none. A file that is not JSON at
-    /// all is kept beside the new one as `settings.corrupt.json`, so nothing the user had is lost.
+    /// Reads the file, or starts from the defaults when there is none. A file that is not a JSON
+    /// object is kept beside the new one as `settings.corrupt.json` (then `-2`, `-3`…), and a file
+    /// that cannot be read stays as it is and every save fails (`unreadable`), so nothing the user
+    /// had is lost.
     /// A file edited by hand (or imported) that gives two actions the same keys, or holds a secret,
     /// is repaired and written back at once, so the file never keeps either.
     pub fn open_with(path: PathBuf, secrets: SecretFields) -> SettingsStore {
+        let mut unreadable = false;
         let mut settings = match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(value) => load_lenient(value),
-                Err(_) => {
-                    let _ = fs::rename(&path, path.with_file_name("settings.corrupt.json"));
+                Ok(value @ Value::Object(_)) => load_lenient(value),
+                _ => {
+                    unreadable = set_aside(&path).is_err();
                     Settings::default()
                 }
             },
-            Err(_) => Settings::default(),
+            Err(error) => {
+                unreadable = error.kind() != std::io::ErrorKind::NotFound;
+                Settings::default()
+            }
         };
         let cleared = settings.shortcuts.resolve_clashes(None);
         let stripped = strip_secrets(&mut settings, &secrets);
-        if (!cleared.is_empty() || stripped) && path.exists() {
+        if (!cleared.is_empty() || stripped) && !unreadable && path.exists() {
             if let Ok(bytes) = serde_json::to_vec_pretty(&settings) {
                 let _ = write_atomically(&path, &bytes);
             }
         }
-        SettingsStore { path, current: RwLock::new(settings), secrets }
+        SettingsStore { path, current: RwLock::new(settings), secrets, unreadable }
+    }
+
+    /// Whether the file could not be read at launch, so the app runs on the defaults and saves
+    /// nothing.
+    pub fn unreadable(&self) -> bool {
+        self.unreadable
     }
 
     pub fn get(&self) -> Settings {
@@ -1192,6 +1232,12 @@ impl SettingsStore {
     }
 
     fn write(&self, current: &mut Settings, mut settings: Settings) -> std::io::Result<(Settings, SaveNotes)> {
+        if self.unreadable {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "settings.json could not be read at launch, so it is not overwritten",
+            ));
+        }
         settings.version = SETTINGS_VERSION;
         let cleared_shortcuts = settings.shortcuts.resolve_clashes(Some(&current.shortcuts));
         strip_secrets(&mut settings, &self.secrets);
@@ -1331,6 +1377,56 @@ mod tests {
         store.set(loaded).unwrap();
         let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["general"]["savedSizes"], sizes);
+    }
+
+    /// A send target this version cannot read (a paste kind a newer Glimpsfy added, a missing
+    /// name) is not offered, and it costs neither the other targets nor itself on the next save.
+    #[test]
+    fn an_unreadable_send_target_costs_neither_the_list_nor_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let targets = json!([
+            { "bundleId": "com.apple.Terminal", "name": "Terminal", "paste": "path" },
+            { "bundleId": "com.example.chat", "name": "Chat", "paste": "markdown" },
+            { "bundleId": "com.example.nameless", "paste": "image" },
+            { "bundleId": "com.apple.Notes", "name": "Notes", "paste": "image", "delay": 2 }
+        ]);
+        fs::write(&path, serde_json::to_vec(&json!({ "output": { "sendTargets": targets } })).unwrap()).unwrap();
+
+        let store = SettingsStore::open_with(path.clone(), SecretFields::new());
+        let loaded = store.get();
+        let offered: Vec<&str> = loaded.output.offered_targets().map(|t| t.name.as_str()).collect();
+        assert_eq!(offered, vec!["Terminal", "Notes"]);
+
+        store.set(loaded).unwrap();
+        let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["output"]["sendTargets"], targets);
+    }
+
+    /// A second broken file never takes the first backup's place, and a file that cannot be read
+    /// is not saved over.
+    #[test]
+    fn a_broken_or_unreadable_file_is_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for text in ["{ first", "{ second"] {
+            fs::write(&path, text).unwrap();
+            SettingsStore::open_with(path.clone(), SecretFields::new());
+        }
+        assert_eq!(fs::read_to_string(dir.path().join("settings.corrupt.json")).unwrap(), "{ first");
+        assert_eq!(fs::read_to_string(dir.path().join("settings.corrupt-2.json")).unwrap(), "{ second");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&path, "{}").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+            let store = SettingsStore::open_with(path.clone(), SecretFields::new());
+            assert!(store.unreadable());
+            assert!(store.set(store.get()).is_err());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+        }
     }
 
     /// A beautify preset whose background a newer Glimpsfy added (a kind this version does not

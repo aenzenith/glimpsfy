@@ -131,6 +131,8 @@
   "toast.subjects.one": "{n} konu · saydam PNG",
   "toast.subjects.other": "{n} konu · saydam PNG",
   "toast.saved": "{folder} klasörüne kaydedildi.",
+  "toast.settingsUnreadable": "Ayarlar okunamadı.",
+  "toast.settingsUnreadableBody": "Glimpsfy varsayılan ayarlarla çalışıyor ve değişiklikleri kaydetmiyor. settings.json dosyasının izinlerini kontrol edip uygulamayı yeniden başlat.",
   "toast.failed": "Yakalama başarısız oldu.",
   "toast.showInFinder": "Finder’da göster",
   "toast.showInFinder@windows": "Dosya Gezgini’nde göster",

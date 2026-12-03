@@ -131,6 +131,8 @@
   "toast.subjects.one": "{n}個の被写体 · 透明 PNG",
   "toast.subjects.other": "{n}個の被写体 · 透明 PNG",
   "toast.saved": "{folder}に保存しました。",
+  "toast.settingsUnreadable": "設定を読み込めませんでした。",
+  "toast.settingsUnreadableBody": "Glimpsfyは初期設定で動作しており、変更は保存されません。settings.jsonのアクセス権を確認してから再起動してください。",
   "toast.failed": "キャプチャに失敗しました。",
   "toast.showInFinder": "Finderで表示",
   "toast.showInFinder@windows": "エクスプローラーで表示",

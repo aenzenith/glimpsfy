@@ -102,8 +102,10 @@ export type Output = Extra & {
   historyRetention: HistoryRetention;
   /** The retention sweep also moves an expired entry's saved file to the Trash. */
   trashSavedFiles: boolean;
-  /** The apps of Send to app, in the order of the send list, whose digits 1–9 follow it. */
-  sendTargets: SendTarget[];
+  /** The apps of Send to app, in the order of the send list, whose digits 1–9 follow it. An entry
+   * this version cannot read stays in the list as it is (`Kept` in settings.rs), so the pages read
+   * it through `readSendTargets` and change it through `changeSendTargets`. */
+  sendTargets: unknown[];
 };
 
 /** What a send target gets on the clipboard before Glimpsfy presses ⌘V in it: the image, the
@@ -111,7 +113,27 @@ export type Output = Extra & {
 export type SendPaste = "image" | "path" | "file";
 
 /** One app of Send to app; its bundle identifier is also its id. */
-export type SendTarget = { bundleId: string; name: string; paste: SendPaste };
+export type SendTarget = Extra & { bundleId: string; name: string; paste: SendPaste };
+
+function isSendTarget(entry: unknown): entry is SendTarget {
+  if (typeof entry !== "object" || entry === null) return false;
+  const e = entry as Partial<SendTarget>;
+  return typeof e.bundleId === "string" && typeof e.name === "string" && ["image", "path", "file"].includes(e.paste as string);
+}
+
+/** The entries of `output.sendTargets` this version can read. */
+export function readSendTargets(list: unknown[]): SendTarget[] {
+  return list.filter(isSendTarget);
+}
+
+/** `list` after `change` to its readable entries; the others keep their places. */
+export function changeSendTargets(list: unknown[], change: (targets: SendTarget[]) => void): unknown[] {
+  const targets = readSendTargets(list).map((target) => ({ ...target }));
+  change(targets);
+  let next = 0;
+  const merged = list.flatMap((entry) => (isSendTarget(entry) ? targets.slice(next, ++next) : [entry]));
+  return [...merged, ...targets.slice(next)];
+}
 
 /** Settings › Beautify (`Beautify` in settings.rs). */
 export type Beautify = Extra & {

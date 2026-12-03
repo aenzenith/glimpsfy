@@ -131,6 +131,8 @@
   "toast.subjects.one": "Объектов: {n} · прозрачный PNG",
   "toast.subjects.other": "Объектов: {n} · прозрачный PNG",
   "toast.saved": "Сохранено в папку {folder}.",
+  "toast.settingsUnreadable": "Не удалось прочитать настройки.",
+  "toast.settingsUnreadableBody": "Glimpsfy работает с настройками по умолчанию и не сохраняет изменения. Проверьте права доступа к settings.json и перезапустите приложение.",
   "toast.failed": "Не удалось сделать снимок.",
   "toast.showInFinder": "Показать в Finder",
   "toast.showInFinder@windows": "Показать в Проводнике",

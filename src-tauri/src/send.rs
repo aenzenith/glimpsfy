@@ -364,8 +364,7 @@ pub fn target(app: &AppHandle, target_id: &str) -> CommandResult<(SendTarget, St
     let settings = app.state::<AppState>().settings.get();
     let target = settings
         .output
-        .send_targets
-        .iter()
+        .offered_targets()
         .find(|t| t.bundle_id == target_id)
         .cloned()
         .ok_or_else(|| CommandError::not_found(format!("the send target {target_id}")))?;
@@ -451,8 +450,7 @@ pub fn list_targets(app: &AppHandle) -> SendTargets {
     let settings = app.state::<AppState>().settings.get();
     let targets: Vec<SendTargetInfo> = settings
         .output
-        .send_targets
-        .iter()
+        .offered_targets()
         .map(|target| {
             let found = installed(&target.bundle_id);
             SendTargetInfo {

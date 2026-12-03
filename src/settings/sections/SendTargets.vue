@@ -14,12 +14,12 @@ import { permissions_open_settings, permissions_status, type PermissionState, ty
 import { send_list_targets, send_pick_app, type SendTargetInfo } from "../../lib/api/send";
 import { PERMISSIONS_CHANGED } from "../../lib/events";
 import { t } from "../../lib/i18n";
-import type { SendPaste, SendTarget, Settings } from "../../lib/settings";
+import { changeSendTargets, readSendTargets, type SendPaste, type SendTarget, type Settings } from "../../lib/settings";
 import { update } from "../store";
 import { describeError } from "../text";
 
 const props = defineProps<{ settings: Settings }>();
-const targets = computed(() => props.settings.output.sendTargets);
+const targets = computed(() => readSendTargets(props.settings.output.sendTargets));
 
 const access = ref<PermissionState | null>(null);
 /** What the system says about each target now: its icon, whether it is installed and running. */
@@ -89,9 +89,7 @@ function sub(target: SendTarget): { text: string; tone?: "warn" } | null {
 
 function setTargets(change: (list: SendTarget[]) => void): void {
   void update((s) => {
-    const list = s.output.sendTargets.map((target) => ({ ...target }));
-    change(list);
-    s.output.sendTargets = list;
+    s.output.sendTargets = changeSendTargets(s.output.sendTargets, change);
   });
 }
 

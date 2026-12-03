@@ -625,7 +625,7 @@ function add(item: Item): void {
 }
 
 /** Toasts that stay until they are dismissed, because they ask for the user's attention. */
-const STAYS: ReadonlySet<Toast["kind"]> = new Set(["failed", "diskFull", "seriesStopped", "agentLocked"]);
+const STAYS: ReadonlySet<Toast["kind"]> = new Set(["failed", "diskFull", "seriesStopped", "agentLocked", "settingsUnreadable"]);
 
 function showCapture(toast: Toast): void {
   // An export's result (its saved file, or why it failed) takes the place of its progress.
@@ -1085,6 +1085,7 @@ function sentence(item: Item): string {
       return toast.seriesStop === "diskFull" ? t("toast.series.diskFull") : t("toast.series.stopped");
     }
     if (toast.kind === "clipboardEmpty") return t("clipboard.empty");
+    if (toast.kind === "settingsUnreadable") return t("toast.settingsUnreadable");
     return t("toast.failed");
   }
   if (item.export) return exportTitle(item.export);
@@ -1467,6 +1468,9 @@ onUnmounted(() => {
           </div>
           <div v-else-if="item.capture.kind === 'timeUp'" class="g-toast-body">{{ timeUpLine(item.capture) }}</div>
           <div v-else-if="item.capture.kind === 'clipboardEmpty'" class="g-toast-body" data-kind="wrap">{{ t("clipboard.emptyFix") }}</div>
+          <div v-else-if="item.capture.kind === 'settingsUnreadable'" class="g-toast-body" data-kind="wrap">
+            {{ t("toast.settingsUnreadableBody") }}
+          </div>
           <div v-else class="g-toast-body" data-kind="wrap" :title="item.capture.message ?? undefined">
             {{ failureText(item.capture.errorCode) }}
           </div>

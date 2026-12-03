@@ -35,7 +35,9 @@ export type ToastKind =
   | "agentSent"
   | "agentTimedOut"
   | "agentLocked"
-  | "clipboardEmpty";
+  | "clipboardEmpty"
+  /** `settings.json` could not be read at launch, so no setting is saved. */
+  | "settingsUnreadable";
 
 /** Why an interval series stopped before its end. */
 export type SeriesStop = "diskFull" | "stalled" | "permission" | "windowGone";
