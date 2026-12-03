@@ -145,6 +145,8 @@
   "agent.ask.text": "pide el texto de un área.",
   "agent.ask.areaPick": "pide una captura de un área que eliges tú.",
   "agent.ask.textPick": "pide el texto de un área que eliges tú.",
+  "agent.ask.action": "pide ejecutar «{action}».",
+  "agent.commandLine": "Línea de comandos",
   "agent.pickTarget": "Tú eliges el área.",
   "agent.left": "{n} s",
   "agent.leftLabel": "Tiempo restante",

@@ -145,6 +145,8 @@
   "agent.ask.text": "просит текст из области.",
   "agent.ask.areaPick": "просит снимок области, которую выберете вы.",
   "agent.ask.textPick": "просит текст из области, которую выберете вы.",
+  "agent.ask.action": "просит выполнить «{action}».",
+  "agent.commandLine": "Командная строка",
   "agent.pickTarget": "Область выбираете вы.",
   "agent.left": "{n} с",
   "agent.leftLabel": "Осталось времени",

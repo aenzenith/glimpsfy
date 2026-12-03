@@ -308,32 +308,38 @@ fn session_changed(app: &AppHandle, change: crate::macos::approval::SessionChang
 // ------------------------------------------------------------------------------------ answers
 
 /// A click on one of the card's buttons. It counts only when the click that led to it came from
-/// the hardware, to the toast's own window, a moment ago.
+/// the hardware, to the toast's own window, a moment ago, and answered nothing before.
 pub fn answer_click(app: &AppHandle, id: u64, answer: Answer) -> CommandResult<()> {
-    let hardware = clicked_card(app);
-    let decided = agents(app).gate.answer(id, answer, Evidence::Click { hardware });
+    let decided = agents(app).gate.answer(id, answer, clicked_card(app));
     decided.map(|_| ()).map_err(refusal)
 }
 
+/// No click at all: number 0 is never given, so the gate reads it as a posted one.
+fn no_click() -> Evidence {
+    Evidence::Click { input: 0, pressed: Instant::now(), hardware: false }
+}
+
 #[cfg(target_os = "macos")]
-fn clicked_card(app: &AppHandle) -> bool {
-    let Some(input) = crate::macos::approval::last_input() else {
-        return false;
+fn clicked_card(app: &AppHandle) -> Evidence {
+    // Only a finished click counts here; a key press on the card's window proves no click.
+    let Some(input) = crate::macos::approval::take_input().filter(|input| input.click) else {
+        return no_click();
     };
     let Some(toast) = app.get_webview_window(windows::TOAST) else {
-        return false;
+        return no_click();
     };
     // A synchronous command runs on the main thread, where AppKit may be asked.
     let Some(mtm) = objc2::MainThreadMarker::new() else {
-        return false;
+        return no_click();
     };
     let window = crate::macos::approval::window_number(&toast, mtm);
-    input.hardware && input.at.elapsed() <= CLICK_FRESH && window == Some(input.window)
+    let hardware = input.hardware && input.at.elapsed() <= CLICK_FRESH && window == Some(input.window);
+    Evidence::Click { input: input.number, pressed: input.pressed, hardware }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn clicked_card(_: &AppHandle) -> bool {
-    false
+fn clicked_card(_: &AppHandle) -> Evidence {
+    no_click()
 }
 
 /// An approval key went down. The chord counts only when the keyboard itself holds it.
@@ -373,6 +379,7 @@ fn refusal(refused: Refused) -> CommandError {
         Refused::NotShown => "the card shows another request",
         Refused::NotArmed => "the card has not shown the request for long enough",
         Refused::Synthetic => "the click did not come from the user's hardware",
+        Refused::TimedNotOffered => "this request offers no timed permission",
     };
     CommandError::new(ErrorCode::NotConfirmed, message)
 }
@@ -404,6 +411,113 @@ pub fn disconnect(app: &AppHandle, connection: u64) -> bool {
         let _ = (app, connection);
         false
     }
+}
+
+// ------------------------------------------------------------------------------ the command line
+
+/// The connection the command line's requests come on (D33). The listener numbers its
+/// connections from 1, so no socket ever has it; Settings lists it like an agent that left.
+#[cfg(target_os = "macos")]
+const COMMAND_LINE: u64 = 0;
+
+/// What runs once the card allowed a request of the command line.
+#[cfg(target_os = "macos")]
+type Then = Box<dyn FnOnce(&AppHandle) + Send>;
+
+/// A request from outside the app (the command line, a second launch) that would capture without
+/// a selection the user makes: it waits on the approval card like an agent's, named by `action`,
+/// and `then` runs on the main thread only once the user allowed it there. Every process of the
+/// user shares this connection, so it gets no timed permission (`Gate::admit_once`).
+#[cfg(target_os = "macos")]
+pub fn ask_first(
+    app: &AppHandle,
+    action: shortcuts::Action,
+    kind: crate::commands::agents::AgentAskKind,
+    then: impl FnOnce(&AppHandle) + Send + 'static,
+) {
+    let handle = app.clone();
+    let then: Then = Box::new(then);
+    let spawned = std::thread::Builder::new()
+        .name("glimpsfy-cli-approval".into())
+        .spawn(move || command_line_request(&handle, action, kind, then));
+    if let Err(error) = spawned {
+        trace::log(format!("[glimpsfy] {action:?} from the command line was not asked for: {error}"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn command_line_request(
+    app: &AppHandle,
+    action: shortcuts::Action,
+    kind: crate::commands::agents::AgentAskKind,
+    then: Then,
+) {
+    use crate::commands::agents::{AgentLogEntry, AgentOutcome};
+    use glimpsfy_mcp::gate::{Admission, Decision};
+
+    let state = agents(app);
+    let language = app.state::<AppState>().settings.get().general.language;
+    let name = crate::i18n::text(language, "agent.commandLine", &[]);
+    let at = now_ms();
+    {
+        let midnight = local_midnight_ms();
+        let mut inner = state.locked();
+        let connection = inner.connections.entry(COMMAND_LINE).or_default();
+        connection.agent = Some(name.clone());
+        connection.requests.retain(|t| *t >= midnight);
+        connection.requests.push(at);
+    }
+    let card = Card {
+        kind,
+        target: None,
+        width: None,
+        height: None,
+        thumbnail: None,
+        boxes: Vec::new(),
+        action: Some(action),
+    };
+    let outcome = match state.gate.admit_once(COMMAND_LINE) {
+        // `admit_once` never grants; nothing runs without the card.
+        Admission::Granted => AgentOutcome::Failed,
+        Admission::Locked => AgentOutcome::Locked,
+        Admission::QueueFull => AgentOutcome::QueueFull,
+        Admission::Queued(id) => {
+            state.locked().cards.insert(id, card);
+            let decision = match state.gate.open(id) {
+                Ok(()) => state.gate.wait(id),
+                Err(decision) => decision,
+            };
+            state.locked().cards.remove(&id);
+            match decision {
+                Decision::Allow | Decision::AllowTimed => AgentOutcome::Allowed,
+                Decision::Deny => AgentOutcome::Denied,
+                Decision::Timeout => AgentOutcome::TimedOut,
+                Decision::Locked => AgentOutcome::Locked,
+                Decision::Gone => AgentOutcome::Cancelled,
+            }
+        }
+    };
+    log::append(app, &AgentLogEntry { at_ms: at, agent: Some(name.clone()), kind, target: None, outcome });
+    match outcome {
+        AgentOutcome::Allowed => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || then(&handle));
+        }
+        AgentOutcome::TimedOut => {
+            let mut toast = windows::Toast::new(windows::ToastKind::AgentTimedOut);
+            toast.agent = Some(AgentToast {
+                agent: Some(name),
+                connection: COMMAND_LINE,
+                kind,
+                minutes_left: None,
+                count: 1,
+                agents: Vec::new(),
+            });
+            windows::toast(app, None, toast);
+        }
+        _ => trace::log(format!("[glimpsfy] {action:?} from the command line did not run: {outcome:?}")),
+    }
+    emit_state(app);
 }
 
 // -------------------------------------------------------------------------- the user's selection
@@ -499,7 +613,7 @@ pub fn take_selection(app: &AppHandle, selection: Selection) -> CommandResult<()
 
 #[cfg(target_os = "macos")]
 fn selected_by_hand() -> bool {
-    crate::macos::approval::last_input().is_some_and(|input| input.hardware && input.at.elapsed() <= CLICK_FRESH)
+    crate::macos::approval::take_input().is_some_and(|input| input.hardware && input.at.elapsed() <= CLICK_FRESH)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -543,6 +657,8 @@ fn queue(app: &AppHandle) -> AgentQueue {
                 thumbnail: card.thumbnail.clone(),
                 boxes: card.boxes.clone(),
                 left_ms: pending.left.as_millis() as u64,
+                timed: pending.timed,
+                action: card.action,
             })
         })
         .collect();

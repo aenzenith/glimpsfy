@@ -145,6 +145,8 @@
   "agent.ask.text": "fragt nach dem Text in einem Bereich.",
   "agent.ask.areaPick": "fragt nach einem Bildschirmfoto eines Bereichs, den du auswählst.",
   "agent.ask.textPick": "fragt nach dem Text in einem Bereich, den du auswählst.",
+  "agent.ask.action": "möchte „{action}“ ausführen.",
+  "agent.commandLine": "Befehlszeile",
   "agent.pickTarget": "Du wählst den Bereich selbst aus.",
   "agent.left": "{n} s",
   "agent.leftLabel": "Verbleibende Zeit",

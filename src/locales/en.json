@@ -145,6 +145,8 @@
   "agent.ask.text": "asks for the text in an area.",
   "agent.ask.areaPick": "asks for a screenshot of an area you select.",
   "agent.ask.textPick": "asks for the text in an area you select.",
+  "agent.ask.action": "asks to run “{action}”.",
+  "agent.commandLine": "Command line",
   "agent.pickTarget": "Instead of Allow, you will select the area yourself.",
   "agent.left": "{n} s",
   "agent.leftLabel": "Time left",

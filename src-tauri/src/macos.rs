@@ -1949,6 +1949,7 @@ pub mod recording {
 pub mod approval {
     use std::cell::RefCell;
     use std::ptr::NonNull;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
     use std::time::Instant;
 
@@ -1956,22 +1957,41 @@ pub mod approval {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSEvent, NSEventMask, NSWorkspace};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWorkspace};
     use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID};
     use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSOperationQueue, NSString};
     use tauri::{AppHandle, WebviewWindow};
 
-    /// The last click or key press one of Glimpsfy's own windows received while the watch ran.
+    /// The last finished click or key press one of Glimpsfy's own windows received while the
+    /// watch ran.
     #[derive(Clone, Copy, Debug)]
     pub struct Input {
+        /// Its number, rising from 1, which the gate counts once (`glimpsfy_mcp::gate::InputId`).
+        pub number: u64,
+        /// When it finished: the button came up, or the key went down.
         pub at: Instant,
-        /// The event's source process was 0: the hardware made it.
+        /// When the click's button went down (a key press's own time); the gate takes the click
+        /// only for the request the card showed fully by then.
+        pub pressed: Instant,
+        /// A click, rather than a key press.
+        pub click: bool,
+        /// The source process of its events was 0: the hardware made them.
         pub hardware: bool,
         /// The window server's number of the window it went to.
         pub window: isize,
     }
 
+    /// A button that went down and has not come up yet.
+    #[derive(Clone, Copy, Debug)]
+    struct Press {
+        at: Instant,
+        hardware: bool,
+        window: isize,
+    }
+
     static LAST: Mutex<Option<Input>> = Mutex::new(None);
+    static PRESS: Mutex<Option<Press>> = Mutex::new(None);
+    static NEXT_INPUT: AtomicU64 = AtomicU64::new(1);
 
     thread_local! {
         static MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
@@ -1988,6 +2008,7 @@ pub mod approval {
                     unsafe { NSEvent::removeMonitor(&old) };
                 }
                 *LAST.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                *PRESS.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 return;
             }
             if monitor.is_some() {
@@ -2001,8 +2022,34 @@ pub mod approval {
                     .CGEvent()
                     .map(|cg| CGEvent::integer_value_field(Some(&cg), CGEventField::EventSourceUnixProcessID))
                     .unwrap_or(-1);
-                let input = Input { at: Instant::now(), hardware: pid == 0, window: ns_event.windowNumber() };
-                *LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(input);
+                let (at, hardware, window) = (Instant::now(), pid == 0, ns_event.windowNumber());
+                let number = || NEXT_INPUT.fetch_add(1, Ordering::Relaxed);
+                let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+                let mut press = PRESS.lock().unwrap_or_else(|p| p.into_inner());
+                match ns_event.r#type() {
+                    // A button held down proves nothing yet: a press another process sends through
+                    // Accessibility meanwhile finds no click, and the click it becomes counts for
+                    // the request the card showed when it went down. A new press also ends what
+                    // the last click proved.
+                    NSEventType::LeftMouseDown => {
+                        *press = Some(Press { at, hardware, window });
+                        *last = None;
+                    }
+                    // A click is whole once its button comes up on the window it went down on.
+                    NSEventType::LeftMouseUp => {
+                        if let Some(down) = press.take().filter(|down| down.window == window) {
+                            *last = Some(Input {
+                                number: number(),
+                                at,
+                                pressed: down.at,
+                                click: true,
+                                hardware: down.hardware && hardware,
+                                window,
+                            });
+                        }
+                    }
+                    _ => *last = Some(Input { number: number(), at, pressed: at, click: false, hardware, window }),
+                }
                 event.as_ptr()
             });
             // SAFETY: the block hands back the event it was given, a valid pointer.
@@ -2010,8 +2057,11 @@ pub mod approval {
         });
     }
 
-    pub fn last_input() -> Option<Input> {
-        *LAST.lock().unwrap_or_else(|p| p.into_inner())
+    /// Takes the last input away, so one click or key press proves at most one answer: a press
+    /// another process sends through Accessibility reaches the page without passing the monitor
+    /// and would otherwise find the user's last click still there.
+    pub fn take_input() -> Option<Input> {
+        LAST.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
 
     /// The window server's number of one of the app's windows.

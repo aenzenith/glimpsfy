@@ -111,8 +111,8 @@ const caps = (accelerator: string | null) => (accelerator ? capsText(accelerator
         ><kbd v-if="queue.keys.allow" class="g-kbd">{{ caps(queue.keys.allow) }}</kbd>
       </button>
     </div>
-    <div class="ag-acts2">
-      <button type="button" class="g-button" data-variant="plain" @click="answer('allowTimed')">
+    <div v-if="request.timed || queue.requests.length > 1" class="ag-acts2">
+      <button v-if="request.timed" type="button" class="g-button" data-variant="plain" @click="answer('allowTimed')">
         <span class="ag-label">{{ t("agent.allowTimed") }}</span><kbd v-if="queue.keys.timed" class="g-kbd">{{ caps(queue.keys.timed) }}</kbd>
       </button>
       <span class="g-spacer"></span>

@@ -145,6 +145,8 @@
   "agent.ask.text": "範囲内のテキストを求めています。",
   "agent.ask.areaPick": "あなたが選ぶ範囲の画像を求めています。",
   "agent.ask.textPick": "あなたが選ぶ範囲内のテキストを求めています。",
+  "agent.ask.action": "「{action}」の実行を求めています。",
+  "agent.commandLine": "コマンドライン",
   "agent.pickTarget": "範囲はあなたが選択します。",
   "agent.left": "{n}秒",
   "agent.leftLabel": "残り時間",

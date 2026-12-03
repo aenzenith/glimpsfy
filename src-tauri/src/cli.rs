@@ -5,15 +5,21 @@
 //! The URL scheme is a security boundary: any web page can open a `glimpsfy://` address, so it
 //! only starts a capture whose selection the user still makes. Nothing a URL says can upload,
 //! read or write a file, record, or run a command; `parse_url` returns a `UrlCapture`, which has no
-//! other value. The command line is a local process with the user's own rights and is no boundary.
+//! other value.
+//!
+//! The command line is a boundary too (D33). Any process of the user can run it or write to the
+//! single-instance socket, and on macOS it would borrow Glimpsfy's screen recording permission, so
+//! an action that captures without a selection the user makes (`asks_first`) waits on the agents'
+//! approval card (D34) before it runs. Every other action runs at once, as a shortcut would.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
+use crate::commands::agents::AgentAskKind;
 use crate::i18n;
-use crate::settings::Language;
+use crate::settings::{IntervalPlan, IntervalTarget, Language};
 use crate::shortcuts::{self, Action, ACTIONS};
 use crate::trace;
 
@@ -442,15 +448,15 @@ fn started() -> Instant {
     *STARTED.get_or_init(Instant::now)
 }
 
-/// Runs `action` on the main thread, as a shortcut would, once the windows made at start have
-/// loaded: at once in an app that has run for a while, after the rest of the wait in one that
-/// has just started (a URL that started it arrives as an event right after `setup`).
-pub fn run_when_ready(app: &AppHandle, action: Action) {
+/// Runs `then` on the main thread once the windows made at start have loaded: at once in an app
+/// that has run for a while, after the rest of the wait in one that has just started (a URL that
+/// started it arrives as an event right after `setup`).
+fn when_ready(app: &AppHandle, then: impl FnOnce(&AppHandle) + Send + 'static) {
     let wait = LAUNCH_ACTION_AFTER.saturating_sub(started().elapsed());
     let app = app.clone();
     let run = move || {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || shortcuts::run(&handle, action, Instant::now()));
+        let _ = app.run_on_main_thread(move || then(&handle));
     };
     if wait.is_zero() {
         run();
@@ -462,9 +468,190 @@ pub fn run_when_ready(app: &AppHandle, action: Action) {
     }
 }
 
-/// Starts the capture a URL asked for.
+/// Starts the capture a URL asked for, whose selection the user makes.
 pub fn open_url(app: &AppHandle, capture: UrlCapture) {
-    run_when_ready(app, capture.action());
+    let action = capture.action();
+    when_ready(app, move |app| shortcuts::run(app, action, Instant::now()));
+}
+
+/// Runs what the command line asked for, on a second launch or the first one, as a shortcut
+/// would. What it does is fixed once, from the state when it would run (a setup or a series that
+/// opened or closed meanwhile counts), and then done exactly: a series that ends meanwhile is not
+/// started in place of the stop, and no dispatch looks at the recorder again. On macOS a step
+/// that would capture without a selection the user makes waits on the approval card first.
+/// Windows and Linux run every step at once by decision (D33): only macOS grants screen capture
+/// to one app, whose permission another process could borrow, and on Wayland `--action` is the
+/// shortcut itself.
+pub fn run_external(app: &AppHandle, action: Action) {
+    when_ready(app, move |app| {
+        let step = Step::of(action, Now::read(app));
+        #[cfg(target_os = "macos")]
+        if let Some(kind) = step.asks_first() {
+            crate::agents::ask_first(app, action, kind, move |app| step.run(app));
+            return;
+        }
+        step.run(app);
+    });
+}
+
+/// What the app is doing, as far as it decides what an action does.
+#[derive(Clone, Copy, Debug)]
+struct Now {
+    /// An interval series runs; the action then only stops it.
+    series_runs: bool,
+    /// The plan of Settings, which a new series takes.
+    plan: IntervalPlan,
+    recorder: Recorder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recorder {
+    /// Nothing records; `setup` is set while the recording setup is open.
+    Idle {
+        setup: bool,
+    },
+    Countdown,
+    /// A take records or is paused.
+    Taking,
+    /// A take is being finished.
+    Finishing,
+}
+
+impl Now {
+    fn read(app: &AppHandle) -> Now {
+        use glimpsfy_record::RecordingState;
+        use tauri::Manager;
+        let recorder = match crate::recording::recorder_state(app) {
+            RecordingState::Idle => Recorder::Idle { setup: crate::recording::setup_state(app).is_some() },
+            RecordingState::Countdown { .. } => Recorder::Countdown,
+            RecordingState::Recording { .. } | RecordingState::Paused { .. } => Recorder::Taking,
+            RecordingState::Finishing { .. } => Recorder::Finishing,
+        };
+        Now {
+            series_runs: crate::session::interval::is_running(),
+            plan: app.state::<crate::AppState>().settings.get().general.interval,
+            recorder,
+        }
+    }
+}
+
+/// What an external request does, fixed once and then done as fixed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    /// The shortcut's action, which captures nothing without a selection the user makes in any
+    /// state it meets.
+    Shortcut(Action),
+    /// The display, all displays or the last area, taken at once without a selection.
+    Direct(Action),
+    /// Stops the series that runs, and nothing else.
+    StopSeries,
+    /// Starts a series with this plan; one of a window or a display takes no selection.
+    StartSeries(IntervalPlan),
+    StopRecording,
+    SkipCountdown,
+    /// Opens the recording setup over an area, where the user chooses what is recorded.
+    OpenSetup,
+    /// Starts the take the open setup holds.
+    StartRecording,
+    /// The recorder is finishing a take; Record screen does nothing then.
+    Nothing,
+}
+
+impl Step {
+    /// The match names every action, so a new one has to take a side here.
+    fn of(action: Action, now: Now) -> Step {
+        match action {
+            Action::CaptureDisplay | Action::CaptureAllDisplays | Action::RepeatLastArea => Step::Direct(action),
+            Action::IntervalCapture if now.series_runs => Step::StopSeries,
+            Action::IntervalCapture => Step::StartSeries(now.plan),
+            Action::RecordScreen => match now.recorder {
+                Recorder::Idle { setup: true } => Step::StartRecording,
+                Recorder::Idle { setup: false } => Step::OpenSetup,
+                Recorder::Countdown => Step::SkipCountdown,
+                Recorder::Taking => Step::StopRecording,
+                Recorder::Finishing => Step::Nothing,
+            },
+            Action::CaptureArea
+            | Action::CaptureWindow
+            | Action::CaptureAreaDelayed
+            | Action::CopyText
+            | Action::ScrollCapture
+            | Action::MeasureScreen
+            | Action::PickColor
+            | Action::RecordDisplay
+            | Action::PauseRecording
+            | Action::MuteMicrophone
+            | Action::DiscardRecording
+            | Action::DrawOnScreen
+            | Action::Spotlight
+            | Action::OpenHistory
+            | Action::OpenClipboardInEditor
+            | Action::PinClipboard => Step::Shortcut(action),
+        }
+    }
+
+    /// The approval card's kind for a step that captures without a selection the user makes;
+    /// `None` for one whose selection the user still makes, or that captures nothing.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn asks_first(self) -> Option<AgentAskKind> {
+        match self {
+            Step::Direct(Action::RepeatLastArea) | Step::StartRecording => Some(AgentAskKind::Area),
+            Step::Direct(_) => Some(AgentAskKind::Display),
+            Step::StartSeries(plan) => match plan.target {
+                IntervalTarget::Area => None,
+                IntervalTarget::Window => Some(AgentAskKind::Window),
+                IntervalTarget::Display => Some(AgentAskKind::Display),
+            },
+            Step::Shortcut(_)
+            | Step::StopSeries
+            | Step::StopRecording
+            | Step::SkipCountdown
+            | Step::OpenSetup
+            | Step::Nothing => None,
+        }
+    }
+
+    /// Does the step, on the main thread.
+    fn run(self, app: &AppHandle) {
+        use crate::recording;
+        let app = app.clone();
+        match self {
+            Step::Shortcut(action) | Step::Direct(action) => shortcuts::run(&app, action, Instant::now()),
+            Step::StopSeries => {
+                crate::session::interval::stop(&app);
+            }
+            // Starting reads the window list and makes a folder, which the main thread must not
+            // wait for. A series that started meanwhile refuses it, and nothing is stopped.
+            Step::StartSeries(plan) => {
+                std::thread::spawn(move || {
+                    if let Err(error) = crate::session::interval::start(&app, Some(plan)) {
+                        crate::windows::toast_failure(&app, None, &error);
+                    }
+                });
+            }
+            Step::StopRecording | Step::SkipCountdown | Step::OpenSetup | Step::StartRecording => {
+                tauri::async_runtime::spawn(async move {
+                    let result = match self {
+                        Step::StopRecording => recording::stop(app.clone()).await.map(drop),
+                        Step::SkipCountdown => recording::skip_countdown(&app),
+                        // A take that started meanwhile, or a setup that closed, refuses it.
+                        Step::StartRecording => recording::start(app.clone(), None).await.map(drop),
+                        _ => {
+                            let request = recording::setup::SetupRequest {
+                                mode: Some(recording::setup::TargetMode::Area),
+                                ..Default::default()
+                            };
+                            recording::open_setup(&app, request).map(drop)
+                        }
+                    };
+                    if let Err(error) = result {
+                        trace::log(format!("[glimpsfy] {self:?} from the command line: {error}"));
+                    }
+                });
+            }
+            Step::Nothing => {}
+        }
+    }
 }
 
 /// In `setup`: runs what this launch's command line asks for once the app is up. A launch while
@@ -475,7 +662,7 @@ pub fn run_launch(app: &AppHandle) {
     started();
     let arguments: Vec<String> = std::env::args_os().map(|argument| argument.to_string_lossy().into_owned()).collect();
     match parse(&arguments) {
-        Invocation::Action(action) => run_when_ready(app, action),
+        Invocation::Action(action) => run_external(app, action),
         Invocation::Url(capture) => open_url(app, capture),
         _ => {}
     }
@@ -637,6 +824,40 @@ mod tests {
             &["GLIMPSFY://capture/area", "--action", "record-screen"],
         ] {
             assert_eq!(parse(&argv(line)), Invocation::Refused, "{line:?}");
+        }
+    }
+
+    /// Any process of the user can run the command line, so nothing it asks for may capture
+    /// without a selection the user makes before the approval card allowed it (D33). In the state
+    /// where the most actions would, only those whose selection the user makes, or that capture
+    /// nothing, run at once.
+    #[test]
+    fn the_command_line_captures_nothing_unselected_without_the_card() {
+        let runs_at_once = [
+            Action::CaptureArea,
+            Action::CaptureWindow,
+            Action::CaptureAreaDelayed,
+            Action::CopyText,
+            Action::ScrollCapture,
+            Action::MeasureScreen,
+            Action::PickColor,
+            Action::RecordDisplay,
+            Action::PauseRecording,
+            Action::MuteMicrophone,
+            Action::DiscardRecording,
+            Action::DrawOnScreen,
+            Action::Spotlight,
+            Action::OpenHistory,
+            Action::OpenClipboardInEditor,
+            Action::PinClipboard,
+        ];
+        for target in [IntervalTarget::Window, IntervalTarget::Display] {
+            let plan = IntervalPlan { target, ..IntervalPlan::default() };
+            let now = Now { series_runs: false, plan, recorder: Recorder::Idle { setup: true } };
+            for action in ACTIONS {
+                let step = Step::of(action, now);
+                assert_eq!(step.asks_first().is_none(), runs_at_once.contains(&action), "{action:?}, {target:?}");
+            }
         }
     }
 }

@@ -30,7 +30,6 @@ glimpsfy-mcp.workspace = true
 
 tauri = { version = "2", features = ["image-png", "macos-private-api", "tray-icon"] }
 tauri-plugin-global-shortcut = "2.4.0"
-tauri-plugin-single-instance = "2.5.2"
 # The `glimpsfy://` scheme: macOS hands its URLs over as Apple Events, and an AppImage registers
 # the scheme itself (`cli.rs`).
 tauri-plugin-deep-link = "2.6.3"
@@ -57,12 +56,15 @@ objc2-core-graphics = { workspace = true, features = ["std", "CGDirectDisplay", 
 objc2-app-kit = { workspace = true, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSCursor", "NSPanel", "NSScreen", "NSView", "NSPasteboard", "NSPasteboardItem", "NSImage", "NSGraphics", "NSRunningApplication", "NSWorkspace", "NSEvent", "objc2-core-foundation", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSDragging", "NSDraggingItem", "NSDraggingSession", "block2", "libc", "NSVisualEffectView", "NSAppearance", "NSAnimation", "NSAnimationContext", "NSBezierPath", "NSColor", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "objc2-core-graphics"] }
 # Start at login writes its own launch agent on macOS (app shell, `commands/settings.rs`).
 auto-launch = "0.6.0"
-# Whether the app's own place can be replaced by an update without a password (`update.rs`).
+# Whether the app's own place can be replaced by an update without a password (`update.rs`), and
+# who is at the other end of the single-instance socket (`single_instance.rs`).
 libc = "0.2"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # The clipboard of Windows and Linux (app shell, `desktop/mod.rs`).
 tauri-plugin-clipboard-manager = "2.4.1"
+# macOS has its own (`single_instance.rs`).
+tauri-plugin-single-instance = "2.5.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # What the shell asks the X server itself (`desktop/linux.rs`): the pointer, the keys, the focus,

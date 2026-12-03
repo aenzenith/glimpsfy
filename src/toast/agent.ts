@@ -18,8 +18,11 @@ const ASK: Record<AgentAskKind, Key> = {
   text: "agent.ask.text",
 };
 
-/** What the request asks for, as the sentence under the agent's name. */
+/** What the request asks for, as the sentence under the agent's name. A request from the command
+ * line names the shortcut's action, which may record or start a series rather than take one
+ * picture. */
 export function askText(request: AgentRequest): string {
+  if (request.action) return t("agent.ask.action", { action: t(`settings.shortcuts.action.${request.action}` as Key) });
   if (request.pick) return t(request.kind === "text" ? "agent.ask.textPick" : "agent.ask.areaPick");
   return t(ASK[request.kind]);
 }

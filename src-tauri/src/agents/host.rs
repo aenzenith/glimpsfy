@@ -27,6 +27,8 @@ pub struct Card {
     pub height: Option<u32>,
     pub thumbnail: Option<String>,
     pub boxes: Vec<[f64; 4]>,
+    /// The shortcut's action a request from the command line asks to run (`super::ask_first`).
+    pub action: Option<crate::shortcuts::Action>,
 }
 
 pub struct AppHost {
@@ -241,7 +243,8 @@ impl Host for AppHost {
             return Err(ToolError::PermissionMissing);
         }
         let kind = kind_of(ask);
-        let mut card = Card { kind, target: None, width: None, height: None, thumbnail: None, boxes: Vec::new() };
+        let mut card =
+            Card { kind, target: None, width: None, height: None, thumbnail: None, boxes: Vec::new(), action: None };
         let content = if ask.is_pick() {
             Vec::new()
         } else {

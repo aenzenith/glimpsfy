@@ -145,7 +145,10 @@ fn nothing_leaves_before_the_answer_or_after_a_denial() {
     assert!(!leaks(&session.written()), "the requests wait with nothing written");
 
     session.arm(image);
-    session.gate.answer(image, Answer::Deny, Evidence::Click { hardware: true }).unwrap();
+    session
+        .gate
+        .answer(image, Answer::Deny, Evidence::Click { input: 1, pressed: session.clock.now(), hardware: true })
+        .unwrap();
     let denied = session.next();
     assert_eq!(denied["id"], 1);
     assert_eq!(denied["result"]["isError"], true);
@@ -154,7 +157,10 @@ fn nothing_leaves_before_the_answer_or_after_a_denial() {
 
     // A posted click answers nothing, so the text stays in the core.
     session.arm(text);
-    assert!(session.gate.answer(text, Answer::Allow, Evidence::Click { hardware: false }).is_err());
+    assert!(session
+        .gate
+        .answer(text, Answer::Allow, Evidence::Click { input: 2, pressed: session.clock.now(), hardware: false })
+        .is_err());
     assert!(!leaks(&session.written()));
     session.gate.answer(text, Answer::Deny, Evidence::Key { held: true }).unwrap();
     let denied = session.next();
@@ -170,7 +176,10 @@ fn a_timeout_and_a_lock_send_nothing() {
     let timed_out = session.next();
     assert!(timed_out["result"]["content"][0]["text"].as_str().unwrap().starts_with("timeout"));
     assert!(!leaks(&timed_out.to_string()));
-    assert!(session.gate.answer(late, Answer::Allow, Evidence::Click { hardware: true }).is_err());
+    assert!(session
+        .gate
+        .answer(late, Answer::Allow, Evidence::Click { input: 3, pressed: session.clock.now(), hardware: true })
+        .is_err());
 
     let _waiting = session.call(2, "read_text", json!({ "rect": { "x": 0, "y": 0, "width": 10, "height": 10 } }));
     session.gate.lock_screen();
@@ -184,7 +193,10 @@ fn an_allowed_request_sends_what_the_card_showed() {
     let mut session = Session::start();
     let request = session.call(1, "capture_window", json!({ "app": "Terminal" }));
     session.arm(request);
-    session.gate.answer(request, Answer::Allow, Evidence::Click { hardware: true }).unwrap();
+    session
+        .gate
+        .answer(request, Answer::Allow, Evidence::Click { input: 4, pressed: session.clock.now(), hardware: true })
+        .unwrap();
     let sent = session.next();
     assert_eq!(sent["result"]["isError"], false);
     assert_eq!(sent["result"]["content"][0]["type"], "image");

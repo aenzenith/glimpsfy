@@ -29,6 +29,8 @@ const WAIT_STEP: Duration = Duration::from_millis(250);
 
 pub type ConnectionId = u64;
 pub type RequestId = u64;
+/// The number the app gives each click its windows receive, rising from 1.
+pub type InputId = u64;
 
 /// Where the gate reads the time.
 pub trait Clock: Send + Sync {
@@ -58,8 +60,10 @@ pub enum Answer {
 /// holds only the keys a keyboard holds down, so the app hands the gate what it read there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evidence {
-    /// A click on the card; `hardware` when its event's source process was 0.
-    Click { hardware: bool },
+    /// A finished click on the card (its button went down and up on the card's window): `input`
+    /// is its number, `pressed` is when its button went down, and `hardware` is set when the
+    /// source process of both events was 0.
+    Click { input: InputId, pressed: Instant, hardware: bool },
     /// A key press; `held` when the HID state held its key and modifiers down.
     Key { held: bool },
 }
@@ -67,7 +71,7 @@ pub enum Evidence {
 impl Evidence {
     fn genuine(self) -> bool {
         match self {
-            Evidence::Click { hardware } => hardware,
+            Evidence::Click { hardware, .. } => hardware,
             Evidence::Key { held } => held,
         }
     }
@@ -108,12 +112,14 @@ pub enum Admission {
 pub enum Refused {
     /// No such request waits (answered, timed out or withdrawn).
     NotWaiting,
-    /// The card shows another request.
+    /// The card shows another request, or the click's button went down while it showed one.
     NotShown,
     /// The card has not been fully shown for [`ARM_AFTER`] yet.
     NotArmed,
     /// The click or the key did not come from the user's hardware.
     Synthetic,
+    /// The request offers no timed permission (one from the command line).
+    TimedNotOffered,
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +127,8 @@ struct Pending {
     id: RequestId,
     connection: ConnectionId,
     pick: bool,
+    /// It neither takes nor gives a timed permission ([`Gate::admit_once`]).
+    once: bool,
     /// Shown on the card; until then it only holds its place while the app prepares it.
     open: bool,
     deadline: Instant,
@@ -145,6 +153,10 @@ struct State {
     /// The connections whose requests were refused while the screen was locked, one entry per
     /// request, for the note after the unlock.
     missed: Vec<ConnectionId>,
+    /// The highest click number an answer has carried. A press another process sends through
+    /// Accessibility reaches the page without a new event, so it would carry the user's last
+    /// hardware click again; a click therefore counts for one answer, taken or refused.
+    spent_click: InputId,
 }
 
 impl State {
@@ -203,6 +215,8 @@ pub struct PendingView {
     pub id: RequestId,
     pub connection: ConnectionId,
     pub pick: bool,
+    /// The card offers Allow for 10 minutes; a request from the command line does not.
+    pub timed: bool,
     pub left: Duration,
 }
 
@@ -260,12 +274,24 @@ impl Gate {
     /// Takes a new request of `connection`. `pick` is a request whose area the user selects,
     /// which a timed permission never covers.
     pub fn admit(&self, connection: ConnectionId, pick: bool) -> Admission {
+        self.enqueue(connection, pick, false)
+    }
+
+    /// Takes a request that neither takes nor gives a timed permission: it always waits on the
+    /// card, and Allow for 10 minutes is refused. The command line's requests are such, because
+    /// every process of the user shares its connection, so a permission given to one script would
+    /// go to any other process, and would outlast the script.
+    pub fn admit_once(&self, connection: ConnectionId) -> Admission {
+        self.enqueue(connection, false, true)
+    }
+
+    fn enqueue(&self, connection: ConnectionId, pick: bool, once: bool) -> Admission {
         self.change(|state, now| {
             if state.locked {
                 state.missed.push(connection);
                 return (Admission::Locked, false);
             }
-            if !pick {
+            if !pick && !once {
                 if let Some(grant) = state.grants.get_mut(&connection) {
                     if grant.uses.len() < GRANT_RATE {
                         grant.uses.push_back(now);
@@ -278,7 +304,7 @@ impl Gate {
             }
             let id = state.next;
             state.next += 1;
-            state.queue.push(Pending { id, connection, pick, open: false, deadline: now + ANSWER_WITHIN });
+            state.queue.push(Pending { id, connection, pick, once, open: false, deadline: now + ANSWER_WITHIN });
             (Admission::Queued(id), false)
         })
     }
@@ -358,9 +384,18 @@ impl Gate {
     }
 
     /// The user answered request `id`. Only the request the card shows, after it has shown fully
-    /// for [`ARM_AFTER`], with input from the user's own hardware, is answered.
+    /// for [`ARM_AFTER`], with input from the user's own hardware that answered nothing before,
+    /// is answered.
     pub fn answer(&self, id: RequestId, answer: Answer, evidence: Evidence) -> Result<Decision, Refused> {
         self.change(|state, now| {
+            let unspent = match evidence {
+                Evidence::Click { input, .. } => {
+                    let unspent = input > state.spent_click;
+                    state.spent_click = state.spent_click.max(input);
+                    unspent
+                }
+                Evidence::Key { .. } => true,
+            };
             let Some(pending) = state.queue.iter().find(|p| p.id == id && p.open).cloned() else {
                 return (Err(Refused::NotWaiting), false);
             };
@@ -370,8 +405,18 @@ impl Gate {
             if !state.visible_since.is_some_and(|since| now.duration_since(since) >= ARM_AFTER) {
                 return (Err(Refused::NotArmed), false);
             }
-            if !evidence.genuine() {
+            // A click whose button went down before the card showed this request fully was aimed
+            // at what the card showed before, so one press answers one request at most.
+            if let Evidence::Click { pressed, .. } = evidence {
+                if state.visible_since.is_some_and(|since| pressed < since) {
+                    return (Err(Refused::NotShown), false);
+                }
+            }
+            if !evidence.genuine() || !unspent {
                 return (Err(Refused::Synthetic), false);
+            }
+            if answer == Answer::AllowTimed && pending.once {
+                return (Err(Refused::TimedNotOffered), false);
             }
             let decision = match answer {
                 Answer::Allow => Decision::Allow,
@@ -485,6 +530,7 @@ impl Gate {
                     id: p.id,
                     connection: p.connection,
                     pick: p.pick,
+                    timed: !p.once,
                     left: p.deadline.saturating_duration_since(now),
                 })
                 .collect(),
@@ -516,7 +562,16 @@ mod tests {
         }
     }
 
-    const CLICK: Evidence = Evidence::Click { hardware: true };
+    /// A hardware click the gate has not seen yet, whose button went down at `pressed`.
+    fn press(pressed: Instant) -> Evidence {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Evidence::Click { input: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), pressed, hardware: true }
+    }
+
+    /// A hardware click the gate has not seen yet, pressed now.
+    fn click(clock: &FakeClock) -> Evidence {
+        press(clock.now())
+    }
 
     fn gate() -> (Gate, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock { base: Instant::now(), offset: Mutex::new(Duration::ZERO) });
@@ -537,9 +592,9 @@ mod tests {
     fn a_denied_request_is_never_allowed() {
         let (gate, clock) = gate();
         let id = shown(&gate, &clock, 1);
-        assert_eq!(gate.answer(id, Answer::Deny, CLICK), Ok(Decision::Deny));
+        assert_eq!(gate.answer(id, Answer::Deny, click(&clock)), Ok(Decision::Deny));
         assert_eq!(gate.wait(id), Decision::Deny);
-        assert_eq!(gate.answer(id, Answer::Allow, CLICK), Err(Refused::NotWaiting));
+        assert_eq!(gate.answer(id, Answer::Allow, click(&clock)), Err(Refused::NotWaiting));
         assert_eq!(gate.admit(1, false), Admission::Queued(2), "a denial gives no permission");
     }
 
@@ -549,7 +604,7 @@ mod tests {
         let id = shown(&gate, &clock, 1);
         clock.advance(ANSWER_WITHIN);
         assert_eq!(gate.wait(id), Decision::Timeout);
-        assert_eq!(gate.answer(id, Answer::Allow, CLICK), Err(Refused::NotWaiting));
+        assert_eq!(gate.answer(id, Answer::Allow, click(&clock)), Err(Refused::NotWaiting));
         assert!(gate.view().queue.is_empty());
     }
 
@@ -580,26 +635,89 @@ mod tests {
         let (gate, clock) = gate();
         let Admission::Queued(id) = gate.admit(1, false) else { panic!() };
         gate.open(id).unwrap();
-        assert_eq!(gate.answer(id, Answer::Allow, CLICK), Err(Refused::NotArmed), "never shown");
+        assert_eq!(gate.answer(id, Answer::Allow, click(&clock)), Err(Refused::NotArmed), "never shown");
         gate.visible(Some(id));
         clock.advance(ARM_AFTER - Duration::from_millis(1));
-        assert_eq!(gate.answer(id, Answer::Allow, CLICK), Err(Refused::NotArmed));
+        assert_eq!(gate.answer(id, Answer::Allow, click(&clock)), Err(Refused::NotArmed));
         gate.visible(None);
         gate.visible(Some(id));
         clock.advance(Duration::from_millis(2));
-        assert_eq!(gate.answer(id, Answer::Allow, CLICK), Err(Refused::NotArmed), "hiding starts the wait again");
+        assert_eq!(
+            gate.answer(id, Answer::Allow, click(&clock)),
+            Err(Refused::NotArmed),
+            "hiding starts the wait again"
+        );
         clock.advance(ARM_AFTER);
-        assert_eq!(gate.answer(id, Answer::Allow, CLICK), Ok(Decision::Allow));
+        assert_eq!(gate.answer(id, Answer::Allow, click(&clock)), Ok(Decision::Allow));
     }
 
     #[test]
     fn posted_clicks_and_keys_answer_nothing() {
         let (gate, clock) = gate();
         let id = shown(&gate, &clock, 1);
-        assert_eq!(gate.answer(id, Answer::Allow, Evidence::Click { hardware: false }), Err(Refused::Synthetic));
+        assert_eq!(
+            gate.answer(id, Answer::Allow, Evidence::Click { input: 1, pressed: clock.now(), hardware: false }),
+            Err(Refused::Synthetic)
+        );
         assert_eq!(gate.answer(id, Answer::AllowTimed, Evidence::Key { held: false }), Err(Refused::Synthetic));
         assert_eq!(gate.view().queue.len(), 1, "the request goes on waiting");
         assert_eq!(gate.grant_left(1), None);
+    }
+
+    #[test]
+    fn one_click_answers_one_request_at_most() {
+        let (gate, clock) = gate();
+        let first = shown(&gate, &clock, 1);
+        let Admission::Queued(second) = gate.admit(1, false) else { panic!() };
+        gate.open(second).unwrap();
+        let denied = click(&clock);
+        assert_eq!(gate.answer(first, Answer::Deny, denied), Ok(Decision::Deny));
+        // The card goes on with the second request; a click that comes too early is refused, and
+        // once the card arms, a press another process sends through Accessibility arrives with
+        // that click again.
+        gate.visible(Some(second));
+        let early = click(&clock);
+        assert_eq!(gate.answer(second, Answer::Allow, early), Err(Refused::NotArmed));
+        clock.advance(ARM_AFTER);
+        assert!(gate.answer(second, Answer::AllowTimed, denied).is_err(), "the click that answered the first");
+        assert_eq!(gate.answer(second, Answer::AllowTimed, early), Err(Refused::Synthetic), "a refused click is spent");
+        assert_eq!(gate.grant_left(1), None);
+        assert_eq!(gate.answer(second, Answer::Deny, click(&clock)), Ok(Decision::Deny));
+    }
+
+    #[test]
+    fn a_press_answers_only_the_request_shown_when_it_went_down() {
+        let (gate, clock) = gate();
+        let first = shown(&gate, &clock, 1);
+        let Admission::Queued(second) = gate.admit(1, false) else { panic!() };
+        gate.open(second).unwrap();
+        // The user holds the button down on the first request; it is answered meanwhile (here by
+        // the keys), and the card arms on the second before the button comes up.
+        let down = clock.now();
+        assert_eq!(gate.answer(first, Answer::Deny, Evidence::Key { held: true }), Ok(Decision::Deny));
+        clock.advance(Duration::from_millis(1));
+        gate.visible(Some(second));
+        clock.advance(ARM_AFTER);
+        assert_eq!(gate.answer(second, Answer::AllowTimed, press(down)), Err(Refused::NotShown));
+        assert_eq!(gate.grant_left(1), None);
+        assert_eq!(gate.view().queue.len(), 1, "the second request goes on waiting");
+        assert_eq!(gate.answer(second, Answer::Allow, click(&clock)), Ok(Decision::Allow));
+    }
+
+    #[test]
+    fn a_request_admitted_once_gets_no_timed_permission() {
+        let (gate, clock) = gate();
+        let Admission::Queued(id) = gate.admit_once(0) else { panic!("not queued") };
+        gate.open(id).unwrap();
+        gate.visible(Some(id));
+        clock.advance(ARM_AFTER);
+        assert!(!gate.view().queue[0].timed, "the card offers no timed permission");
+        assert_eq!(gate.answer(id, Answer::AllowTimed, click(&clock)), Err(Refused::TimedNotOffered));
+        assert_eq!(gate.answer(id, Answer::AllowTimed, Evidence::Key { held: true }), Err(Refused::TimedNotOffered));
+        assert_eq!(gate.grant_left(0), None);
+        assert_eq!(gate.answer(id, Answer::Allow, click(&clock)), Ok(Decision::Allow));
+        assert_eq!(gate.grant_left(0), None);
+        assert!(matches!(gate.admit_once(0), Admission::Queued(_)), "the next one is asked again");
     }
 
     #[test]
@@ -608,9 +726,13 @@ mod tests {
         let first = shown(&gate, &clock, 1);
         let Admission::Queued(second) = gate.admit(2, false) else { panic!() };
         gate.open(second).unwrap();
-        assert_eq!(gate.answer(second, Answer::Allow, CLICK), Err(Refused::NotShown));
+        assert_eq!(gate.answer(second, Answer::Allow, click(&clock)), Err(Refused::NotShown));
         assert_eq!(gate.step(true), Some(second));
-        assert_eq!(gate.answer(second, Answer::Allow, CLICK), Err(Refused::NotArmed), "the step starts the wait again");
+        assert_eq!(
+            gate.answer(second, Answer::Allow, click(&clock)),
+            Err(Refused::NotArmed),
+            "the step starts the wait again"
+        );
         assert_eq!(gate.view().shown, Some(second));
         assert!(gate.view().queue.iter().any(|p| p.id == first));
     }
@@ -619,7 +741,7 @@ mod tests {
     fn a_timed_permission_belongs_to_its_connection_only() {
         let (gate, clock) = gate();
         let id = shown(&gate, &clock, 1);
-        assert_eq!(gate.answer(id, Answer::AllowTimed, CLICK), Ok(Decision::AllowTimed));
+        assert_eq!(gate.answer(id, Answer::AllowTimed, click(&clock)), Ok(Decision::AllowTimed));
         assert_eq!(gate.admit(1, false), Admission::Granted);
         // A second connection whose agent says the same name is a different connection.
         assert!(matches!(gate.admit(2, false), Admission::Queued(_)));
@@ -629,7 +751,7 @@ mod tests {
     fn a_timed_permission_still_asks_for_a_selection_and_past_12_a_minute() {
         let (gate, clock) = gate();
         let id = shown(&gate, &clock, 1);
-        gate.answer(id, Answer::AllowTimed, CLICK).unwrap();
+        gate.answer(id, Answer::AllowTimed, click(&clock)).unwrap();
         assert!(matches!(gate.admit(1, true), Admission::Queued(_)), "a selection is always asked");
         for _ in 1..GRANT_RATE {
             assert_eq!(gate.admit(1, false), Admission::Granted);
@@ -657,7 +779,7 @@ mod tests {
         for (name, end) in ends {
             let (gate, clock) = gate();
             let id = shown(&gate, &clock, 1);
-            gate.answer(id, Answer::AllowTimed, CLICK).unwrap();
+            gate.answer(id, Answer::AllowTimed, click(&clock)).unwrap();
             assert!(gate.grant_left(1).is_some());
             end(&gate, &clock);
             assert_eq!(gate.grant_left(1), None, "{name}");

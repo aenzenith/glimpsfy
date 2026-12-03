@@ -49,6 +49,11 @@ pub struct AgentRequest {
     pub boxes: Vec<[f64; 4]>,
     /// The time left before it times out.
     pub left_ms: u64,
+    /// The card offers Allow for 10 minutes; a request from the command line does not.
+    pub timed: bool,
+    /// The shortcut's action a request from the command line asks to run; the card names it
+    /// instead of the kind.
+    pub action: Option<crate::shortcuts::Action>,
 }
 
 /// The card's keys, as accelerators; a key another app or action holds is `None` and leaves the

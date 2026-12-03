@@ -145,6 +145,8 @@
   "agent.ask.text": "请求一个区域中的文字。",
   "agent.ask.areaPick": "请求由你选择的区域的截图。",
   "agent.ask.textPick": "请求由你选择的区域中的文字。",
+  "agent.ask.action": "请求执行“{action}”。",
+  "agent.commandLine": "命令行",
   "agent.pickTarget": "区域由你来选择。",
   "agent.left": "{n} 秒",
   "agent.leftLabel": "剩余时间",

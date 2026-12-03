@@ -7,6 +7,7 @@
 // 0.6 s and with a click the hardware made. The card never holds what would be sent; its thumbnail
 // is a small picture of it.
 
+import type { ShortcutAction } from "../keys";
 import type { Selection } from "./capture";
 import { call, on, type EpochMs } from "./core";
 
@@ -36,6 +37,11 @@ export type AgentRequest = {
   boxes: [number, number, number, number][];
   /** The time left before it times out. */
   leftMs: number;
+  /** The card offers Allow for 10 minutes; a request from the command line does not. */
+  timed: boolean;
+  /** The shortcut's action a request from the command line asks to run; the card names it
+   * instead of the kind. */
+  action: ShortcutAction | null;
 };
 
 /** The card's keys as accelerators; a key another app or action holds is `null`. */

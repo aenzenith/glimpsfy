@@ -48,6 +48,8 @@ mod send;
 mod session;
 mod settings;
 mod shortcuts;
+#[cfg(target_os = "macos")]
+mod single_instance;
 mod trace;
 mod tray;
 mod update;
@@ -65,6 +67,21 @@ pub struct AppState {
     pub sessions: session::Sessions,
 }
 
+/// A second launch (a login item racing a manual start) does nothing, unless the menu bar icon
+/// is hidden: then it opens Settings, the only way back to them. One that asks for something
+/// (`glimpsfy capture --area`, `--action capture-area`, or a `glimpsfy://` URL on Windows and
+/// Linux) runs it here instead; on macOS one that captures without a selection the user makes
+/// waits on the approval card first (`cli::run_external`).
+fn second_launch(app: &tauri::AppHandle, arguments: &[String]) {
+    match cli::parse(arguments) {
+        cli::Invocation::Action(action) => cli::run_external(app, action),
+        cli::Invocation::Url(capture) => cli::open_url(app, capture),
+        cli::Invocation::App => popover::second_launch(app),
+        // A refused URL was logged; help, version, `mcp` and usage errors end in `cli::early`.
+        _ => {}
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Help, version, a usage error and `glimpsfy mcp` (an agent's stdio server) end here, and a
@@ -78,18 +95,14 @@ pub fn run() {
     if let Some(code) = permissions::probe() {
         std::process::exit(code);
     }
-    let builder = tauri::Builder::default()
-        // A second launch (a login item racing a manual start) does nothing, unless the menu bar
-        // icon is hidden: then it opens Settings, the only way back to them. One that asks for
-        // something (`glimpsfy capture --area`, `--action capture-area`, or a `glimpsfy://` URL
-        // on Windows and Linux) runs it here instead.
-        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| match cli::parse(&arguments) {
-            cli::Invocation::Action(action) => cli::run_when_ready(app, action),
-            cli::Invocation::Url(capture) => cli::open_url(app, capture),
-            cli::Invocation::App => popover::second_launch(app),
-            // A refused URL was logged; help, version, `mcp` and usage errors end in `cli::early`.
-            _ => {}
-        }))
+    let builder = tauri::Builder::default();
+    // macOS has its own, whose socket only this user can reach (`single_instance.rs`).
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(single_instance::plugin(second_launch));
+    #[cfg(not(target_os = "macos"))]
+    let builder =
+        builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| second_launch(app, &arguments)));
+    let builder = builder
         // After single-instance, so a second launch has handed its URL over and exited before
         // this reads the arguments. Its JavaScript API gets no permission.
         .plugin(tauri_plugin_deep_link::init())

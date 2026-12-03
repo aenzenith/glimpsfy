@@ -145,6 +145,8 @@
   "agent.ask.text": "bir alandaki metni istiyor.",
   "agent.ask.areaPick": "senin seçeceğin bir alanın görüntüsünü istiyor.",
   "agent.ask.textPick": "senin seçeceğin bir alandaki metni istiyor.",
+  "agent.ask.action": "“{action}” eylemini çalıştırmak istiyor.",
+  "agent.commandLine": "Komut satırı",
   "agent.pickTarget": "Alanı İzin ver yerine sen seçeceksin.",
   "agent.left": "{n} sn",
   "agent.leftLabel": "Kalan süre",

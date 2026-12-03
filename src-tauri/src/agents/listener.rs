@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use glimpsfy_mcp::gate::Gate;
 use glimpsfy_mcp::peer;
-use glimpsfy_mcp::server::{self, ServerInfo};
+use glimpsfy_mcp::server::{self, Host, ServerInfo};
 use tauri::AppHandle;
 
 use super::host::AppHost;
@@ -45,13 +45,19 @@ impl Listener {
 
     /// Closes the socket and every connection; their sessions end their requests as they leave.
     pub fn stop(self) {
-        self.stop.store(true, Ordering::SeqCst);
+        {
+            // The flag goes up under the streams' lock, which the accept thread also holds while it
+            // adds a stream: a connection that passed the peer checks meanwhile is either closed
+            // here or never served there.
+            let streams = self.streams.lock().unwrap_or_else(|p| p.into_inner());
+            self.stop.store(true, Ordering::SeqCst);
+            for stream in streams.values() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
         // The accept call wakes for this connection and sees the stop.
         let _ = UnixStream::connect(&self.path);
         let _ = std::fs::remove_file(&self.path);
-        for stream in self.streams.lock().unwrap_or_else(|p| p.into_inner()).values() {
-            let _ = stream.shutdown(Shutdown::Both);
-        }
     }
 
     pub fn close(&self, connection: u64) -> bool {
@@ -96,7 +102,17 @@ fn accept(
         let (Ok(reader), Ok(closer)) = (stream.try_clone(), stream.try_clone()) else {
             continue;
         };
-        streams.lock().unwrap_or_else(|p| p.into_inner()).insert(connection, closer);
+        {
+            let mut open = streams.lock().unwrap_or_else(|p| p.into_inner());
+            if stop.load(Ordering::SeqCst) {
+                // The server was turned off while this connection was being checked.
+                drop(open);
+                let _ = stream.shutdown(Shutdown::Both);
+                host.bye(connection);
+                return;
+            }
+            open.insert(connection, closer);
+        }
         let (host, gate, streams, info) =
             (host.clone(), gate.clone(), streams.clone(), ServerInfo { version: version.clone() });
         let spawned = std::thread::Builder::new().name(format!("glimpsfy-agent-{connection}")).spawn(move || {
