@@ -165,12 +165,25 @@ struct EditorSource {
     suggest: Option<(Option<PathBuf>, String)>,
 }
 
-/// The editor's images, newest last. The one before the newest stays until the page lets it go,
-/// so a capture handed over while the editor holds unsaved drawings never takes the old image
-/// away before the user decided whether to save it.
-static EDITOR: Mutex<Vec<EditorSource>> = Mutex::new(Vec::new());
+/// The editor's images and what the page read of them. One lock holds both, so an image the page
+/// starts to read is never trimmed between the read and an arrival's trim.
+struct Editor {
+    /// Newest last. The one the page shows stays until the page lets it go, so images handed
+    /// over while the editor holds unsaved drawings never take it away before the user decided
+    /// whether to save them; see [`trim`].
+    images: Vec<EditorSource>,
+    /// The tokens of the images whose bytes the page read and has not let go, newest last: the
+    /// one it shows and the one it is about to show. Only the last two count, so a page that
+    /// went away without letting go holds no more than that.
+    read: Vec<String>,
+    /// The tokens of the captures whose bytes the page has not read yet. A capture cannot be
+    /// taken again, so it stays until the page reads it or lets it go, however many arrive.
+    waiting: Vec<String>,
+}
 
-fn editor() -> MutexGuard<'static, Vec<EditorSource>> {
+static EDITOR: Mutex<Editor> = Mutex::new(Editor { images: Vec::new(), read: Vec::new(), waiting: Vec::new() });
+
+fn editor() -> MutexGuard<'static, Editor> {
     EDITOR.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -184,16 +197,17 @@ fn find<'a>(images: &'a [EditorSource], token: &str) -> CommandResult<&'a Editor
 /// What the subject commands need of the editor image `token`: its colour, its pixels per point
 /// and its own history record.
 pub(super) fn editor_facts(token: &str) -> CommandResult<(ColorInfo, f64, Arc<EditorRecord>)> {
-    let images = editor();
-    let source = find(&images, token)?;
+    let editor = editor();
+    let source = find(&editor.images, token)?;
     Ok((source.color.clone(), source.image.scale, source.record.clone()))
 }
 
 /// The image backgrounds the documents of the editor's images name (`frames.rs` serves their
 /// previews).
 pub(crate) fn editor_backgrounds() -> Vec<String> {
-    let images = editor();
-    images
+    let editor = editor();
+    editor
+        .images
         .iter()
         .flat_map(|s| [s.document.as_deref(), s.image.document.as_deref()])
         .flatten()
@@ -207,15 +221,37 @@ pub(crate) fn editor_backgrounds() -> Vec<String> {
 
 /// The tokens of the images the editor holds.
 pub(super) fn editor_tokens() -> Vec<String> {
-    editor().iter().map(|s| s.image.token.clone()).collect()
+    editor().images.iter().map(|s| s.image.token.clone()).collect()
 }
 
-/// Makes `source` the editor's image and keeps the one before it.
+/// Makes `source` the editor's image and keeps the ones the page still needs.
 fn keep(source: EditorSource) {
-    let mut images = editor();
+    let mut editor = editor();
+    let Editor { images, read, waiting } = &mut *editor;
+    // A file, the clipboard's image and a combined image can be opened or made again; a capture
+    // is already closed and cannot.
+    if source.image.encoding == EditorEncoding::Rgba && source.image.combined_from.is_none() {
+        waiting.push(source.image.token.clone());
+    }
     images.push(source);
-    let extra = images.len().saturating_sub(2);
-    images.drain(..extra);
+    trim(images, read, waiting, |s| &s.image.token);
+}
+
+/// Leaves the newest image, the ones the page read and has not let go, and every capture it has
+/// not read yet: the page asks about unsaved drawings before it shows a capture, and a capture
+/// cannot be taken again, so it waits here until the page shows it or lets it go. Before the page
+/// read any, the one before the newest stays as well.
+fn trim<T>(images: &mut Vec<T>, read: &[String], waiting: &[String], token: impl Fn(&T) -> &str) {
+    let Some(newest) = images.pop() else { return };
+    let before_newest = if read.is_empty() { images.len().checked_sub(1) } else { None };
+    let mut index = 0;
+    images.retain(|image| {
+        let named = |list: &[String]| list.iter().any(|t| t == token(image));
+        let keep = named(read) || named(waiting) || Some(index) == before_newest;
+        index += 1;
+        keep
+    });
+    images.push(newest);
 }
 
 fn token() -> String {
@@ -334,8 +370,8 @@ pub(super) fn prepare(
             (found.0, found.1, origin, found.2)
         }
         RenderSource::Editor { token } => {
-            let images = editor();
-            let source = find(&images, token)?;
+            let editor = editor();
+            let source = find(&editor.images, token)?;
             // The editor's output has no capture; the toast shows on the main display.
             let origin = Selection { capture_id: CaptureId(0), display_id: DisplayId(0), rect: nowhere };
             // With its background removed, the image is a new one with a record of its own
@@ -585,7 +621,7 @@ fn suggestion(app: &AppHandle, source: &RenderSource, format: Option<ImageFormat
     let output = app.state::<AppState>().settings.get().output;
     let (save_folder, ext) = (output.save_folder, format.unwrap_or(output.format).extension());
     let suggest = match source {
-        RenderSource::Editor { token } => find(&editor(), token).ok().and_then(|s| s.suggest.clone()),
+        RenderSource::Editor { token } => find(&editor().images, token).ok().and_then(|s| s.suggest.clone()),
         RenderSource::Capture { .. } => None,
     }
     .filter(|(folder, _)| !folder.as_deref().is_some_and(|f| app_owned(app, f)));
@@ -1150,8 +1186,9 @@ pub fn editor_set_document(token: String, document: Option<String>) -> CommandRe
     if let Some(document) = &document {
         glimpsfy_annotate::Document::from_json(document).map_err(|e| CommandError::invalid(e.to_string()))?;
     }
-    let mut images = editor();
-    let source = images
+    let mut editor = editor();
+    let source = editor
+        .images
         .iter_mut()
         .find(|s| s.image.token == token)
         .ok_or_else(|| CommandError::not_found("the editor's image is no longer open"))?;
@@ -1159,17 +1196,27 @@ pub fn editor_set_document(token: String, document: Option<String>) -> CommandRe
     Ok(())
 }
 
-/// The image the editor shows, for a page that loads after `editor://opened` was sent.
+/// The editor's images, oldest first, for a page that loads after their `editor://opened` was
+/// sent: it takes them in that order, as if each event had reached it.
 #[tauri::command]
-pub fn editor_current() -> Option<EditorImage> {
-    editor().last().map(|s| s.image.clone())
+pub fn editor_pending() -> Vec<EditorImage> {
+    editor().images.iter().map(|s| s.image.clone()).collect()
 }
 
 /// The bytes of the editor's image as a raw binary response: RGBA rows for a capture, the file's
 /// own bytes for a file (see `EditorImage::encoding`).
 #[tauri::command]
 pub async fn editor_image(token: String) -> CommandResult<Response> {
-    let bytes = find(&editor(), &token)?.bytes.clone();
+    let bytes = {
+        let mut editor = editor();
+        let bytes = find(&editor.images, &token)?.bytes.clone();
+        editor.waiting.retain(|waiting| *waiting != token);
+        editor.read.retain(|read| *read != token);
+        editor.read.push(token);
+        let extra = editor.read.len().saturating_sub(2);
+        editor.read.drain(..extra);
+        bytes
+    };
     off_main(move || {
         Ok(Response::new(match bytes {
             Bytes::Frame(frame) => frame.to_rgba(),
@@ -1184,5 +1231,25 @@ pub async fn editor_image(token: String) -> CommandResult<Response> {
 #[tauri::command]
 pub fn editor_close(token: String) {
     super::subject::forget(&token);
-    editor().retain(|s| s.image.token != token);
+    let mut editor = editor();
+    editor.images.retain(|s| s.image.token != token);
+    editor.read.retain(|read| *read != token);
+    editor.waiting.retain(|waiting| *waiting != token);
+}
+
+#[cfg(test)]
+mod tests {
+    /// The page shows `a` with unsaved drawings while `b` to `e` arrive, `c` a capture; and three
+    /// captures arrive before a page read any.
+    #[test]
+    fn arrivals_never_drop_the_shown_image_or_a_capture_not_shown_yet() {
+        let list = |tokens: &[&str]| tokens.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let mut images = vec!["a", "b", "c", "d", "e"];
+        super::trim(&mut images, &list(&["a"]), &list(&["c"]), |i| *i);
+        assert_eq!(images, ["a", "c", "e"]);
+
+        let mut images = vec!["c1", "c2", "c3"];
+        super::trim(&mut images, &[], &list(&["c1", "c2", "c3"]), |i| *i);
+        assert_eq!(images, ["c1", "c2", "c3"]);
+    }
 }

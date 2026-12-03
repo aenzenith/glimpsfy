@@ -79,7 +79,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         render::editor_open_clipboard,
         render::editor_open_capture,
         render::editor_combine,
-        render::editor_current,
+        render::editor_pending,
         render::editor_image,
         render::editor_close,
         render::editor_set_document,

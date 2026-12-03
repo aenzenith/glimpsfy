@@ -125,8 +125,8 @@ export const editor_open_capture = (captureId: CaptureId, displayId: DisplayId, 
 /** Lays the history's screenshots onto one new image and opens it in the editor, which tells
  * the page with `editor://opened`. */
 export const editor_combine = (request: CombineRequest) => call<EditorImage>("editor_combine", { request });
-/** The image the editor shows, if any. */
-export const editor_current = () => call<EditorImage | null>("editor_current");
+/** The editor's images, oldest first, for a page that loads after their `editor://opened`. */
+export const editor_pending = () => call<EditorImage[]>("editor_pending");
 /** The editor image's bytes: RGBA rows or the file's own bytes (see `EditorImage.encoding`). */
 export const editor_image = (token: string) => call<ArrayBuffer>("editor_image", { token });
 /** Forgets the editor's image when its window closes. */

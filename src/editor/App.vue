@@ -51,10 +51,10 @@ import { ApiError, on, onWindow } from "../lib/api/core";
 import {
   EDITOR_OPENED,
   editor_close,
-  editor_current,
   editor_image,
   editor_open,
   editor_open_clipboard,
+  editor_pending,
   editor_set_document,
   output_copy_rendered,
   output_save_as_rendered,
@@ -74,6 +74,7 @@ import { uploadsAllowed } from "../lib/network";
 import { can, isMac } from "../lib/platform";
 import type { ImageFormat, Settings } from "../lib/settings";
 import { jobName } from "../ocr/text";
+import { keyLetter } from "../lib/key-letter";
 import { TOOLS, toolForKey, toolIcon, type ToolId } from "../overlay/tools";
 import FirstUploadDialog from "../upload/FirstUploadDialog.vue";
 import ObjectsPanel from "./ObjectsPanel.vue";
@@ -133,8 +134,6 @@ const sheet = shallowRef<Sheet | null>(null);
 let pan: { x: number; y: number; view: View } | null = null;
 let messageTimer = 0;
 let loadingToken: string | null = null;
-/** An image the page asked for itself, so its `editor://opened` needs no second question. */
-let expected = false;
 let closing = false;
 
 // ------------------------------------------------------------------------------ derived
@@ -562,22 +561,62 @@ async function show(img: EditorImage): Promise<void> {
       loadingToken = null;
       loading.value = false;
     }
-    expected = false;
   }
 }
 
-/** An image arrived from the core (`editor://opened`): a capture the overlay handed over, or a
- * history entry (`history_open_in_editor` calls `editor_open`). */
+/** True while arrivals are asked about and shown, one after another. */
+let receiving = false;
+/** The arrival the open question is about. */
+let asked: EditorImage | null = null;
+/** Arrivals waiting for their turn, oldest first: every capture, then at most one other image. */
+let waiting: EditorImage[] = [];
+
+function letGo(img: EditorImage): void {
+  void editor_close(img.token).catch(() => {});
+}
+
+/** A file or the clipboard's image can be opened again, and a combined image made again, so their
+ * question offers Cancel and a newer arrival takes their place. A capture is already closed and
+ * cannot be taken again, so only Save and Don't save remain, and it waits for its turn. */
+function refusable(img: EditorImage): boolean {
+  return img.encoding === "file" || img.combinedFrom !== null;
+}
+
+/** An image arrived from the core (`editor://opened`): a capture the overlay handed over, a
+ * history entry (`history_open_in_editor` calls `editor_open`), a dropped file or the clipboard's
+ * image. Each one gets its own answer: Cancel refuses that image alone, and captures that arrive
+ * meanwhile keep their turn. */
 async function incoming(img: EditorImage): Promise<void> {
-  if (image.value?.token === img.token || loadingToken === img.token) return;
-  // A file or the clipboard's image can be opened again, and a combined image made again, so
-  // their question offers Cancel. A capture is already closed and cannot be refused, so only Save
-  // and Don't save remain.
-  if (!expected && !(await settle(t("editor.unsaved.titleNext"), img.encoding === "file" || img.combinedFrom !== null))) {
-    void editor_close(img.token).catch(() => {});
-    return;
+  const known = (other: EditorImage | null) => other?.token === img.token;
+  if (known(image.value) || loadingToken === img.token || known(asked) || waiting.some(known)) return;
+  for (const older of waiting.filter(refusable)) letGo(older);
+  waiting = [...waiting.filter((older) => !refusable(older)), img];
+  if (receiving) return;
+  receiving = true;
+  try {
+    let next = waiting.shift();
+    while (next) {
+      asked = next;
+      const go = await settle(t("editor.unsaved.titleNext"), refusable(next));
+      asked = null;
+      if (!go) letGo(next);
+      else {
+        // The drawings were saved or left, so the first waiting image needs no question of its
+        // own; it takes the place of one that can be opened again (the core kept only the newest
+        // of those).
+        const newer = refusable(next) ? waiting.shift() : undefined;
+        if (newer) {
+          letGo(next);
+          next = newer;
+        }
+        await show(next);
+      }
+      next = waiting.shift();
+    }
+  } finally {
+    asked = null;
+    receiving = false;
   }
-  await show(img);
 }
 
 /** ⌘V: opens the clipboard's image as its shortcut does. The image arrives through
@@ -591,14 +630,12 @@ async function openClipboard(): Promise<void> {
   }
 }
 
-/** Opens a file dropped on the window, after the unsaved question. */
+/** Opens a file dropped on the window. The image arrives through `editor://opened` like any other,
+ * so `incoming` asks about unsaved drawings in turn and Cancel lets the file go. */
 async function openPath(path: string): Promise<void> {
-  if (!(await settle(t("editor.unsaved.titleNext"), true))) return;
-  expected = true;
   try {
-    await show(await editor_open(path));
+    await editor_open(path);
   } catch (error) {
-    expected = false;
     say(errorText(error));
   }
 }
@@ -617,6 +654,10 @@ function unsavedText(): string {
 /** Asks about unsaved changes; resolves whether the page may go on. */
 function settle(title: string, cancellable: boolean): Promise<boolean> {
   engine.finishText();
+  // An open question can only be about closing the window, which refuses while arrivals are asked
+  // about; it answers no, so the window stays. That holds when the drawings were saved from the
+  // toolbar meanwhile too, or its Don't save would close the window over the arrival.
+  answer(false);
   if (!dirty.value) return Promise.resolve(true);
   return new Promise((resolve) => {
     sheet.value = { title, text: unsavedText(), cancellable, resolve };
@@ -1267,7 +1308,7 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   // ⌘V works in an empty editor too.
-  if (command && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "v") {
+  if (command && !e.altKey && !e.shiftKey && keyLetter(e) === "v") {
     e.preventDefault();
     void openClipboard();
     return;
@@ -1319,7 +1360,7 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   if (command) {
-    const k = e.key.toLowerCase();
+    const k = keyLetter(e);
     const run: Record<string, () => unknown> = {
       z: () => (e.shiftKey ? engine.redo() : engine.undo()),
       c: () => (e.shiftKey ? copyText() : output("copy")),
@@ -1343,12 +1384,12 @@ function onKeyDown(e: KeyboardEvent): void {
   }
   if (e.altKey) return;
   // F turns the image's beautify style on or off; ⇧F is free.
-  if (e.key.toLowerCase() === "f" && !e.shiftKey && !cropMode.value) {
+  if (keyLetter(e) === "f" && !e.shiftKey && !cropMode.value) {
     e.preventDefault();
     toggleBeautify();
     return;
   }
-  const match = toolForKey(e.key);
+  const match = toolForKey(keyLetter(e));
   if (match) chooseTool(match.id);
 }
 
@@ -1408,6 +1449,12 @@ onMounted(async () => {
   stops.push(
     await win.onCloseRequested(async (event) => {
       if (closing) return;
+      // While arrivals are asked about or shown the window stays, as a window with a sheet does;
+      // closing then would take a capture away that cannot be taken again.
+      if (receiving) {
+        event.preventDefault();
+        return;
+      }
       if (dirty.value) {
         event.preventDefault();
         if (!(await settle(t("editor.unsaved.title"), true))) return;
@@ -1419,9 +1466,10 @@ onMounted(async () => {
       await release();
     }),
   );
-  // A page that loads after `editor://opened` was sent picks the image up.
-  const current = await editor_current().catch(() => null);
-  if (current) await show(current);
+  // A page that loads after `editor://opened` was sent picks the images up in the order they
+  // came, each through the same queue as an event, which skips one an event already brought.
+  const pending = await editor_pending().catch(() => []);
+  for (const img of pending) void incoming(img);
 });
 
 onUnmounted(() => {
