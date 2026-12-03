@@ -9,7 +9,11 @@
 //! or `https` (or whose host is a template), a body that does not carry a file, a method without
 //! a body, a header Glimpsfy must set itself, or a template call that would prompt the user, read
 //! another input or parse XML (`syntax`). The values of parameters, headers and arguments often
-//! hold tokens, so all of them go to the keychain; the settings keep only their names.
+//! hold tokens, so all of them go to the keychain; the settings keep only their names. A request
+//! URL's query can hold a token too, written plainly or inside a call such as `{base64:…}`, so its
+//! `name=value` pairs become parameters in their order (`split_query`). A query that cannot move
+//! without changing the request or leaving a value behind refuses the file: a name that a template
+//! call builds, a value without a name, a name that comes twice, or a bare word after a pair.
 
 use std::collections::BTreeMap;
 
@@ -106,6 +110,7 @@ pub fn read(text: &str) -> Result<Imported, SxcuError> {
         name
     };
     values.insert("name".to_string(), FieldValue::Text(name));
+    let (request_url, query) = split_query(&request_url).map_err(|message| refuse("requestUrl", message))?;
     values.insert("requestUrl".to_string(), FieldValue::Text(request_url));
     values.insert("method".to_string(), FieldValue::Text(method));
     values.insert("body".to_string(), FieldValue::Text(body.to_string()));
@@ -138,6 +143,9 @@ pub fn read(text: &str) -> Result<Imported, SxcuError> {
                 names.push(key);
             }
         }
+        if field == "parameters" {
+            move_query(&query, &mut names, &mut secrets)?;
+        }
         values.insert(field.to_string(), FieldValue::Names(names));
     }
 
@@ -153,6 +161,152 @@ pub fn read(text: &str) -> Result<Imported, SxcuError> {
     }
 
     Ok(Imported { values, secrets })
+}
+
+/// Adds the query's pairs to the parameters, before the file's own and in the query's order, as
+/// the request sends them. A name has one value in the keychain (and the Credential Manager reads
+/// names without case), so a name that comes twice, in the query or in the query and the file's
+/// parameters, refuses the file instead of sending one value fewer.
+fn move_query(
+    query: &[(String, String)],
+    names: &mut Vec<String>,
+    secrets: &mut Vec<(String, String)>,
+) -> Result<(), SxcuError> {
+    let mut moved: Vec<String> = Vec::new();
+    for (name, value) in query {
+        let folded = name.to_lowercase();
+        if moved.iter().chain(names.iter()).any(|taken| taken.to_lowercase() == folded) {
+            return Err(refuse("requestUrl", "upload.sxcu.repeatedQuery"));
+        }
+        secrets.push((pair_secret_key("parameters", name), value.clone()));
+        moved.push(name.clone());
+    }
+    names.splice(0..0, moved);
+    Ok(())
+}
+
+/// Why a request URL's query cannot leave the settings: a name there is built by a template call,
+/// and a parameter's name is plain text in the settings.
+const TEMPLATE_QUERY_NAME: &str = "upload.sxcu.templateQueryName";
+
+/// Why a request URL's query cannot leave the settings: a value there has no name, and a parameter
+/// needs one.
+const NAMELESS_QUERY: &str = "upload.sxcu.namelessQuery";
+
+/// Why a request URL's query cannot leave the settings unchanged: a word without a value follows
+/// a pair, and the parameters, which the pairs become, come after all of the address's own query.
+const QUERY_ORDER: &str = "upload.sxcu.queryOrder";
+
+/// A request URL without the pairs taken out of its query, and those pairs as parameters.
+pub type SplitQuery = (String, Vec<(String, String)>);
+
+/// Takes the `name=value` pairs out of a request URL's query: the URL without them, and the pairs
+/// as parameters in their order, their text decoded as the address carried it and written as
+/// request templates. A value's template calls move with it unchanged, since a parameter is filled
+/// and encoded as the address is (`Template::fill_address`), so `{filename}` and `{base64:…}` give
+/// the host the same text. A word without `=` (and an empty `=`) stays, but only before every pair,
+/// so the order holds; a value without a name and a name built by a template call are refused.
+pub fn split_query(url: &str) -> Result<SplitQuery, &'static str> {
+    let (marks, _) = scan(url);
+    let end = marks.iter().find(|(_, c)| *c == '#').map_or(url.len(), |(at, _)| *at);
+    let Some(start) = marks.iter().find(|(at, c)| *c == '?' && *at < end).map(|(at, _)| *at) else {
+        return Ok((url.to_string(), Vec::new()));
+    };
+    let ampersands = marks.iter().filter(|(at, c)| *c == '&' && (start..end).contains(at)).map(|(at, _)| *at);
+    let mut kept = Vec::new();
+    let mut moved = Vec::new();
+    let mut from = start + 1;
+    for to in ampersands.chain([end]) {
+        let piece = &url[from..to];
+        from = to + 1;
+        match query_pair(piece)? {
+            Some(pair) => moved.push(pair),
+            None if piece.is_empty() => {}
+            None if !moved.is_empty() => return Err(QUERY_ORDER),
+            None => kept.push(piece),
+        }
+    }
+    if moved.is_empty() {
+        return Ok((url.to_string(), moved));
+    }
+    let query = if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) };
+    Ok((format!("{}{query}{}", &url[..start], &url[end..]), moved))
+}
+
+/// A query piece as a parameter, or `None` when it stays in the address (a word without `=`, an
+/// `=` with neither name nor value).
+fn query_pair(piece: &str) -> Result<Option<(String, String)>, &'static str> {
+    let (marks, calls) = scan(piece);
+    let Some(equals) = marks.iter().find(|(_, c)| *c == '=').map(|(at, _)| *at) else {
+        return if calls.is_empty() { Ok(None) } else { Err(TEMPLATE_QUERY_NAME) };
+    };
+    if calls.iter().any(|call| call.start < equals) {
+        return Err(TEMPLATE_QUERY_NAME);
+    }
+    let name = decode(&unescape(&piece[..equals]));
+    if name.trim().is_empty() {
+        // A value without a name would stay in the address, and so in the settings.
+        return if equals + 1 == piece.len() { Ok(None) } else { Err(NAMELESS_QUERY) };
+    }
+    let mut value = String::new();
+    let mut from = equals + 1;
+    for call in calls.iter().chain([&(piece.len()..piece.len())]) {
+        for c in decode(&unescape(&piece[from..call.start])).chars() {
+            if matches!(c, '{' | '}' | '|' | '\\') {
+                value.push('\\');
+            }
+            value.push(c);
+        }
+        value.push_str(&piece[call.clone()]);
+        from = call.end;
+    }
+    Ok(Some((name, value)))
+}
+
+/// A request template's own characters outside its escapes and calls, by byte offset, and the
+/// byte ranges of its calls. Only `\{`, `\}`, `\|` and `\\` are escapes, as in `syntax`.
+fn scan(text: &str) -> (Vec<(usize, char)>, Vec<std::ops::Range<usize>>) {
+    let (mut marks, mut calls) = (Vec::new(), Vec::new());
+    let (mut depth, mut opened) = (0usize, 0usize);
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' if chars.peek().is_some_and(|(_, next)| matches!(next, '{' | '}' | '|' | '\\')) => {
+                chars.next();
+            }
+            '{' => {
+                if depth == 0 {
+                    opened = at;
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    calls.push(opened..at + 1);
+                }
+            }
+            _ if depth == 0 => marks.push((at, c)),
+            _ => {}
+        }
+    }
+    if depth > 0 {
+        calls.push(opened..text.len());
+    }
+    (marks, calls)
+}
+
+/// A template's text without calls as it reads, its escapes undone.
+fn unescape(text: &str) -> String {
+    Template::parse(text, Place::Request).map_or_else(|_| text.to_string(), |template| template.fill(""))
+}
+
+/// Text of a query decoded: `%xx` is a byte and `+` a space.
+fn decode(text: &str) -> String {
+    // As the value of a pair without a name, the whole text is read, `=` signs and all; it holds
+    // no `&`, which marks the pieces of the query.
+    let query = format!("={text}");
+    url::form_urlencoded::parse(query.as_bytes()).next().map(|(_, value)| value.into_owned()).unwrap_or_default()
 }
 
 fn field_name(field: &str) -> &'static str {

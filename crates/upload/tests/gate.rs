@@ -123,9 +123,9 @@ fn no_request_leaves_before_the_user_confirms_the_destination() {
             let stored = Stored { values: Some(&values), confirmed };
             let begun = f.uploader.begin(&pid, stored, png(), "shot.png", "image/png");
             assert!(matches!(begun, Err(UploadError::NotConfirmed { .. })), "{provider} began an upload: {begun:?}");
-            let tested = f.uploader.test(&pid, stored);
+            let tested = f.uploader.test(f.uploader.snapshot(), &pid, stored);
             assert!(matches!(tested, Err(UploadError::NotConfirmed { .. })), "{provider} ran a test: {tested:?}");
-            match f.uploader.delete(&pid, stored, &handle(&f.server, provider)) {
+            match f.uploader.delete(f.uploader.snapshot(), &pid, stored, &handle(&f.server, provider)) {
                 Err(UploadError::NotConfirmed { .. }) => {}
                 // A deletion page is handed to the browser; Glimpsfy itself requests nothing.
                 Ok(DeleteOutcome::OpenPage { .. }) => {}
@@ -193,11 +193,11 @@ fn confirmed_requests_reach_the_chosen_host_and_no_other() {
         let result = f.uploader.run(pending, &|_| {}).unwrap_or_else(|e| panic!("{provider} failed: {e}"));
         assert!(f.server.requests().len() > before, "{provider} uploaded nowhere");
 
-        f.uploader.test(&pid, stored).unwrap_or_else(|e| panic!("{provider} test failed: {e}"));
+        f.uploader.test(f.uploader.snapshot(), &pid, stored).unwrap_or_else(|e| panic!("{provider} test failed: {e}"));
 
         // The link and the deletion link point at the canary; deleting must not follow them there.
         if let Some(deletion) = &result.deletion {
-            match f.uploader.delete(&pid, stored, deletion) {
+            match f.uploader.delete(f.uploader.snapshot(), &pid, stored, deletion) {
                 Ok(_) | Err(UploadError::HostNotAllowed { .. }) => {}
                 Err(other) => panic!("{provider} delete failed oddly: {other}"),
             }
@@ -262,8 +262,13 @@ fn no_request_leaves_while_uploads_or_the_network_are_off() {
             switch.store(position, Ordering::SeqCst);
             let begun = f.uploader.begin(&pid, stored, png(), "shot.png", "image/png").map(drop);
             off(&format!("{provider}'s upload"), expected, begun);
-            off(&format!("{provider}'s test"), expected, f.uploader.test(&pid, stored).map(drop));
-            let deleted = f.uploader.delete(&pid, stored, &handle(&f.server, provider)).map(drop);
+            off(
+                &format!("{provider}'s test"),
+                expected,
+                f.uploader.test(f.uploader.snapshot(), &pid, stored).map(drop),
+            );
+            let deleted =
+                f.uploader.delete(f.uploader.snapshot(), &pid, stored, &handle(&f.server, provider)).map(drop);
             off(&format!("{provider}'s deletion"), expected, deleted);
 
             // Admitted while the switches allowed it, switched off before its thread sent it.

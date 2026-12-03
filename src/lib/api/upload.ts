@@ -331,6 +331,12 @@ export function upload_remove_secret(providerId: ProviderId, key: string): Promi
   return call("upload_remove_secret", { providerId, key });
 }
 
+/** Renames a name of a secret pairs row (`field`): its value moves to the new name and the new
+ * name is saved before the old value goes, so a failure keeps the saved name and its value. */
+export function upload_rename_pair(providerId: ProviderId, field: string, from: string, to: string): Promise<void> {
+  return call("upload_rename_pair", { providerId, field, from, to });
+}
+
 /** Whether the keychain holds the secret; the value itself never comes back. */
 export function upload_secret_status(providerId: ProviderId, key: string): Promise<boolean> {
   return call("upload_secret_status", { providerId, key });

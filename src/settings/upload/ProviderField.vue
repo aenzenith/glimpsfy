@@ -11,7 +11,8 @@ import FormRow from "../../components/FormRow.vue";
 import GIcon from "../../components/GIcon.vue";
 import SelectControl from "../../components/SelectControl.vue";
 import SwitchControl from "../../components/SwitchControl.vue";
-import { upload_remove_secret, upload_secret_status, upload_set_secret, type Issue } from "../../lib/api/upload";
+import { ApiError } from "../../lib/api/core";
+import { upload_remove_secret, upload_rename_pair, upload_secret_status, upload_set_secret, type Issue } from "../../lib/api/upload";
 import { t, tp } from "../../lib/i18n";
 import { issueText, tk } from "../../upload/text";
 import { describeError, uid } from "../text";
@@ -278,15 +279,21 @@ async function onPairName(row: Row): Promise<void> {
   const old = row.saved;
   if (old) {
     try {
-      await upload_remove_secret(props.providerId, pairSecretKey(props.field.key, old));
-    } catch {
-      // The old value may not exist; the new name needs its value again either way.
+      // The core saves the new name itself before the old value goes; the change below keeps this
+      // page's own next save from writing the old name back.
+      await upload_rename_pair(props.providerId, props.field.key, old, name);
+    } catch (error) {
+      // The old name stays saved with its value. The core refuses a name whose key holds another
+      // row's value already, which this page may not list yet.
+      const taken = error instanceof ApiError && error.message === "upload.issue.pairTaken";
+      row.error = taken ? t("upload.issue.pairTaken", { name }) : describeError(error);
+      return;
     }
-    row.state = "unknown";
   }
   row.saved = name;
   emit("change", pairsValue());
   if (row.value) await onPairValue(row);
+  else if (old) emit("secretChanged");
 }
 
 async function onPairValue(row: Row): Promise<void> {

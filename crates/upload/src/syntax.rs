@@ -106,6 +106,24 @@ impl Template {
         self.evaluate(&Answer::none(file_name)).unwrap_or_default()
     }
 
+    /// Fills a request template that is an address: what each call gives is percent-encoded
+    /// (`sigv4::encode`), the way the custom host encodes a whole parameter, so a call reaches the
+    /// host as the same text from the address and from a parameter (`{base64:{filename}}`
+    /// included), and a file name cannot cut the path or start a query. The address's own text is
+    /// left as it was written.
+    pub fn fill_address(&self, file_name: &str) -> String {
+        let answer = Answer::none(file_name);
+        let filled: Result<String, EvalError> = self
+            .0
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => Ok(text.clone()),
+                Piece::Call(call) => call.evaluate(&answer).map(|out| crate::sigv4::encode(&out, true)),
+            })
+            .collect();
+        filled.unwrap_or_default()
+    }
+
     /// Fills a template from a host's answer.
     pub fn evaluate(&self, answer: &Answer) -> Result<String, EvalError> {
         let mut out = String::new();

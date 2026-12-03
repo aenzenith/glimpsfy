@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use glimpsfy_capture::{Frame, ImageEncoding, PngEffort};
 use glimpsfy_history::{EntryId, EntryKind};
 use glimpsfy_upload::consent::ConsentInfo;
-use glimpsfy_upload::engine::{PendingUpload, Stored, SxcuImported};
+use glimpsfy_upload::engine::{PendingUpload, Stored, SxcuImported, PAIR_TAKEN};
 use glimpsfy_upload::http::HttpClient;
 use glimpsfy_upload::secrets::SecretStore;
 use glimpsfy_upload::{
@@ -330,13 +330,7 @@ fn upload_selection(
     let frame = crate::output::finish_pixels(frame, &origin, settings.output.retina);
     let file_name = capture_file_name(&settings, &origin, &frame);
     let png: Arc<[u8]> = frame.encode(ImageEncoding::Png(PngEffort::Balanced))?.into();
-    let pending = uploader()?.begin(
-        &provider,
-        stored(&settings, &provider),
-        UploadData::Bytes(png.clone()),
-        &file_name,
-        "image/png",
-    )?;
+    let pending = begin(app, &provider, UploadData::Bytes(png.clone()), &file_name, "image/png")?;
     session::close(app, selection.capture_id, CloseReason::Uploaded);
     let kept = Kept { width: frame.size.width, height: frame.size.height, scale: frame.scale.0 };
     let source = keep_capture(app, &origin, kept, &png, &file_name, None);
@@ -370,13 +364,7 @@ pub(crate) fn upload_rendered_capture(
     let settings = app.state::<AppState>().settings.get();
     let provider = chosen(provider_id, &settings)?;
     let (file_name, content_type) = file_type(&path)?;
-    let pending = uploader()?.begin(
-        &provider,
-        stored(&settings, &provider),
-        UploadData::File(path.clone()),
-        &file_name,
-        content_type,
-    )?;
+    let pending = begin(app, &provider, UploadData::File(path.clone()), &file_name, content_type)?;
     let origin = Origin::of_selection(app, &selection);
     session::close(app, selection.capture_id, CloseReason::Uploaded);
     let source = match std::fs::read(&path) {
@@ -512,16 +500,26 @@ pub async fn upload_file(
         let provider = chosen(provider_id, &settings)?;
         let (file_name, content_type) = file_type(&path)?;
         let path_for_retry = path.clone();
-        let pending = uploader()?.begin(
-            &provider,
-            stored(&settings, &provider),
-            UploadData::File(path),
-            &file_name,
-            content_type,
-        )?;
+        let pending = begin(&app, &provider, UploadData::File(path), &file_name, content_type)?;
         start(&app, &settings, pending, Source { entry_id, path: Some(path_for_retry), staged: false })
     })
     .await
+}
+
+/// Admits an upload against the settings as they are now, read while the engine holds off every
+/// change to the keychain (`Uploader::snapshot`), so an import or a rename that runs meanwhile
+/// cannot pair one host's address with another host's token. Nothing is sent before the lock goes.
+fn begin(
+    app: &AppHandle,
+    provider: &ProviderId,
+    data: UploadData,
+    file_name: &str,
+    content_type: &str,
+) -> CommandResult<PendingUpload> {
+    let uploader = uploader()?;
+    let _snapshot = uploader.snapshot();
+    let settings = app.state::<AppState>().settings.get();
+    Ok(uploader.begin(provider, stored(&settings, provider), data, file_name, content_type)?)
 }
 
 fn file_type(path: &Path) -> CommandResult<(String, &'static str)> {
@@ -779,8 +777,10 @@ pub fn delete_hosted(
     provider: &ProviderId,
     deletion: &DeletionHandle,
 ) -> CommandResult<DeleteOutcome> {
+    let uploader = uploader()?;
+    let snapshot = uploader.snapshot();
     let settings = app.state::<AppState>().settings.get();
-    Ok(uploader()?.delete(provider, stored(&settings, provider), deletion)?)
+    Ok(uploader.delete(snapshot, provider, stored(&settings, provider), deletion)?)
 }
 
 /// Checks a provider's settings and secrets against its host ("Test the connection"). It sends a
@@ -790,8 +790,10 @@ pub fn delete_hosted(
 #[tauri::command]
 pub async fn upload_test(app: AppHandle, provider_id: ProviderId) -> CommandResult<ProviderTestResult> {
     off_main(move || {
+        let uploader = uploader()?;
+        let snapshot = uploader.snapshot();
         let settings = app.state::<AppState>().settings.get();
-        Ok(uploader()?.test(&provider_id, stored(&settings, &provider_id))?)
+        Ok(uploader.test(snapshot, &provider_id, stored(&settings, &provider_id))?)
     })
     .await
 }
@@ -809,6 +811,71 @@ pub async fn upload_set_secret(provider_id: ProviderId, key: String, value: Stri
 #[tauri::command]
 pub async fn upload_remove_secret(provider_id: ProviderId, key: String) -> CommandResult<()> {
     off_main(move || Ok(uploader()?.remove_secret(&provider_id, &key)?)).await
+}
+
+/// Renames a header, argument or parameter of a secret `pairs` row (`field`): the value moves to
+/// the new name inside the core, the new name is saved, and only then does the old value go, so
+/// neither a refused keychain nor a settings file that cannot be written loses it. The value never
+/// reaches the page.
+#[tauri::command]
+pub async fn upload_rename_pair(
+    app: AppHandle,
+    provider_id: ProviderId,
+    field: String,
+    from: String,
+    to: String,
+) -> CommandResult<()> {
+    off_main(move || {
+        let state = app.state::<AppState>();
+        rename_pair(uploader()?, &state.settings, &provider_id, &field, &from, &to)?;
+        let _ = app.emit(crate::events::SETTINGS_CHANGED, state.settings.get());
+        Ok(())
+    })
+    .await
+}
+
+/// Puts `to` in the place of `from` among the names the settings keep for the row, under the
+/// store's lock, so a page that saved another value in the meantime keeps its change. A name the
+/// settings did not hold yet (a row whose first save is still on its way) is added.
+fn rename_pair(
+    uploader: &Uploader,
+    store: &SettingsStore,
+    id: &ProviderId,
+    field: &str,
+    from: &str,
+    to: &str,
+) -> CommandResult<()> {
+    let save = || {
+        store.update(|settings| {
+            let entry = settings
+                .upload
+                .providers
+                .entry(id.to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !entry.is_object() {
+                *entry = Value::Object(serde_json::Map::new());
+            }
+            let Some(values) = entry.as_object_mut() else { return };
+            let names = values.entry(field.to_string()).or_insert_with(|| Value::Array(Vec::new()));
+            if !names.is_array() {
+                *names = Value::Array(Vec::new());
+            }
+            let Some(names) = names.as_array_mut() else { return };
+            if names.iter().any(|name| name == to) {
+                names.retain(|name| name != from);
+            } else if let Some(name) = names.iter_mut().find(|name| *name == from) {
+                *name = Value::String(to.to_string());
+            } else {
+                names.push(Value::String(to.to_string()));
+            }
+        })?;
+        Ok(())
+    };
+    match uploader.rename_pair(id, field, from, to, save) {
+        // The page names the row in its own words from this key.
+        Err(UploadError::InvalidConfig { reason, .. }) if reason == PAIR_TAKEN => Err(CommandError::invalid(reason)),
+        other => Ok(other?),
+    }
 }
 
 /// Whether the keychain holds the secret, without reading it out (the form shows "Stored in the
@@ -848,22 +915,27 @@ pub async fn upload_import_sxcu(app: AppHandle, text: String) -> CommandResult<S
     .await
 }
 
-/// The import writes the keychain first and then only the custom provider's entry of the
-/// settings, under the store's lock (`SettingsStore::update`), so a page that saved another
-/// section in the meantime keeps its change.
+/// The engine writes the keychain first, then asks for only the custom provider's entry of the
+/// settings to be saved, under the store's lock (`SettingsStore::update`), so a page that saved another
+/// section in the meantime keeps its change. The entry it replaced there tells the engine which old
+/// values to remove, so an import that ran just before is never undone by a stale copy.
 fn import_sxcu(uploader: &Uploader, store: &SettingsStore, text: &str) -> CommandResult<SxcuOutcome> {
     let custom = glimpsfy_upload::providers::CUSTOM;
-    let imported = match uploader.import_sxcu(text, store.get().upload.providers.get(custom)) {
+    let save = |values: &_| {
+        let values = serde_json::to_value(values).map_err(std::io::Error::other)?;
+        let mut replaced = None;
+        store.update(|settings| {
+            replaced = settings.upload.providers.insert(custom.to_string(), values);
+        })?;
+        Ok(replaced)
+    };
+    let imported = match uploader.import_sxcu(text, save) {
         Ok(imported) => imported,
         Err(UploadError::InvalidConfig { field, reason, .. }) if reason.starts_with("upload.") => {
             return Ok(SxcuOutcome { imported: None, refusal: Some(Issue::error(&field, &reason)) });
         }
         Err(error) => return Err(error.into()),
     };
-    let values = serde_json::to_value(&imported.values).map_err(|e| CommandError::internal(e.to_string()))?;
-    store.update(|settings| {
-        settings.upload.providers.insert(custom.to_string(), values);
-    })?;
     Ok(SxcuOutcome { imported: Some(imported), refusal: None })
 }
 

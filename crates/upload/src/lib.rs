@@ -262,7 +262,8 @@ impl ProviderConfig {
     }
 
     /// The name and value pairs of a `pairs` row whose values are secrets, read from the
-    /// keychain. A name without a stored value is left out.
+    /// keychain. A name without a stored value is left out; the engine refuses such a
+    /// configuration before any request.
     pub fn secret_pairs(&self, field: &str) -> Vec<(String, Secret)> {
         self.names(field)
             .into_iter()

@@ -7,12 +7,18 @@
 //! consent recorded in the settings must cover that destination, the configuration must have no
 //! errors, and only then is a [`Connection`] opened, bound to the destination's origins. An error
 //! leaves the engine with every secret of the configuration cut out of its text.
+//!
+//! What changes the keychain (a secret set or removed, a renamed pair, an imported `.sxcu`) holds
+//! the write side of one lock until the settings that go with it are saved; a call that pairs a
+//! settings snapshot with the keychain holds the read side ([`Uploader::snapshot`]) until it is
+//! admitted, and lets go before anything is sent. So one host's address never meets another
+//! host's token, and two imports never remove each other's values.
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -49,7 +55,21 @@ pub struct Uploader {
     secrets: SecretStore,
     client: HttpClient,
     running: Mutex<HashMap<UploadId, CancelToken>>,
+    /// Writers change the keychain and the settings that name its values; readers pair a settings
+    /// snapshot with the keychain.
+    order: RwLock<()>,
 }
+
+/// The read side of the engine's lock: while it is held, no secret changes and no settings that
+/// go with one are saved. Take it before the settings snapshot an upload, a test or a deletion
+/// reads, and keep it until the call is admitted; [`Uploader::test`] and [`Uploader::delete`] let
+/// go of it before their request.
+pub struct Snapshot<'a> {
+    _held: RwLockReadGuard<'a, ()>,
+}
+
+/// A secret rename's target that already holds a value elsewhere.
+pub const PAIR_TAKEN: &str = "upload.issue.pairTaken";
 
 /// An upload that passed every check and waits for its worker thread.
 pub struct PendingUpload {
@@ -87,7 +107,17 @@ pub struct SxcuImported {
 
 impl Uploader {
     pub fn new(providers: Vec<Arc<dyn Provider>>, secrets: SecretStore, client: HttpClient) -> Uploader {
-        Uploader { providers, secrets, client, running: Mutex::new(HashMap::new()) }
+        Uploader { providers, secrets, client, running: Mutex::new(HashMap::new()), order: RwLock::new(()) }
+    }
+
+    /// Holds off every change to the keychain until the returned guard goes; see [`Snapshot`].
+    pub fn snapshot(&self) -> Snapshot<'_> {
+        Snapshot { _held: self.order.read().unwrap_or_else(PoisonError::into_inner) }
+    }
+
+    /// The write side of the lock, held by each change to the keychain until its settings are saved.
+    fn changing(&self) -> RwLockWriteGuard<'_, ()> {
+        self.order.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn describe_all(&self) -> Vec<ProviderDescription> {
@@ -212,8 +242,13 @@ impl Uploader {
         if let Some(issue) = full_validation(provider.as_ref(), &config).into_iter().find(Issue::is_error) {
             let field = issue.field.clone().unwrap_or_default();
             let secret_row = provider.describe().settings.iter().any(|f| f.key == field && f.secret);
-            return Err(if secret_row && issue.message == "upload.issue.required" {
-                UploadError::MissingSecret { provider: id.clone(), key: field }
+            let missing = match (issue.message.as_str(), issue.params.get("name")) {
+                (PAIR_VALUE_MISSING, Some(name)) => Some(pair_secret_key(&field, name)),
+                ("upload.issue.required", _) if secret_row => Some(field.clone()),
+                _ => None,
+            };
+            return Err(if let Some(key) = missing {
+                UploadError::MissingSecret { provider: id.clone(), key }
             } else {
                 UploadError::invalid(id, &field, issue.message)
             });
@@ -224,7 +259,8 @@ impl Uploader {
     // ------------------------------------------------------------------------------- uploads
 
     /// Checks everything an upload needs and registers it, without sending anything. The id it
-    /// returns is the one `cancel` takes; the worker thread then calls [`Uploader::run`].
+    /// returns is the one `cancel` takes; the worker thread then calls [`Uploader::run`]. The app
+    /// holds a [`Snapshot`] from before it reads `stored` until this returns.
     pub fn begin(
         &self,
         id: &ProviderId,
@@ -301,16 +337,25 @@ impl Uploader {
 
     // ---------------------------------------------------------------------- test and delete
 
-    /// Checks the configuration against the host.
-    pub fn test(&self, id: &ProviderId, stored: Stored) -> Result<ProviderTestResult> {
+    /// Checks the configuration against the host. `snapshot` was taken before `stored` was read,
+    /// and goes once the call is admitted.
+    pub fn test(&self, snapshot: Snapshot<'_>, id: &ProviderId, stored: Stored) -> Result<ProviderTestResult> {
         let (provider, config, destination) = self.admit(id, stored)?;
+        drop(snapshot);
         let connection = Connection::open(&self.client, id.clone(), destination.origins, CancelToken::new());
         provider.test(&connection, &config).map_err(|e| scrub(e, &config))
     }
 
     /// Deletes an upload from its host. A deletion page is never requested here: its URL comes
-    /// back as [`DeleteOutcome::OpenPage`], for the browser.
-    pub fn delete(&self, id: &ProviderId, stored: Stored, deletion: &DeletionHandle) -> Result<DeleteOutcome> {
+    /// back as [`DeleteOutcome::OpenPage`], for the browser. `snapshot` was taken before `stored`
+    /// was read, and goes once the call is admitted.
+    pub fn delete(
+        &self,
+        snapshot: Snapshot<'_>,
+        id: &ProviderId,
+        stored: Stored,
+        deletion: &DeletionHandle,
+    ) -> Result<DeleteOutcome> {
         // With uploads off nothing about a hosted copy happens, not even its page in the browser.
         self.client.admit()?;
         if let DeletionHandle::Url { url } = deletion {
@@ -320,6 +365,7 @@ impl Uploader {
             };
         }
         let (provider, config, destination) = self.admit(id, stored)?;
+        drop(snapshot);
         let connection = Connection::open(&self.client, id.clone(), destination.origins, CancelToken::new());
         provider.delete(&connection, deletion, &config).map_err(|e| scrub(e, &config))
     }
@@ -334,12 +380,56 @@ impl Uploader {
         if value.is_empty() {
             return Err(UploadError::invalid(id, key, "the value is empty"));
         }
+        let _changing = self.changing();
         self.secrets.set(id, key, value)
     }
 
     pub fn remove_secret(&self, id: &ProviderId, key: &str) -> Result<()> {
         self.check_secret_key(id, key)?;
+        let _changing = self.changing();
         self.secrets.remove(id, key)
+    }
+
+    /// Renames a name of a secret `pairs` row (`field`), such as a header whose name was corrected:
+    /// its value moves to the new key without leaving the core, `save` writes the new name to the
+    /// settings, and only then does the old key go. A keychain or a settings file that fails on the
+    /// way puts back what the new key held, so the saved name keeps its value. A name with nothing
+    /// stored moves nothing. A new name whose key holds a value already (a row another window
+    /// added meanwhile) is refused with [`PAIR_TAKEN`], since that value belongs to another row.
+    pub fn rename_pair(
+        &self,
+        id: &ProviderId,
+        field: &str,
+        from: &str,
+        to: &str,
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let (old, new) = (pair_secret_key(field, from), pair_secret_key(field, to));
+        self.check_secret_key(id, &old)?;
+        self.check_secret_key(id, &new)?;
+        if old == new {
+            return Ok(());
+        }
+        let _changing = self.changing();
+        // Where the store ignores case, a rename in case alone keeps the one item it already is.
+        let same_item = self.secrets.ignores_case() && old.to_lowercase() == new.to_lowercase();
+        if !same_item && self.secrets.exists(id, &new)? {
+            return Err(UploadError::invalid(id, field, PAIR_TAKEN));
+        }
+        let secret = if same_item { None } else { self.secrets.get(id, &old)? };
+        let mut replaced = Vec::new();
+        let moved = match &secret {
+            Some(secret) => self.write_secrets(id, &[(new.clone(), secret.expose().to_string())], &mut replaced),
+            None => Ok(()),
+        };
+        if let Err(error) = moved.and_then(|()| save()) {
+            return Err(self.put_back(id, replaced, error));
+        }
+        if secret.is_some() {
+            // The rename is saved; a value that stays behind under the old name is unused, not wrong.
+            let _ = self.secrets.remove(id, &old);
+        }
+        Ok(())
     }
 
     /// Whether a secret is stored, without reading it out.
@@ -366,22 +456,39 @@ impl Uploader {
 
     // ---------------------------------------------------------------------------------- .sxcu
 
-    /// Reads a ShareX `.sxcu` file into the custom provider: the secret values go to the keychain
-    /// at once (replacing the ones `old` names), and the rest comes back for the settings.
-    pub fn import_sxcu(&self, text: &str, old: Option<&Value>) -> Result<SxcuImported> {
+    /// Reads a ShareX `.sxcu` file into the custom provider: the secret values go to the keychain,
+    /// `save` writes the rest to the settings and returns the custom provider's entry it replaced,
+    /// and only then do the values go that the replaced entry names and the file does not. A
+    /// keychain or a settings file that fails on the way puts back what the keychain held, so the
+    /// old configuration keeps working.
+    pub fn import_sxcu(
+        &self,
+        text: &str,
+        save: impl FnOnce(&BTreeMap<String, FieldValue>) -> Result<Option<Value>>,
+    ) -> Result<SxcuImported> {
         let id = ProviderId::new(crate::providers::CUSTOM);
         let imported = sxcu::read(text).map_err(|e| UploadError::invalid(&id, e.field, e.message))?;
         let provider = self.provider(&id)?;
-        let previous = self.config(provider.as_ref(), old)?;
+        let _changing = self.changing();
+        let mut replaced = Vec::new();
+        let written = self.write_secrets(&id, &imported.secrets, &mut replaced).and_then(|()| save(&imported.values));
+        let old = match written {
+            Ok(old) => old,
+            Err(error) => return Err(self.put_back(&id, replaced, error)),
+        };
+        let secret_keys: Vec<String> = imported.secrets.iter().map(|(key, _)| key.clone()).collect();
         for field in sxcu::SECRET_PAIR_FIELDS {
-            for name in previous.names(field) {
-                self.secrets.remove(&id, &pair_secret_key(field, &name))?;
+            for name in stored_names(old.as_ref(), field) {
+                let stale = pair_secret_key(field, &name);
+                // Where the store ignores case, such a key is a new one.
+                let kept = secret_keys.iter().any(|key| {
+                    *key == stale || (self.secrets.ignores_case() && key.to_lowercase() == stale.to_lowercase())
+                });
+                if !kept {
+                    // The import is done; a value that stays behind is unused, not wrong.
+                    let _ = self.secrets.remove(&id, &stale);
+                }
             }
-        }
-        let mut secret_keys = Vec::new();
-        for (key, value) in &imported.secrets {
-            self.secrets.set(&id, key, if value.is_empty() { EMPTY_PAIR_VALUE } else { value })?;
-            secret_keys.push(key.clone());
         }
         let mut config = ProviderConfig { values: imported.values.clone(), ..ProviderConfig::default() };
         for (key, value) in &imported.secrets {
@@ -390,9 +497,61 @@ impl Uploader {
         let warnings = provider.validate(&config).into_iter().filter(|i| !i.is_error()).collect();
         Ok(SxcuImported { values: imported.values, secret_keys, warnings })
     }
+
+    /// Stores each value, noting in `replaced` what its key held before, in memory and before the
+    /// write: a store that fails halfway through a write may have replaced the item already.
+    fn write_secrets(
+        &self,
+        id: &ProviderId,
+        secrets: &[(String, String)],
+        replaced: &mut Vec<(String, Option<Secret>)>,
+    ) -> Result<()> {
+        for (key, value) in secrets {
+            replaced.push((key.clone(), self.secrets.get(id, key)?));
+            self.secrets.set(id, key, if value.is_empty() { EMPTY_PAIR_VALUE } else { value })?;
+        }
+        Ok(())
+    }
+
+    /// Gives each key of `replaced` back what it held, after a write that could not finish, and
+    /// returns `failed`, the error that stopped it. A key that cannot get its old value back (or
+    /// keeps a value it did not have) turns the answer into a keychain error that names it, since
+    /// the settings may now pair that name with the wrong value or none.
+    fn put_back(&self, id: &ProviderId, replaced: Vec<(String, Option<Secret>)>, failed: UploadError) -> UploadError {
+        let mut lost: Vec<String> = Vec::new();
+        for (key, before) in replaced.into_iter().rev() {
+            let restored = match &before {
+                Some(secret) => self.secrets.set(id, &key, secret.expose()),
+                None => self.secrets.remove(id, &key),
+            };
+            if restored.is_err() && !lost.contains(&key) {
+                lost.push(key);
+            }
+        }
+        if lost.is_empty() {
+            return failed;
+        }
+        UploadError::Keychain(format!(
+            "{failed}; the earlier value of {} could not be put back, so check that row in Settings",
+            lost.join(", ")
+        ))
+    }
 }
 
-/// The provider's own checks plus the required rows of its form.
+/// The names a stored entry of the settings keeps for a `pairs` row.
+fn stored_names(values: Option<&Value>, field: &str) -> Vec<String> {
+    match values.and_then(|values| values.get(field)).cloned().map(serde_json::from_value::<FieldValue>) {
+        Some(Ok(FieldValue::Names(names))) => names,
+        Some(Ok(FieldValue::Pairs(pairs))) => pairs.into_iter().map(|pair| pair.name).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A name of a secret `pairs` row with nothing in the keychain.
+const PAIR_VALUE_MISSING: &str = "upload.issue.pairMissing";
+
+/// The provider's own checks, the required rows of its form, and a value for every name of a
+/// secret `pairs` row: a request would otherwise leave without that header or argument.
 fn full_validation(provider: &dyn Provider, config: &ProviderConfig) -> Vec<Issue> {
     let mut issues = Vec::new();
     for field in provider.describe().settings.iter().filter(|f| f.required) {
@@ -418,6 +577,16 @@ fn full_validation(provider: &dyn Provider, config: &ProviderConfig) -> Vec<Issu
     for issue in provider.validate(config) {
         if !issues.iter().any(|i| i.field == issue.field && i.is_error()) {
             issues.push(issue);
+        }
+    }
+    for field in provider.describe().settings {
+        if !matches!(field.input, FieldInput::Pairs { secret_values: true, .. }) {
+            continue;
+        }
+        for name in config.names(&field.key) {
+            if !name.trim().is_empty() && !config.secrets.contains_key(&pair_secret_key(&field.key, &name)) {
+                issues.push(Issue::error(&field.key, PAIR_VALUE_MISSING).with("name", name));
+            }
         }
     }
     issues

@@ -47,21 +47,27 @@ impl Custom {
             .ok_or_else(|| invalid("requestUrl", "the request URL is missing"))?
             .map_err(|m| invalid("requestUrl", m))?;
         // A file name keeps `#`, `?`, `%`, `&` and spaces, which would cut the path or start a
-        // query, so it enters the address percent-encoded; headers and the form get it as it is.
-        let url_name = crate::sigv4::encode(file_name, true);
-        let mut url = parse_http_url(&url_template.fill(&url_name))
+        // query, so what a call gives enters the address percent-encoded; headers and the form get
+        // it as it is.
+        let mut url = parse_http_url(&url_template.fill_address(file_name))
             .ok_or_else(|| invalid("requestUrl", "the request URL is not an http or https address"))?;
         let fill = |value: &str| -> Result<String> {
             Ok(Template::parse(value, Place::Request).map_err(|e| invalid("headers", e.message))?.fill(file_name))
         };
-        {
-            let parameters = config.secret_pairs("parameters");
-            if !parameters.is_empty() {
-                let mut query = url.query_pairs_mut();
-                for (name, value) in &parameters {
-                    query.append_pair(name, &fill(value.expose())?);
+        // The parameters follow the address's own query in their saved order, percent-encoded as
+        // the address encodes a call, so a pair an import moved out of the address reaches the
+        // host in its place and as the same text.
+        let parameters = config.secret_pairs("parameters");
+        if !parameters.is_empty() {
+            let mut query = url.query().unwrap_or_default().to_string();
+            for (name, value) in &parameters {
+                if !query.is_empty() {
+                    query.push('&');
                 }
+                let value = fill(value.expose())?;
+                query.push_str(&format!("{}={}", crate::sigv4::encode(name, true), crate::sigv4::encode(&value, true)));
             }
+            url.set_query(Some(&query));
         }
         let method = match config.text("method").unwrap_or("POST") {
             "PUT" => Method::PUT,
@@ -211,6 +217,10 @@ impl Provider for Custom {
             match sxcu::check_request_url(url) {
                 Err(message) => issues.push(Issue::error("requestUrl", message)),
                 Ok(()) => {
+                    // An import moves these to the keychain; a typed one stays in the settings.
+                    if !matches!(sxcu::split_query(url), Ok((_, moved)) if moved.is_empty()) {
+                        issues.push(Issue::warning("requestUrl", "upload.issue.queryInUrl"));
+                    }
                     let filled = Template::parse(url, Place::Request).map(|t| t.fill("file.png")).unwrap_or_default();
                     if parse_http_url(&filled)
                         .and_then(|u| Origin::of(&u))

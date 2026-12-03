@@ -46,6 +46,9 @@ pub struct SecretStore {
     /// Secret Service). `None` is a store that cannot search by service and account (the
     /// Credential Manager), which is asked for the item's attributes instead.
     search_account: Option<&'static str>,
+    /// Whether the store matches names without case, as the Credential Manager does: there
+    /// `headers:authorization` and `headers:Authorization` are one item.
+    ignores_case: bool,
 }
 
 impl std::fmt::Debug for SecretStore {
@@ -63,17 +66,22 @@ impl SecretStore {
         #[cfg(target_os = "macos")]
         {
             let store = apple_native_keyring_store::keychain::Store::new().map_err(keychain_error)?;
-            Ok(SecretStore { store, prefix: SERVICE_PREFIX.into(), search_account: Some("user") })
+            Ok(SecretStore { store, prefix: SERVICE_PREFIX.into(), search_account: Some("user"), ignores_case: false })
         }
         #[cfg(windows)]
         {
             let store = windows_native_keyring_store::Store::new().map_err(keychain_error)?;
-            Ok(SecretStore { store, prefix: SERVICE_PREFIX.into(), search_account: None })
+            Ok(SecretStore { store, prefix: SERVICE_PREFIX.into(), search_account: None, ignores_case: true })
         }
         #[cfg(target_os = "linux")]
         {
             let store = Arc::new(secret_service::Lazy::default());
-            Ok(SecretStore { store, prefix: SERVICE_PREFIX.into(), search_account: Some("username") })
+            Ok(SecretStore {
+                store,
+                prefix: SERVICE_PREFIX.into(),
+                search_account: Some("username"),
+                ignores_case: false,
+            })
         }
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         {
@@ -83,7 +91,19 @@ impl SecretStore {
 
     /// Any `keyring-core` store, such as `keyring_core::mock::Store` in tests.
     pub fn with_store(store: Arc<CredentialStore>) -> SecretStore {
-        SecretStore { store, prefix: SERVICE_PREFIX.into(), search_account: Some("user") }
+        SecretStore { store, prefix: SERVICE_PREFIX.into(), search_account: Some("user"), ignores_case: false }
+    }
+
+    /// The same store, taken to match names without case as the Credential Manager does, so a
+    /// test on another system can stand a mock in for it.
+    pub fn ignoring_case(mut self) -> SecretStore {
+        self.ignores_case = true;
+        self
+    }
+
+    /// Whether two keys that differ only in case name one item.
+    pub fn ignores_case(&self) -> bool {
+        self.ignores_case
     }
 
     /// `keyring-core`'s mock store, which keeps everything in this process's memory, for the

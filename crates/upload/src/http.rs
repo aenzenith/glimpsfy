@@ -127,12 +127,13 @@ impl Origin {
     /// `host` or `host:port` when the port is not the scheme's own, as the user reads it.
     pub fn display(&self) -> String {
         let default = if self.scheme == "https" { 443 } else { 80 };
+        // An IPv6 address keeps its brackets with or without a port: S3 signs this as `Host`,
+        // and the client sends the bracketed form.
+        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
         if self.port == default {
-            self.host.clone()
-        } else if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
+            host
         } else {
-            format!("{}:{}", self.host, self.port)
+            format!("{host}:{}", self.port)
         }
     }
 }
@@ -444,4 +445,20 @@ impl Default for Multipart {
 /// Escapes a name for a quoted header parameter the way browsers do (WHATWG HTML).
 fn escape_quoted(text: &str) -> String {
     text.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_ipv6_host_is_bracketed_as_the_client_sends_it() {
+        for (url, host) in [
+            ("http://[fd00::5]/b", "[fd00::5]"),
+            ("https://[fd00::5]:443/b", "[fd00::5]"),
+            ("http://[fd00::5]:9000/b", "[fd00::5]:9000"),
+        ] {
+            assert_eq!(Origin::of(&Url::parse(url).unwrap()).unwrap().display(), host);
+        }
+    }
 }
