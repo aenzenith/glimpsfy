@@ -1126,9 +1126,12 @@ impl Stitcher {
         }
         let piece = &self.layout.pieces[at];
         let fresh = changed.iter().all(|&y| {
+            // A row outside the band has no depth in it.
+            if !self.band.contains(&y) {
+                return false;
+            }
             let inside = depth(&self.band, y);
-            self.band.contains(&y)
-                && inside as usize <= self.brought
+            inside as usize <= self.brought
                 && piece
                     .at(placed + y as i64)
                     .is_some_and(|n| !self.store.confirmed[n as usize] && self.store.depth[n as usize] <= inside)

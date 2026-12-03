@@ -1235,6 +1235,8 @@ async function startScroll(): Promise<void> {
     barsShown.value = false;
     cursor.value = "default";
   } catch (error) {
+    // The capture closed while the core started the stream; there is nothing to report.
+    if (frame.value?.captureId !== f.captureId || (error instanceof ApiError && error.code === "cancelled")) return;
     say(errorText(error));
     void showBars();
   } finally {

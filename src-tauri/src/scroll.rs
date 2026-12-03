@@ -57,11 +57,50 @@ const STEP_WAIT: Duration = Duration::from_millis(700);
 /// Steps in a row that moved nothing before automatic scrolling stops: the page's end.
 const STILL_STEPS: u32 = 3;
 
-/// The scrolling capture that runs; there is at most one.
-static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+/// The scrolling capture that starts or runs; there is at most one.
+static ACTIVE: Mutex<Option<Slot>> = Mutex::new(None);
 
-fn active() -> MutexGuard<'static, Option<Active>> {
+fn active() -> MutexGuard<'static, Option<Slot>> {
     ACTIVE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+enum Slot {
+    /// The stream is still starting. The place is taken so a second start is refused, and so a
+    /// capture that closes meanwhile can call the start off (`closed`).
+    Starting(CaptureId),
+    Running(Box<Active>),
+}
+
+impl Slot {
+    fn running(&self) -> Option<&Active> {
+        match self {
+            Slot::Running(active) => Some(active),
+            Slot::Starting(_) => None,
+        }
+    }
+}
+
+/// Gives the place back when a start ends without a running capture.
+struct Reservation(CaptureId);
+
+impl Reservation {
+    fn take(id: CaptureId) -> CommandResult<Self> {
+        let mut slot = active();
+        if slot.is_some() {
+            return Err(CommandError::new(ErrorCode::Busy, "a scrolling capture runs"));
+        }
+        *slot = Some(Slot::Starting(id));
+        Ok(Self(id))
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut slot = active();
+        if matches!(slot.as_ref(), Some(Slot::Starting(id)) if *id == self.0) {
+            *slot = None;
+        }
+    }
 }
 
 struct Active {
@@ -153,9 +192,8 @@ pub fn start(app: &AppHandle, selection: Selection) -> CommandResult<ScrollProgr
     if !cfg!(target_os = "macos") {
         return Err(CommandError::new(ErrorCode::NotImplemented, "scrolling capture works on macOS only"));
     }
-    if active().is_some() {
-        return Err(CommandError::new(ErrorCode::Busy, "a scrolling capture runs"));
-    }
+    // Taken before the session is looked up: a close from here on finds the place.
+    let _reservation = Reservation::take(selection.capture_id)?;
     let state = app.state::<AppState>();
     let session = state
         .sessions
@@ -221,27 +259,45 @@ pub fn start(app: &AppHandle, selection: Selection) -> CommandResult<ScrollProgr
         .open_stream(config, Box::new(Sink(shared.clone())))
         .map_err(|e| CommandError::new(ErrorCode::Capture, e.to_string()))?;
     stream.start().map_err(|e| CommandError::new(ErrorCode::Capture, e.to_string()))?;
-    let worker = {
+    let spawned = {
         let app = app.clone();
         let shared = shared.clone();
-        thread::Builder::new()
-            .name("glimpsfy-scroll".into())
-            .spawn(move || work(&app, &shared))
-            .map_err(|e| CommandError::internal(e.to_string()))?
+        thread::Builder::new().name("glimpsfy-scroll".into()).spawn(move || work(&app, &shared))
+    };
+    let worker = match spawned {
+        Ok(worker) => worker,
+        Err(error) => {
+            let _ = stream.stop();
+            return Err(CommandError::internal(error.to_string()));
+        }
     };
     let progress = progress_of(&shared, &lock(&shared.state));
-    *active() = Some(Active {
+    let started = Active {
         capture_id: session.id,
         display: entry.display.id,
         token: shared.token.clone(),
         shared,
         stream,
         worker: Some(worker),
-    });
+    };
+    let token = started.token.clone();
+    let called_off = {
+        let mut slot = active();
+        if matches!(slot.as_ref(), Some(Slot::Starting(id)) if *id == session.id) {
+            *slot = Some(Slot::Running(Box::new(started)));
+            None
+        } else {
+            Some(started)
+        }
+    };
+    if let Some(started) = called_off {
+        stop(app, started);
+        return Err(CommandError::new(ErrorCode::Cancelled, "the capture closed while the scrolling capture started"));
+    }
     for other in session.displays.iter().filter(|d| d.display.id != entry.display.id) {
         session::hide_overlay(app, other.display.id);
     }
-    hole(app, entry.display.id, Some(rect));
+    hole(app, entry.display.id, &token, Some(rect));
     trace::log(format!(
         "[glimpsfy] capture #{}: scrolling capture of {:.0}×{:.0} pt started",
         session.id.0, rect.width, rect.height
@@ -359,22 +415,29 @@ pub fn cancel(app: &AppHandle) -> bool {
 /// Capture `id` closed: its scrolling capture, if one runs, stops without a result.
 pub fn closed(app: &AppHandle, id: CaptureId) {
     let taken = {
-        let mut active = active();
-        match active.as_ref() {
-            Some(a) if a.capture_id == id => active.take(),
-            _ => None,
+        let mut slot = active();
+        let ours = match slot.as_ref() {
+            Some(Slot::Starting(starting)) => *starting == id,
+            Some(Slot::Running(running)) => running.capture_id == id,
+            None => false,
+        };
+        // A start that loses its place here stops its own stream.
+        if ours {
+            slot.take()
+        } else {
+            None
         }
     };
-    if let Some(active) = taken {
-        stop(app, active);
+    if let Some(Slot::Running(active)) = taken {
+        stop(app, *active);
     }
 }
 
 /// The preview of the scrolling capture on `display`, for `frames.rs`.
 pub fn preview_bmp(display: DisplayId, token: &str) -> Option<Vec<u8>> {
     let shared = {
-        let active = active();
-        let active = active.as_ref().filter(|a| a.display == display && a.token == token)?;
+        let slot = active();
+        let active = slot.as_ref().and_then(Slot::running).filter(|a| a.display == display && a.token == token)?;
         active.shared.clone()
     };
     let preview = lock(&shared.state).preview.clone()?;
@@ -388,11 +451,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn running() -> CommandResult<Arc<Shared>> {
-    active().as_ref().map(|a| a.shared.clone()).ok_or_else(|| CommandError::not_found("a scrolling capture"))
+    active()
+        .as_ref()
+        .and_then(Slot::running)
+        .map(|a| a.shared.clone())
+        .ok_or_else(|| CommandError::not_found("a scrolling capture"))
 }
 
+/// The running capture; a start that is under way keeps its place.
 fn take() -> Option<Active> {
-    active().take()
+    let mut slot = active();
+    match slot.take() {
+        Some(Slot::Running(active)) => Some(*active),
+        other => {
+            *slot = other;
+            None
+        }
+    }
 }
 
 /// Stops the stream and the worker, and closes the overlay's hole.
@@ -410,7 +485,7 @@ fn stop(app: &AppHandle, mut active: Active) -> Arc<Shared> {
         }
     }
     lock(&active.shared.frames).clear();
-    hole(app, active.display, None);
+    hole(app, active.display, &active.token, None);
     active.shared.clone()
 }
 
@@ -437,16 +512,43 @@ fn target(windows: &[WindowInfo], at: LogicalPoint) -> Option<Target> {
         .map(|w| Target { pid: w.pid, window: w.id.0, at })
 }
 
-fn hole(app: &AppHandle, display: DisplayId, rect: Option<LogicalRect>) {
+/// Opens (`Some`) or closes (`None`) the hole of the capture whose preview token is `token` in the
+/// overlay on `display`. A display alone does not say whose hole it is: a capture called off while
+/// it started stops after the next capture has opened its own, on the same display or another.
+fn hole(app: &AppHandle, display: DisplayId, token: &str, rect: Option<LogicalRect>) {
     #[cfg(target_os = "macos")]
     {
+        /// The display and token of the open hole. There is one, as there is one set of pointer
+        /// monitors in `macos/scroll.rs`; only the main thread changes it.
+        static OWNER: Mutex<Option<(DisplayId, String)>> = Mutex::new(None);
+
         let Some(window) = app.get_webview_window(&crate::windows::overlay_label(display)) else {
             return;
         };
-        crate::macos::on_main(app, move |mtm| crate::macos::scroll::scroll_hole(&window, rect, mtm));
+        let token = token.to_owned();
+        crate::macos::on_main(app, move |mtm| {
+            // The capture may have ended while this waited for the main thread, which closed the
+            // hole already; opening it now would leave it for the next overlay.
+            let runs =
+                || active().as_ref().and_then(Slot::running).is_some_and(|a| a.display == display && a.token == token);
+            if rect.is_some() && !runs() {
+                return;
+            }
+            let mut owner = lock(&OWNER);
+            if rect.is_some() {
+                *owner = Some((display, token));
+            } else if owner.as_ref().is_some_and(|(d, t)| *d == display && *t == token) {
+                *owner = None;
+            } else {
+                // The hole is another capture's, or this one never opened its own.
+                return;
+            }
+            drop(owner);
+            crate::macos::scroll::scroll_hole(&window, rect, mtm);
+        });
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (app, display, rect);
+    let _ = (app, display, token, rect);
 }
 
 fn progress_of(shared: &Shared, state: &State) -> ScrollProgress {
