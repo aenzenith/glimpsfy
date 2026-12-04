@@ -1,7 +1,7 @@
 //! The arithmetic of the Windows writer and reader that needs no system call: bit rates and
-//! levels, Media Foundation's time and size encodings, BGRA to NV12 and float to 16-bit PCM,
-//! rows behind a signed stride, and the waveform's peaks. It uses the standard library only,
-//! so it can be compiled and exercised on any host.
+//! levels, Media Foundation's time and size encodings, BGRA to NV12 and back from a decoder's
+//! NV12 to RGBA, float to 16-bit PCM, rows behind a signed stride, and the waveform's peaks. It
+//! uses the standard library only, so it can be compiled and exercised on any host.
 
 /// Media Foundation counts time in 100 ns units.
 pub const HNS_PER_SECOND: i64 = 10_000_000;
@@ -318,6 +318,154 @@ fn chroma_of([r, g, b]: [i32; 3]) -> (u8, u8) {
     (cb.clamp(16, 240) as u8, cr.clamp(16, 240) as u8)
 }
 
+/// How a decoder's YUV turns back into RGB: the matrix's red and blue weights, and whether the
+/// values span 0–255 rather than the video range (16–235, chroma 16–240).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Yuv {
+    kr: f64,
+    kb: f64,
+    full_range: bool,
+}
+
+impl Yuv {
+    /// The matrix and range a decoded type names, as Media Foundation's `MFVideoTransferMatrix`
+    /// (2 is BT.601, 3 SMPTE 240M, 4 and 5 BT.2020) and `MFNominalRange` (1 is 0–255) values.
+    /// A type that names no matrix gets BT.709, the one the take writer converts and tags with.
+    pub fn from_type(matrix: Option<u32>, nominal_range: Option<u32>) -> Yuv {
+        let (kr, kb) = match matrix {
+            Some(2) => (0.299, 0.114),
+            Some(3) => (0.212, 0.087),
+            Some(4 | 5) => (0.2627, 0.0593),
+            _ => (0.2126, 0.0722),
+        };
+        Yuv { kr, kb, full_range: nominal_range == Some(1) }
+    }
+
+    fn weights(self) -> Weights {
+        let kg = 1.0 - self.kr - self.kb;
+        let (luma, chroma, luma_offset) =
+            if self.full_range { (1.0, 1.0, 0) } else { (255.0 / 219.0, 255.0 / 224.0, 16) };
+        let fixed = |weight: f64| (weight * 65_536.0).round() as i32;
+        Weights {
+            luma: fixed(luma),
+            luma_offset,
+            red_v: fixed(2.0 * (1.0 - self.kr) * chroma),
+            green_u: fixed(2.0 * self.kb * (1.0 - self.kb) / kg * chroma),
+            green_v: fixed(2.0 * self.kr * (1.0 - self.kr) / kg * chroma),
+            blue_u: fixed(2.0 * (1.0 - self.kb) * chroma),
+        }
+    }
+}
+
+/// The weights of `Yuv` in 16.16 fixed point, so a pixel costs integer arithmetic only.
+struct Weights {
+    luma: i32,
+    luma_offset: i32,
+    red_v: i32,
+    green_u: i32,
+    green_v: i32,
+    blue_u: i32,
+}
+
+/// How many threads convert decoded pictures that show `pixels` pixels, decided once per stream
+/// of frames. Below about a 1080p picture one thread converts a frame in well under the time a
+/// frame lasts, and starting threads for every frame would cost more than it saves; above it,
+/// up to four share a frame, where starting them is a small part of the work.
+pub fn conversion_threads(pixels: usize) -> usize {
+    if pixels < 2_000_000 {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 4)
+    }
+}
+
+/// A decoded NV12 picture in memory: `rows` rows of luma `stride` bytes apart, then one row of
+/// interleaved Cb and Cr for every two of them, at the same stride. A decoder pads its planes to
+/// whole macroblocks, so `rows` may be more than the picture shows; the chroma plane starts after
+/// all of them.
+pub struct Nv12<'a> {
+    pub data: &'a [u8],
+    pub stride: usize,
+    pub width: usize,
+    pub rows: usize,
+}
+
+impl Nv12<'_> {
+    /// Whether both planes lie inside the buffer.
+    pub fn fits(&self) -> bool {
+        if self.rows == 0 || !self.width.is_multiple_of(2) || self.stride < self.width {
+            return false;
+        }
+        let last_row = self.rows + self.rows.div_ceil(2) - 1;
+        last_row
+            .checked_mul(self.stride)
+            .and_then(|start| start.checked_add(self.width))
+            .is_some_and(|end| end <= self.data.len())
+    }
+
+    /// Writes the part `(x, y, width, height)` into `out` as tight RGBA rows with opaque alpha,
+    /// in bands on `threads` threads; `false`, with `out` left alone, when the part does not lie
+    /// inside the picture. `out` is the buffer an earlier frame used: one of the right length is
+    /// overwritten as it is, so a stream of frames allocates and clears no memory per frame.
+    pub fn to_rgba_into(
+        &self,
+        (x, y, width, height): (u32, u32, u32, u32),
+        yuv: Yuv,
+        threads: usize,
+        out: &mut Vec<u8>,
+    ) -> bool {
+        let (x, y, width, height) = (x as usize, y as usize, width as usize, height as usize);
+        if !self.fits() || width == 0 || height == 0 || x + width > self.width || y + height > self.rows {
+            return false;
+        }
+        let weights = yuv.weights();
+        // Every byte is written below, so a buffer of the right length needs no clearing.
+        if out.len() != width * height * 4 {
+            out.resize(width * height * 4, 0);
+        }
+        let threads = threads.clamp(1, height);
+        if threads == 1 {
+            self.convert_rows(out, x, y, width, &weights);
+            return true;
+        }
+        let band = height.div_ceil(threads);
+        std::thread::scope(|scope| {
+            for (index, rows) in out.chunks_mut(band * width * 4).enumerate() {
+                let weights = &weights;
+                scope.spawn(move || self.convert_rows(rows, x, y + index * band, width, weights));
+            }
+        });
+        true
+    }
+
+    /// Converts the rows from `first` on into `out`, `width` pixels from column `x` each; the
+    /// caller has checked that they lie inside the picture. Plain indexing, as in
+    /// `convert_band`, keeps the app's unoptimised dev builds usable.
+    fn convert_rows(&self, out: &mut [u8], x: usize, first: usize, width: usize, weights: &Weights) {
+        let chroma_plane = self.rows * self.stride;
+        for (index, pixels) in out.chunks_exact_mut(width * 4).enumerate() {
+            let row = first + index;
+            let luma = &self.data[row * self.stride..row * self.stride + self.width];
+            let chroma_start = chroma_plane + row / 2 * self.stride;
+            let chroma = &self.data[chroma_start..chroma_start + self.width];
+            for column in 0..width {
+                let pair = (x + column) & !1;
+                let l = (luma[x + column] as i32 - weights.luma_offset) * weights.luma + 32_768;
+                let u = chroma[pair] as i32 - 128;
+                let v = chroma[pair + 1] as i32 - 128;
+                let red = (l + weights.red_v * v) >> 16;
+                let green = (l - weights.green_u * u - weights.green_v * v) >> 16;
+                let blue = (l + weights.blue_u * u) >> 16;
+                let i = column * 4;
+                pixels[i] = red.clamp(0, 255) as u8;
+                pixels[i + 1] = green.clamp(0, 255) as u8;
+                pixels[i + 2] = blue.clamp(0, 255) as u8;
+                pixels[i + 3] = 255;
+            }
+        }
+    }
+}
+
 /// Appends `samples` as little-endian 16-bit PCM, the only input the AAC encoder takes; values
 /// outside -1 to 1 are clipped and NaN becomes silence.
 pub fn pcm16(samples: &[f32], out: &mut Vec<u8>) {
@@ -424,6 +572,77 @@ mod tests {
         assert!(bgra_to_nv12(&src, &mut padded, 6, 4));
         assert_eq!((padded[4], padded[6 * 4 + 4], padded[6 * 4 + 5]), (16, 128, 128));
         assert!(!bgra_to_nv12(&src, &mut padded, 5, 4));
+    }
+
+    // Every export and GIF is made of decoded pictures; a chroma plane looked for in the wrong
+    // place, or a wrong matrix, would be encoded into each of them without an error.
+    #[test]
+    fn a_decoded_nv12_picture_comes_back_in_the_colours_it_was_made_from() {
+        // Four 2×2 blocks (white, black, red, grey) converted as the writer converts them.
+        let rgb = |x: usize, y: usize| -> [u8; 3] {
+            match (x / 2, y / 2) {
+                (0, 0) => [255, 255, 255],
+                (1, 0) => [0, 0, 0],
+                (0, 1) => [255, 0, 0],
+                _ => [128, 128, 128],
+            }
+        };
+        let mut bgra = vec![0u8; 4 * 4 * 4];
+        for y in 0..4 {
+            for x in 0..4 {
+                let [r, g, b] = rgb(x, y);
+                bgra[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4].copy_from_slice(&[b, g, r, 255]);
+            }
+        }
+        let src = Pixels { data: &bgra, stride: 16, width: 4, height: 4, red_first: false };
+        let mut tight = vec![0u8; nv12_len(4, 4)];
+        assert!(bgra_to_nv12(&src, &mut tight, 4, 4));
+
+        // Laid out as a decoder pads it: rows 8 bytes apart and six rows of luma, so the chroma
+        // plane starts after the padding rows. The padding holds a colour of its own.
+        let (stride, rows) = (8, 6);
+        let mut padded = vec![0x55u8; stride * (rows + rows / 2)];
+        for y in 0..4 {
+            padded[y * stride..y * stride + 4].copy_from_slice(&tight[y * 4..y * 4 + 4]);
+        }
+        for y in 0..2 {
+            let at = (rows + y) * stride;
+            padded[at..at + 4].copy_from_slice(&tight[16 + y * 4..16 + y * 4 + 4]);
+        }
+        let picture = Nv12 { data: &padded, stride, width: 4, rows };
+        let bt709 = Yuv::from_type(None, None);
+        let near =
+            |got: &[u8], want: [u8; 3]| got[..3].iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 2) && got[3] == 255;
+
+        let mut out = Vec::new();
+        assert!(picture.to_rgba_into((0, 0, 4, 4), bt709, 1, &mut out));
+        for y in 0..4 {
+            for x in 0..4 {
+                let got = &out[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+                assert!(near(got, rgb(x, y)), "pixel ({x}, {y}) is {got:?}, not {:?}", rgb(x, y));
+            }
+        }
+        // The aperture's offset picks the grey block alone, in the buffer the whole picture used.
+        assert!(picture.to_rgba_into((2, 2, 2, 2), bt709, 1, &mut out));
+        assert!(out.len() == 16 && out.chunks_exact(4).all(|p| near(p, [128, 128, 128])), "{out:?}");
+
+        // Outside the picture, or planes longer than the buffer, give nothing.
+        assert!(!picture.to_rgba_into((2, 2, 4, 2), bt709, 1, &mut out));
+        let end_of_chroma = (rows + rows / 2 - 1) * stride + 4;
+        let short = Nv12 { data: &padded[..end_of_chroma - 1], stride, width: 4, rows };
+        assert!(!short.to_rgba_into((0, 0, 4, 4), bt709, 1, &mut out));
+
+        // Converted in bands on four threads, a picture gives the same rows as on one, into a
+        // reused buffer that held other pixels.
+        let (width, rows) = (640usize, 368usize);
+        let noise: Vec<u8> =
+            (0..width * (rows + rows / 2)).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let large = Nv12 { data: &noise, stride: width, width, rows };
+        let mut one = Vec::new();
+        assert!(large.to_rgba_into((0, 0, 640, 360), bt709, 1, &mut one));
+        let mut four = vec![7u8; 640 * 360 * 4];
+        assert!(large.to_rgba_into((0, 0, 640, 360), bt709, 4, &mut four));
+        assert!(one == four, "the conversion on four threads differs from the one on one");
     }
 
     #[test]

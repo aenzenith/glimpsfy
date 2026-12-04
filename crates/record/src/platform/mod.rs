@@ -19,6 +19,13 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+// The Windows writer's and reader's arithmetic is plain Rust, so its tests run on every host,
+// where a change to it is usually made; the rest of it is used on Windows only.
+#[cfg(all(test, not(target_os = "windows")))]
+#[allow(dead_code)]
+#[path = "windows/logic.rs"]
+mod windows_logic;
+
 #[cfg(target_os = "linux")]
 use linux as sys;
 #[cfg(target_os = "macos")]
