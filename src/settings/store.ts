@@ -11,6 +11,7 @@ import { on } from "../lib/api/core";
 import {
   settings_get,
   settings_set,
+  type QueryNote,
   type SettingsSaved,
   type ShortcutCleared,
   type ShortcutProblem,
@@ -29,6 +30,9 @@ export const banner = ref<Banner | null>(null);
 export const shortcutProblems = ref<Record<string, ShortcutProblem>>({});
 /** Actions whose keys went to another action that held them, by action. */
 export const clearedShortcuts = ref<Record<string, ShortcutCleared>>({});
+/** What the last save that met a query in the custom host's request URL did with it. Any page's
+ * save sends that URL, so the note is kept here for the custom host's page. */
+export const queryNote = ref<QueryNote | null>(null);
 
 let pending = 0;
 let chain: Promise<unknown> = Promise.resolve();
@@ -41,6 +45,7 @@ function note(saved: SettingsSaved): void {
   const cleared = { ...clearedShortcuts.value };
   for (const c of saved.clearedShortcuts) cleared[c.action] = c;
   clearedShortcuts.value = cleared;
+  if (saved.queryNote) queryNote.value = saved.queryNote;
 }
 
 export async function start(): Promise<void> {

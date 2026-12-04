@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use glimpsfy_capture::{Frame, ImageEncoding, PngEffort};
 use glimpsfy_history::{EntryId, EntryKind};
 use glimpsfy_upload::consent::ConsentInfo;
-use glimpsfy_upload::engine::{PendingUpload, Stored, SxcuImported, PAIR_TAKEN};
+use glimpsfy_upload::engine::{PendingUpload, RequestUrlSaved, Stored, SxcuImported, PAIR_TAKEN};
 use glimpsfy_upload::http::HttpClient;
 use glimpsfy_upload::secrets::SecretStore;
 use glimpsfy_upload::{
@@ -942,6 +942,72 @@ fn import_sxcu(uploader: &Uploader, store: &SettingsStore, text: &str) -> Comman
     Ok(SxcuOutcome { imported: Some(imported), refusal: None })
 }
 
+// --------------------------------------------------------------------- a typed request URL
+
+/// What a save did with the custom provider's request URL as a page typed it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum QueryNote {
+    /// The query's pairs became parameters, so the names are in the settings and the values in
+    /// the keychain.
+    Moved { names: Vec<String> },
+    /// The URL could not be saved (a user name or password in it, a query that cannot move
+    /// whole), so the provider's entry saved before stayed; `issue` says why.
+    Refused { issue: Issue },
+}
+
+/// Whether the custom provider's request URL in `settings` has to go through the engine before it
+/// is saved: it has a query whose pairs would move, or it fails the import's check (a user name or
+/// password, a host built by a template), and either may put a secret in `settings.json`. Pure, so
+/// `settings_set` can tell on the main thread whether the save needs the keychain.
+pub(crate) fn request_url_needs_engine(settings: &Settings) -> bool {
+    let custom = glimpsfy_upload::providers::CUSTOM;
+    let typed =
+        settings.upload.providers.get(custom).and_then(|values| values.get("requestUrl")).and_then(Value::as_str);
+    typed.map(str::trim).filter(|url| !url.is_empty()).is_some_and(|url| {
+        glimpsfy_upload::sxcu::holds_query_pairs(url) || glimpsfy_upload::sxcu::check_request_url(url).is_err()
+    })
+}
+
+/// Saves settings whose custom request URL needs the engine (`request_url_needs_engine`): the URL is
+/// checked and its query moved to the parameters (`Uploader::save_request_url`) under the lock
+/// every keychain change takes, and a refused URL keeps the provider's whole entry the file holds,
+/// read under the store's lock, so it never pairs one host's address with another's values. It
+/// may wait on the keychain, so `settings_set` runs it off the main thread.
+pub(crate) fn save_request_url(
+    store: &SettingsStore,
+    settings: Settings,
+) -> CommandResult<(Settings, crate::settings::SaveNotes, Option<QueryNote>)> {
+    save_request_url_with(uploader()?, store, settings)
+}
+
+fn save_request_url_with(
+    uploader: &Uploader,
+    store: &SettingsStore,
+    settings: Settings,
+) -> CommandResult<(Settings, crate::settings::SaveNotes, Option<QueryNote>)> {
+    let custom = glimpsfy_upload::providers::CUSTOM;
+    let entry = settings.upload.providers.get(custom).cloned().unwrap_or(Value::Null);
+    let mut written = None;
+    let outcome = uploader.save_request_url(&entry, |rewritten| {
+        let saved = store.save_from_page_with(settings, |current, next| {
+            match rewritten.or_else(|| current.upload.providers.get(custom).cloned()) {
+                Some(entry) => next.upload.providers.insert(custom.to_string(), entry),
+                None => next.upload.providers.remove(custom),
+            };
+        })?;
+        written = Some(saved);
+        Ok(())
+    })?;
+    let (saved, notes) = written.ok_or_else(|| CommandError::internal("the request URL was not saved"))?;
+    let note = match outcome {
+        RequestUrlSaved::AsSent => None,
+        RequestUrlSaved::Moved(names) => Some(QueryNote::Moved { names }),
+        RequestUrlSaved::Refused(reason) => Some(QueryNote::Refused { issue: Issue::error("requestUrl", &reason) }),
+    };
+    Ok((saved, notes, note))
+}
+
 #[cfg(test)]
 mod tests {
     //! The command side of an upload: what reaches the pages, the clipboard, the log and the
@@ -1221,5 +1287,67 @@ mod tests {
             "the import was not saved: {file}"
         );
         assert!(!file.contains(SECRET), "the settings file holds a secret: {file}");
+    }
+
+    /// A token typed into the custom host's request URL goes to the keychain when a page saves the
+    /// settings, and the file keeps the address without it and the parameter's name. A query that
+    /// cannot move whole, or a user name and password before the host, is not saved at all, so the
+    /// file keeps the entry it had.
+    #[test]
+    fn a_token_typed_into_the_request_url_goes_to_the_keychain_not_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let uploader = uploader_with(Outcome::Link);
+        let store = SettingsStore::open_with(path.clone(), secret_fields(&uploader.describe_all()));
+        let custom = ProviderId::new(glimpsfy_upload::providers::CUSTOM);
+        let page = |url: &str| {
+            let mut settings = store.get();
+            let entry = settings.upload.providers.entry(custom.to_string()).or_insert_with(|| serde_json::json!({}));
+            entry["requestUrl"] = Value::from(url);
+            settings
+        };
+        let save = |settings: Settings| {
+            assert!(request_url_needs_engine(&settings), "a URL with a query or a user name went past the engine");
+            save_request_url_with(&uploader, &store, settings).unwrap()
+        };
+        let token = |saved: &Settings| {
+            let provider = uploader.provider(&custom).unwrap();
+            let config = uploader.config(provider.as_ref(), saved.upload.providers.get(custom.as_str())).unwrap();
+            config.secrets.get("parameters:key").map(|secret| secret.expose().to_string())
+        };
+
+        let typed = format!("https://share.example.dev/up?key={SECRET}&f={{filename}}");
+        let (saved, _, note) = save(page(&typed));
+        assert_eq!(note, Some(QueryNote::Moved { names: vec!["key".into(), "f".into()] }));
+        assert_eq!(saved.upload.providers["custom"]["requestUrl"], "https://share.example.dev/up");
+        assert_eq!(saved.upload.providers["custom"]["parameters"], serde_json::json!(["key", "f"]));
+        assert_eq!(token(&saved).as_deref(), Some(SECRET));
+
+        // A name that is a parameter already would leave one of its two values behind.
+        let again = format!("https://share.example.dev/up?key=other-{SECRET}");
+        let (saved, _, note) = save(page(&again));
+        assert!(
+            matches!(&note, Some(QueryNote::Refused { issue }) if issue.message == "upload.query.repeatedQuery"),
+            "{note:?}"
+        );
+        assert_eq!(saved.upload.providers["custom"]["requestUrl"], "https://share.example.dev/up");
+        assert_eq!(token(&saved).as_deref(), Some(SECRET));
+
+        // A password before the host would stay in the address, query or not.
+        for typed in [
+            format!("https://alice:{SECRET}@share.example.dev/up"),
+            format!("https://alice:{SECRET}@share.example.dev/up?t=1"),
+        ] {
+            let (saved, _, note) = save(page(&typed));
+            assert!(
+                matches!(&note, Some(QueryNote::Refused { issue }) if issue.message == "upload.issue.userInfo"),
+                "{typed}: {note:?}"
+            );
+            assert_eq!(saved.upload.providers["custom"]["requestUrl"], "https://share.example.dev/up");
+        }
+
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert!(file.contains("share.example.dev/up"), "the address was not saved: {file}");
+        assert!(!file.contains(SECRET), "the settings file holds the token: {file}");
     }
 }

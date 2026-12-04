@@ -3,6 +3,10 @@
 // from the description with the core's check of the saved values (`upload_validate`), the ShareX
 // import of the custom provider, the connection test and the first-upload confirmation.
 //
+// A token typed into the custom host's request URL never stays there: the save moves the query's
+// pairs to the URL parameters (`settings_set`), and the URL row says so, or says why the address
+// it had stayed (`queryNote`).
+//
 // The test sends a request to the host, so it needs the confirmation like an upload: an
 // unconfirmed destination gets the first-upload dialog with `purpose: "test"` first. Whether the
 // destination is confirmed comes from `upload_preflight`; Ask again takes the confirmation back
@@ -27,9 +31,10 @@ import { t, tp } from "../../lib/i18n";
 import type { Settings } from "../../lib/settings";
 import FirstUploadDialog from "../../upload/FirstUploadDialog.vue";
 import { hostTerms, issueText, testKind, tk } from "../../upload/text";
-import { banner, update } from "../store";
+import { banner, queryNote, update } from "../store";
 import { describeError } from "../text";
 import { bagOf, destinationOf, sectionOf, summaryOf, type Field, type Provider } from "../upload";
+import type { NamesEdit } from "./names";
 import ProviderField from "./ProviderField.vue";
 
 const props = defineProps<{ settings: Settings; provider: Provider }>();
@@ -61,10 +66,21 @@ function makeDefault(): void {
 }
 
 function setValue(key: string, value: unknown): void {
+  // A note about an address the user is changing again no longer says anything about it.
+  if (key === "requestUrl") queryNote.value = null;
+  changeValue(key, () => value);
+}
+
+/** Changes a saved list of names by what its row did to it (`names.ts`). */
+function editNames(key: string, edit: NamesEdit): void {
+  changeValue(key, (old) => edit(Array.isArray(old) ? old.filter((n): n is string => typeof n === "string") : []));
+}
+
+function changeValue(key: string, value: (old: unknown) => unknown): void {
   void update((s) => {
     const current = s.upload.providers[props.provider.id];
     const next = current && typeof current === "object" && !Array.isArray(current) ? (current as Record<string, unknown>) : {};
-    next[key] = value;
+    next[key] = value(next[key]);
     s.upload.providers[props.provider.id] = next;
   }).then(() => check());
 }
@@ -111,6 +127,18 @@ const issuesOf = (key: string) => issues.value.filter((issue) => issue.field ===
 /** Problems that belong to no row of the form, such as a link template that never reads the answer. */
 const otherIssues = computed(() => issues.value.filter((issue) => !issue.field || !keys.value.has(issue.field)));
 const blocked = computed(() => issues.value.some((issue) => issue.severity === "error"));
+
+// ---------------------------------------------------------------------------- typed query
+/** What the last save did with a query in the request URL, as the URL row shows it. */
+const urlNote = computed<{ text: string; tone: "ok" | "danger" } | null>(() => {
+  const note = props.provider.shape === "custom" ? queryNote.value : null;
+  if (!note) return null;
+  if (note.kind === "moved") return { text: tk("upload.query.moved", { names: note.names.join(", ") }), tone: "ok" };
+  return { text: issueText(note.issue), tone: "danger" };
+});
+onBeforeUnmount(() => {
+  queryNote.value = null;
+});
 
 // ---------------------------------------------------------------------------- ShareX import
 const sxcuInput = ref<HTMLInputElement | null>(null);
@@ -305,7 +333,9 @@ async function askAgain(): Promise<void> {
         :field="field"
         :value="bag[field.key]"
         :issues="issuesOf(field.key)"
+        :note="field.key === 'requestUrl' ? urlNote : null"
         @change="(value) => setValue(field.key, value)"
+        @edit="(edit) => editNames(field.key, edit)"
         @secret-changed="check"
       />
     </div>

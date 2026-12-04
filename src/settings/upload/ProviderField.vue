@@ -4,7 +4,8 @@
 // `settings.upload.providers[<id>][<key>]`; a secret goes once to the keychain through
 // `upload_set_secret` and never comes back, so its field always starts empty, and
 // `upload_secret_status` says whether one is stored. The core's own check of the saved values
-// (`issues`, from `upload_validate`) shows under the row once the user has typed nothing newer.
+// (`issues`, from `upload_validate`) shows under the row once the user has typed nothing newer, and
+// a page's `note` about the last save (a query moved out of the address) before that.
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 
 import FormRow from "../../components/FormRow.vue";
@@ -17,10 +18,16 @@ import { t, tp } from "../../lib/i18n";
 import { issueText, tk } from "../../upload/text";
 import { describeError, uid } from "../text";
 import { helpOf, labelOf, optionLabel, pairSecretKey, placeholderOf, ruleProblem, type Field, type Pair } from "../upload";
+import { addName, removeName, renameName, type NamesEdit } from "./names";
 
-const props = withDefaults(defineProps<{ providerId: string; field: Field; value: unknown; issues?: Issue[] }>(), { issues: () => [] });
+const props = withDefaults(
+  defineProps<{ providerId: string; field: Field; value: unknown; issues?: Issue[]; note?: { text: string; tone: "ok" | "danger" } | null }>(),
+  { issues: () => [], note: null },
+);
 const emit = defineEmits<{
   change: [value: unknown];
+  /** What a row with values in the keychain did to the saved list of names (`names.ts`). */
+  edit: [edit: NamesEdit];
   /** A value went into the keychain or left it, so the page checks the form again. */
   secretChanged: [];
 }>();
@@ -72,8 +79,9 @@ const numberProblem = (text: string): string | null => {
 const problem = computed(() => (props.field.kind === "number" ? numberProblem(draft.value) : ruleProblem(props.field, draft.value)));
 const showProblem = computed(() => touched.value && !!problem.value);
 /** What the row says under its value: the typed value's problem, else the core's, else help. */
-const textHelp = computed<{ text: string; tone: "danger" | "warn" | null }>(() => {
+const textHelp = computed<{ text: string; tone: "ok" | "danger" | "warn" | null }>(() => {
   if (showProblem.value) return { text: problem.value as string, tone: "danger" };
+  if (props.note) return props.note;
   // A required row that was never filled in is not an error until the user has been there.
   if (issueHelp.value && (touched.value || draft.value || issueHelp.value.tone === "warn")) return issueHelp.value;
   return { text: help.value, tone: null };
@@ -89,32 +97,40 @@ function commit(): void {
   if (draft.value !== textValue(props.value) || props.value === undefined) emit("change", draft.value);
 }
 
+/** An address whose query has a `name=value` pair saves when the user leaves the row, not while
+ * typing: the save moves its pairs to the parameters, and a pause halfway through a token would
+ * move half of it, then refuse the rest as a name that came twice. */
+const holdsPair = (text: string): boolean => props.field.kind === "url" && /\?[^#]*=/.test(text);
+let held = false;
+
 function onInput(event: Event): void {
   draft.value = (event.target as HTMLInputElement).value;
   if (timer !== undefined) clearTimeout(timer);
+  timer = undefined;
+  held = holdsPair(draft.value);
+  if (held) return;
   timer = setTimeout(() => {
     timer = undefined;
     commit();
   }, 400);
 }
 
+/** Saves what a pause or a held address left unsaved. */
+function flush(): void {
+  if (timer === undefined && !held) return;
+  if (timer !== undefined) clearTimeout(timer);
+  timer = undefined;
+  held = false;
+  commit();
+}
+
 function onBlur(): void {
   focused.value = false;
   touched.value = true;
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    timer = undefined;
-    commit();
-  }
+  flush();
 }
 
-onBeforeUnmount(() => {
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    timer = undefined;
-    commit();
-  }
-});
+onBeforeUnmount(flush);
 
 const input = ref<HTMLInputElement | null>(null);
 const tokens = computed(() => (props.field.kind === "text" ? props.field.tokens : []));
@@ -253,9 +269,48 @@ function loadRows(): void {
 }
 if (props.field.kind === "pairs") loadRows();
 
+/** The names a pairs value lists, in order. */
+function namesOf(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => (typeof item === "string" ? [item] : item && typeof item === "object" && "name" in item ? [String((item as Pair).name ?? "")] : []));
+}
+
+// A save can add names this row did not write: the core moves a query typed into the request URL
+// to the parameters. They join the rows where the saved list has them, and the rows already here
+// keep what the user is typing and the focus. Only a name the previous value lacked joins, so a
+// row the user just removed does not come back from a save that left before the removal. A saved
+// name joins even when another row's unsaved name reads the same: that row says the name is
+// taken, since leaving the saved name out would drop it from the next list this row sends.
+watch(
+  () => (secretValues.value ? namesOf(props.value) : []),
+  async (next, previous) => {
+    const added = next.filter((name) => name && !previous.includes(name) && !rows.some((r) => r.saved === name));
+    if (!added.length) return;
+    for (const row of rows) {
+      const name = row.name.trim();
+      if (row.saved !== name && added.includes(name)) row.error = t("settings.upload.pairDuplicate", { name });
+    }
+    const joined: Row[] = [];
+    for (const name of added) {
+      const row: Row = { key: nextRow++, name, value: "", saved: name, state: "unknown", error: null };
+      const after = next.slice(next.indexOf(name) + 1);
+      const before = rows.findIndex((r) => r.saved !== null && after.includes(r.saved));
+      const at = before < 0 ? rows.length : before;
+      rows.splice(at, 0, row);
+      // The reactive copy, so the keychain's answer below redraws the row.
+      joined.push(rows[at]);
+    }
+    await Promise.all(
+      joined.map(async (row) => {
+        const held = await hasSecret(pairSecretKey(props.field.key, row.saved as string));
+        if (row.state === "unknown" && held !== null) row.state = held ? "onFile" : "missing";
+      }),
+    );
+  },
+);
+
 function pairsValue(): unknown {
   const named = rows.filter((r) => r.name.trim());
-  if (secretValues.value) return named.filter((r) => r.saved !== null).map((r) => r.saved as string);
   return named.map((r) => ({ name: r.name.trim(), value: r.value }));
 }
 
@@ -291,7 +346,11 @@ async function onPairName(row: Row): Promise<void> {
     }
   }
   row.saved = name;
-  emit("change", pairsValue());
+  // The rename's own save may have reached this page first and added the new name as a row.
+  for (let i = rows.length - 1; i >= 0; i--) if (rows[i] !== row && rows[i].saved === name) rows.splice(i, 1);
+  row.error = null;
+  const before = rows.slice(rows.indexOf(row) + 1).find((r) => r.saved !== null)?.saved ?? null;
+  emit("edit", old ? renameName(old, name) : addName(name, before));
   if (row.value) await onPairValue(row);
   else if (old) emit("secretChanged");
 }
@@ -325,7 +384,8 @@ async function removeRow(row: Row): Promise<void> {
       // Nothing was stored under it, or the keychain is not reachable; the name is gone anyway.
     }
   }
-  emit("change", pairsValue());
+  if (!secretValues.value) emit("change", pairsValue());
+  else if (row.saved) emit("edit", removeName(row.saved));
   if (secretValues.value) emit("secretChanged");
 }
 

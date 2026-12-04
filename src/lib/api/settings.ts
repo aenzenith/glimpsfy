@@ -3,17 +3,24 @@
 
 import type { ImageFormat, Settings, Shortcuts } from "../settings";
 import { call } from "./core";
+import type { Issue } from "./upload";
 
 export type ShortcutProblem = { action: string; accelerator: string; message: string };
 
 /** An action that lost its keys because another action already held them. */
 export type ShortcutCleared = { action: string; accelerator: string; keptBy: string };
 
+/** What a save did with a query typed into the custom upload host's request URL: its pairs moved
+ * to the URL parameters (values to the keychain), or it could not move whole and the address saved
+ * before stayed. */
+export type QueryNote = { kind: "moved"; names: string[] } | { kind: "refused"; issue: Issue };
+
 /** The saved settings, the shortcuts the system refused and the ones a clash cleared. */
 export type SettingsSaved = {
   settings: Settings;
   shortcutProblems: ShortcutProblem[];
   clearedShortcuts: ShortcutCleared[];
+  queryNote: QueryNote | null;
 };
 
 /** Why a file name template cannot name a file. */

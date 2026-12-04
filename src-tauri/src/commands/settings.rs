@@ -4,11 +4,11 @@
 //! login item and the menu bar icon. Every window hears `settings://changed` and follows.
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::error::{CommandError, CommandResult};
 use crate::output::{file_stem_titled, Naming};
-use crate::settings::{ImageFormat, Settings, ShortcutCleared};
+use crate::settings::{ImageFormat, SaveNotes, Settings, ShortcutCleared};
 use crate::shortcuts::ShortcutProblem;
 use crate::{events, shortcuts, AppState};
 
@@ -26,24 +26,77 @@ pub struct SettingsSaved {
     pub shortcut_problems: Vec<ShortcutProblem>,
     /// Actions that lost their keys because another action already held them.
     pub cleared_shortcuts: Vec<ShortcutCleared>,
+    /// What the save did with the custom upload host's request URL: its query's pairs moved to
+    /// the parameters, or the URL was refused and the host's entry saved before stayed
+    /// (`upload::save_request_url`).
+    pub query_note: Option<super::upload::QueryNote>,
 }
 
 /// Saves the whole settings object, applies what changed and tells every page with
 /// `settings://changed`. Turning on start at login can fail (the login item is refused); the
 /// setting then stays off and the command fails with `io`. `upload.confirmedProviders` is never
-/// taken from the payload (`SettingsStore::save_from_page`).
+/// taken from the payload (`SettingsStore::save_from_page`), and a token typed into the custom
+/// upload host's request URL goes to the keychain, not the file (`upload::save_request_url`).
+///
+/// A save runs on the main thread, where the login item, the tray and the global shortcuts
+/// change. One whose custom request URL goes through the upload engine first may wait on the
+/// keychain (locked, or asking the user), so that part runs off the main thread, as the upload
+/// commands that touch the keychain do, and only what follows it comes back to the main thread.
+/// Saves take turns (`SAVES`) from the commit to the event, so one that committed first cannot
+/// apply or announce its settings after a later one did.
 #[tauri::command]
-pub fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> CommandResult<SettingsSaved> {
-    save(&app, &state, settings)
+pub async fn settings_set(app: AppHandle, settings: Settings) -> CommandResult<SettingsSaved> {
+    let _turn = SAVES.lock().await;
+    if !super::upload::request_url_needs_engine(&settings) {
+        return on_main(&app, move |app| save(app, &app.state::<AppState>(), settings)).await?;
+    }
+    let handle = app.clone();
+    let (previous, written) = tauri::async_runtime::spawn_blocking(move || {
+        let store = &handle.state::<AppState>().settings;
+        let previous = store.get();
+        super::upload::save_request_url(store, settings).map(|written| (previous, written))
+    })
+    .await
+    .map_err(|error| CommandError::internal(error.to_string()))??;
+    on_main(&app, move |app| apply(app, &app.state::<AppState>(), previous, written)).await?
+}
+
+/// The turn of `settings_set` and `settings_reset`. It is held across the wait for the main
+/// thread, so no command that saves settings may wait for it on the main thread.
+static SAVES: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+
+/// Runs `f` on the main thread and waits for its answer on a blocking thread, so the async runtime
+/// is not held while the main thread is busy.
+async fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    f: impl FnOnce(&AppHandle) -> T + Send + 'static,
+) -> CommandResult<T> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (answer, answered) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = answer.send(f(&handle));
+        })
+        .map_err(|error| CommandError::internal(error.to_string()))?;
+        answered.recv().map_err(|_| CommandError::internal("the main thread dropped the settings save"))
+    })
+    .await
+    .map_err(|error| CommandError::internal(error.to_string()))?
 }
 
 /// Puts every setting back to its default. The first-run mark stays, so the welcome window does
 /// not come back, and so do the upload consents, which only Forget confirmation takes back.
 #[tauri::command]
-pub fn settings_reset(app: AppHandle, state: State<'_, AppState>) -> CommandResult<SettingsSaved> {
-    let mut defaults = Settings::default();
-    defaults.general.first_run_done = state.settings.get().general.first_run_done;
-    save(&app, &state, defaults)
+pub async fn settings_reset(app: AppHandle) -> CommandResult<SettingsSaved> {
+    let _turn = SAVES.lock().await;
+    on_main(&app, |app| {
+        let state = app.state::<AppState>();
+        let mut defaults = Settings::default();
+        defaults.general.first_run_done = state.settings.get().general.first_run_done;
+        save(app, &state, defaults)
+    })
+    .await?
 }
 
 /// Forgets the first-upload confirmation of a provider (every destination it was confirmed
@@ -61,15 +114,25 @@ pub fn settings_revoke_consent(
 
 fn save(app: &AppHandle, state: &AppState, settings: Settings) -> CommandResult<SettingsSaved> {
     let previous = state.settings.get();
-    let (mut saved, notes) = state.settings.save_from_page(settings)?;
+    let (saved, notes) = state.settings.save_from_page(settings)?;
+    apply(app, state, previous, (saved, notes, None))
+}
 
+/// Applies what a save changed outside the file, against the settings from before it. It reads
+/// the settings as the store holds them now rather than as the save wrote them: an import or a
+/// confirmation may have saved since, and the system, the pages and the answer all get the newest.
+fn apply(
+    app: &AppHandle,
+    state: &AppState,
+    previous: Settings,
+    (_, notes, query_note): (Settings, SaveNotes, Option<super::upload::QueryNote>),
+) -> CommandResult<SettingsSaved> {
+    let mut saved = state.settings.get();
     let mut login_error = None;
     if saved.general.start_at_login != previous.general.start_at_login {
         if let Err(error) = login_item::set(app, saved.general.start_at_login) {
             // The file must not claim a login item the system refused.
-            let mut back = saved.clone();
-            back.general.start_at_login = previous.general.start_at_login;
-            saved = state.settings.save(back)?.0;
+            saved = state.settings.update(|s| s.general.start_at_login = previous.general.start_at_login)?.0;
             login_error = Some(error);
         }
     }
@@ -87,7 +150,7 @@ fn save(app: &AppHandle, state: &AppState, settings: Settings) -> CommandResult<
             format!("the login item could not be changed: {error}"),
         ));
     }
-    Ok(SettingsSaved { settings: saved, shortcut_problems, cleared_shortcuts: notes.cleared_shortcuts })
+    Ok(SettingsSaved { settings: saved, shortcut_problems, cleared_shortcuts: notes.cleared_shortcuts, query_note })
 }
 
 /// The default shortcuts of this platform, for Settings › Shortcuts › Restore defaults, which

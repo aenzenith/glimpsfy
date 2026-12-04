@@ -1208,6 +1208,20 @@ impl SettingsStore {
         self.write(&mut current, settings)
     }
 
+    /// Saves settings that a page sent, as `save_from_page` does, after `settle` saw the saved
+    /// settings and the payload under the store's lock, so what it keeps from the saved ones (an
+    /// entry the page may not change this time) cannot be one another save replaced meanwhile.
+    pub fn save_from_page_with(
+        &self,
+        mut settings: Settings,
+        settle: impl FnOnce(&Settings, &mut Settings),
+    ) -> std::io::Result<(Settings, SaveNotes)> {
+        let mut current = self.lock();
+        settings.upload.confirmed_providers = current.upload.confirmed_providers.clone();
+        settle(&current, &mut settings);
+        self.write(&mut current, settings)
+    }
+
     /// Changes the current settings in place and saves them, under one lock, so a change made
     /// from Rust (a consent, an import) cannot undo a page's save that landed in between.
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<(Settings, SaveNotes)> {
