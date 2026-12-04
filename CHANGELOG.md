@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.1](https://github.com/aenzenith/glimpsfy/compare/v0.6.0...v0.6.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **agents:** one click on the approval card answered one request only ([a33c410](https://github.com/aenzenith/glimpsfy/commit/a33c410560e27276683001aa5d37456f10bacff4))
+* **capture:** Esc while a scrolling capture started no longer left its stream running ([aa94986](https://github.com/aenzenith/glimpsfy/commit/aa9498608709458e854e75e73418df53cf601cf0))
+* **cli:** on macOS a command-line capture without a selection waited for the approval card ([a33c410](https://github.com/aenzenith/glimpsfy/commit/a33c410560e27276683001aa5d37456f10bacff4))
+* **editor:** an image arriving while the editor asked about another no longer broke Save ([b909f00](https://github.com/aenzenith/glimpsfy/commit/b909f0060ff3053b6cfda460129e0648510c13b1))
+* **history:** Clear history kept a running interval series and an export into the item's own folder was saved ([38dd3b6](https://github.com/aenzenith/glimpsfy/commit/38dd3b67004da4c7fc43e4f2198d5da72f7f89c1))
+* **macos:** the single-instance socket moved out of /tmp into a folder only the user can reach ([a33c410](https://github.com/aenzenith/glimpsfy/commit/a33c410560e27276683001aa5d37456f10bacff4))
+* **record:** a cut export on Windows kept every frame of each kept part once ([56e37f5](https://github.com/aenzenith/glimpsfy/commit/56e37f535d7e76332cd68c8df43c3cff2de197fe))
+* **record:** audio counted toward the full-disk stop and stale part files no longer spoiled an export ([fe060e4](https://github.com/aenzenith/glimpsfy/commit/fe060e492db7488915899d75c1f4ba2e82f8f572))
+* **settings:** an edit made while a settings save was pending was no longer lost or applied twice ([dcc4ae6](https://github.com/aenzenith/glimpsfy/commit/dcc4ae65912de08019b232f8053f504f206c05c7))
+* **settings:** one unreadable Send to app entry no longer emptied the list ([7f3ae03](https://github.com/aenzenith/glimpsfy/commit/7f3ae03e150172ae23e62fd7ab269d9554b43faf))
+* **ui:** letter shortcuts worked on non-Latin keyboard layouts ([5860bee](https://github.com/aenzenith/glimpsfy/commit/5860bee8ae239c7843283c4ca07ca5417460573e))
+* **upload:** a token in a .sxcu request URL moved to the keychain and imports no longer lost secrets ([4a886f1](https://github.com/aenzenith/glimpsfy/commit/4a886f1587221d0399ec7412746f4ce58fdd75b9))
+* **upload:** a token typed into the custom host's request URL in Settings moved to the keychain ([13ab142](https://github.com/aenzenith/glimpsfy/commit/13ab14264fb060dfd147acaf0ae0ff372e726497))
+* **upload:** computed secrets stayed out of error text and a link that carried a token was refused ([6ed9998](https://github.com/aenzenith/glimpsfy/commit/6ed9998dfff75e52b6f461d38012ce72d5908cac))
+
 ## [0.6.0](https://github.com/aenzenith/glimpsfy/compare/v0.5.1...v0.6.0) (2026-11-26)
 
 
