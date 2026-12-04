@@ -529,6 +529,7 @@
   "upload.failed.network": "Glimpsfyは{name}に接続できませんでした。接続を確認してから、もう一度試してください。",
   "upload.failed.fileTooLarge": "ファイルが{name}の受け付けるサイズを超えています。より小さいキャプチャか、別のホストを選んでください。",
   "upload.failed.hostNotAllowed": "{name}がアップロードを別のアドレスに送ろうとしたため、Glimpsfyが中止しました。",
+  "upload.failed.secretInLink": "ホストが返したリンクにGlimpsfyが送信したキーまたはトークンが含まれていたため、Glimpsfyはこのリンクを保持しませんでした。「設定 › アップロード」の「リンク」で、応答の別の部分を読み取るように変更してください。",
   "upload.failed.notConfirmed": "{name}へのアップロードはまだ承認されていません。もう一度アップロードして、先にホストを承認してください。",
   "upload.failed.missingSecret": "{name}には、まだ保存されていないキーが必要です。「設定 › アップロード」で追加してください。",
   "upload.failed.invalidConfig": "{name}の設定に無効なものがあります。「設定 › アップロード」で修正してください。",

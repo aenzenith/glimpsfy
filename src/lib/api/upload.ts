@@ -232,6 +232,7 @@ export type FailureKind =
   | "network"
   | "fileTooLarge"
   | "hostNotAllowed"
+  | "secretInLink"
   | "notConfirmed"
   | "missingSecret"
   | "invalidConfig"

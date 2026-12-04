@@ -16,7 +16,8 @@
 //!   upload that failed is reported with the host's reason and stays failed.
 //! - **Secrets stay secret.** API keys, access keys and header values live in the system keychain
 //!   (`secrets`). They reach a provider as [`Secret`] values inside [`ProviderConfig`], are never
-//!   serialised, and are cut out of every error message before it leaves the engine.
+//!   serialised, are cut out of every error message before it leaves the engine, and a link
+//!   that carries one is refused (`redact`).
 //! - **Blocking.** Every network method blocks until the host answers, the time-outs of
 //!   [`http::HttpClient`] run out or the upload is cancelled. Call them on a worker thread.
 //! - **The switches win.** The app's switches (Allow uploads, Work offline) reach the client as
@@ -27,6 +28,7 @@ pub mod consent;
 pub mod engine;
 mod hosts;
 pub mod http;
+mod redact;
 pub mod schema;
 pub mod secrets;
 pub mod sigv4;
@@ -72,10 +74,18 @@ pub enum UploadError {
     /// A secret the provider needs is not in the keychain.
     #[error("{provider} needs the secret {key}, and none is stored")]
     MissingSecret { provider: ProviderId, key: String },
-    /// The host answered and refused. `reason` is the host's own explanation, shortened, so the
-    /// toast can say why; `status` is the HTTP status when there is one.
+    /// The host answered and refused. `reason` is the host's own explanation, shortened once the
+    /// engine cut the secrets out of it, so the toast can say why; `status` is the HTTP status when
+    /// there is one.
     #[error("{provider} refused the request ({}): {reason}", status.map(|s| s.to_string()).unwrap_or_else(|| "no status".into()))]
     Provider { provider: ProviderId, status: Option<u16>, reason: String },
+    /// The host's link, deletion link or test link carries a value the request sent as a secret,
+    /// such as a token the host repeated in a redirect. The link was not kept: the user shares it,
+    /// and the history keeps it on disk.
+    #[error(
+        "{provider} answered with a link that carries a value Glimpsfy sent as a secret, so the link was not kept"
+    )]
+    SecretInLink { provider: ProviderId },
     /// The host could not be reached (no connection, DNS, TLS or a time-out).
     #[error("the host could not be reached: {0}")]
     Network(String),
@@ -98,8 +108,10 @@ impl UploadError {
         UploadError::InvalidConfig { provider: provider.clone(), field: field.into(), reason: reason.into() }
     }
 
+    /// The reason stays whole here: `engine::scrub` cuts the secrets out of it first and shortens
+    /// it after, so a secret the cut would halve cannot stay behind as a piece.
     pub(crate) fn refused(provider: &ProviderId, status: Option<u16>, reason: impl Into<String>) -> UploadError {
-        UploadError::Provider { provider: provider.clone(), status, reason: shorten(&reason.into()) }
+        UploadError::Provider { provider: provider.clone(), status, reason: reason.into() }
     }
 }
 

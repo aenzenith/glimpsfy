@@ -18,7 +18,7 @@
 //! the middle of an upload stops it too. A client without a gate (`for_tests`) is always open.
 
 use std::io::{self, Cursor, Read};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ureq::http::{HeaderName, HeaderValue, Method};
@@ -151,16 +151,49 @@ pub struct Connection {
     provider: ProviderId,
     origins: Vec<Origin>,
     cancel: CancelToken,
+    /// What the provider made of its secrets for the request; see [`Connection::conceal`].
+    concealed: Mutex<Written>,
+}
+
+/// The values a request carried in place of its secrets, as [`Connection::conceal`] and
+/// [`Connection::conceal_credential`] noted them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Written {
+    /// Every value, which the engine cuts out of a host's error text.
+    pub values: Vec<String>,
+    /// The values that are credentials, which no link the host gives may carry.
+    pub credentials: Vec<String>,
 }
 
 impl Connection {
     /// Only the engine opens a connection, after the consent check.
     pub(crate) fn open(client: &HttpClient, provider: ProviderId, origins: Vec<Origin>, cancel: CancelToken) -> Self {
-        Connection { client: client.clone(), provider, origins, cancel }
+        Connection { client: client.clone(), provider, origins, cancel, concealed: Mutex::new(Written::default()) }
     }
 
     pub fn provider(&self) -> &ProviderId {
         &self.provider
+    }
+
+    /// Notes a value a secret became on its way into the request, such as a template's
+    /// `{base64:…}` result. The keychain holds only the template, so the engine could not find
+    /// such a value in a host's answer that quotes it back without this list.
+    pub fn conceal(&self, value: &str) {
+        self.concealed.lock().unwrap_or_else(PoisonError::into_inner).values.push(value.to_string());
+    }
+
+    /// Notes a value like [`Connection::conceal`] that is also a credential: it went in a header,
+    /// in the address's user name or password, or under a name such as `token` or `api_key`
+    /// (`redact::credential_name`). A link the host gives must not carry it.
+    pub fn conceal_credential(&self, value: &str) {
+        let mut concealed = self.concealed.lock().unwrap_or_else(PoisonError::into_inner);
+        concealed.values.push(value.to_string());
+        concealed.credentials.push(value.to_string());
+    }
+
+    /// The values the two calls above noted, for the engine's `scrub` and its check of links.
+    pub(crate) fn concealed(&self) -> Written {
+        self.concealed.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Sends one request and reads the answer. A URL outside the confirmed origins is refused

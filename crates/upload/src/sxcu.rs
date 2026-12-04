@@ -11,9 +11,10 @@
 //! another input or parse XML (`syntax`). The values of parameters, headers and arguments often
 //! hold tokens, so all of them go to the keychain; the settings keep only their names. A request
 //! URL's query can hold a token too, written plainly or inside a call such as `{base64:…}`, so its
-//! `name=value` pairs become parameters in their order (`split_query`). A query that cannot move
+//! `name=value` pairs become parameters in their order (`take_query`). A query that cannot move
 //! without changing the request or leaving a value behind refuses the file: a name that a template
-//! call builds, a value without a name, a name that comes twice, or a bare word after a pair.
+//! call builds, a value without a name, a name that comes twice, or a bare word after a pair. A
+//! request URL typed into Settings goes through the same `take_query` when it is saved.
 
 use std::collections::BTreeMap;
 
@@ -110,8 +111,8 @@ pub fn read(text: &str) -> Result<Imported, SxcuError> {
         name
     };
     values.insert("name".to_string(), FieldValue::Text(name));
-    let (request_url, query) = split_query(&request_url).map_err(|message| refuse("requestUrl", message))?;
-    values.insert("requestUrl".to_string(), FieldValue::Text(request_url));
+    // The query's mistakes come before the file's parameters, as the address comes before them.
+    split_query(&request_url).map_err(|message| refuse("requestUrl", message))?;
     values.insert("method".to_string(), FieldValue::Text(method));
     values.insert("body".to_string(), FieldValue::Text(body.to_string()));
     values.insert(
@@ -144,7 +145,8 @@ pub fn read(text: &str) -> Result<Imported, SxcuError> {
             }
         }
         if field == "parameters" {
-            move_query(&query, &mut names, &mut secrets)?;
+            let kept = take_query(&request_url, &mut names, &mut secrets).map_err(|m| refuse("requestUrl", m))?;
+            values.insert("requestUrl".to_string(), FieldValue::Text(kept));
         }
         values.insert(field.to_string(), FieldValue::Names(names));
     }
@@ -163,26 +165,37 @@ pub fn read(text: &str) -> Result<Imported, SxcuError> {
     Ok(Imported { values, secrets })
 }
 
-/// Adds the query's pairs to the parameters, before the file's own and in the query's order, as
-/// the request sends them. A name has one value in the keychain (and the Credential Manager reads
-/// names without case), so a name that comes twice, in the query or in the query and the file's
-/// parameters, refuses the file instead of sending one value fewer.
-fn move_query(
-    query: &[(String, String)],
+/// Moves the `name=value` pairs of a request URL's query (`split_query`) to a parameters row and
+/// returns the URL without them: their names go before `names`, in the query's order, as the
+/// request sends them, and their values go to `secrets` under their keychain keys. The `.sxcu`
+/// import and a request URL saved from Settings both come here, so a typed token leaves the
+/// settings file by the import's rules. A name has one value in the keychain (and the Credential
+/// Manager reads names without case), so a name that comes twice, in the query or in the query
+/// and `names`, is refused instead of sending one value fewer.
+pub fn take_query(
+    url: &str,
     names: &mut Vec<String>,
     secrets: &mut Vec<(String, String)>,
-) -> Result<(), SxcuError> {
+) -> Result<String, &'static str> {
+    let (kept, query) = split_query(url)?;
     let mut moved: Vec<String> = Vec::new();
+    let mut values = Vec::new();
     for (name, value) in query {
         let folded = name.to_lowercase();
         if moved.iter().chain(names.iter()).any(|taken| taken.to_lowercase() == folded) {
-            return Err(refuse("requestUrl", "upload.sxcu.repeatedQuery"));
+            return Err("upload.sxcu.repeatedQuery");
         }
-        secrets.push((pair_secret_key("parameters", name), value.clone()));
-        moved.push(name.clone());
+        values.push((pair_secret_key("parameters", &name), value));
+        moved.push(name);
     }
     names.splice(0..0, moved);
-    Ok(())
+    secrets.extend(values);
+    Ok(kept)
+}
+
+/// Whether saving `url` would move pairs out of its query, or could not move them all.
+pub fn holds_query_pairs(url: &str) -> bool {
+    !matches!(split_query(url), Ok((_, moved)) if moved.is_empty())
 }
 
 /// Why a request URL's query cannot leave the settings: a name there is built by a template call,
@@ -320,13 +333,17 @@ fn field_name(field: &str) -> &'static str {
     }
 }
 
-/// A request URL must be an absolute `http` or `https` address whose host is plain text.
+/// A request URL must be an absolute `http` or `https` address whose host is plain text, without
+/// a user name or password, which the settings file would keep as plain text.
 pub fn check_request_url(url: &str) -> Result<(), &'static str> {
     let lower = url.trim().to_ascii_lowercase();
     let rest =
         lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).ok_or("upload.issue.httpOnly")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains(['{', '}', '$', '@']) {
+    if authority.contains('@') {
+        return Err("upload.issue.userInfo");
+    }
+    if authority.is_empty() || authority.contains(['{', '}', '$']) {
         return Err("upload.issue.templateHost");
     }
     // The address must parse with a placeholder in place of every template call.

@@ -17,6 +17,7 @@ export type ErrorCode =
   | "provider"
   | "not_confirmed"
   | "keychain"
+  | "secret_in_link"
   | "uploads_off"
   | "offline"
   | "cancelled"

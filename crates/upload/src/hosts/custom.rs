@@ -31,7 +31,8 @@ impl Custom {
         Some(Template::parse(text, place).map_err(|e| e.message))
     }
 
-    /// Sends the file as the settings describe and returns the answer.
+    /// Sends the file as the settings describe and returns the answer, with the request's address
+    /// as `{responseurl}` reads it: without the parameters, whose values may be tokens.
     fn send(
         &self,
         connection: &Connection,
@@ -40,7 +41,7 @@ impl Custom {
         file_name: &str,
         content_type: &str,
         progress: Option<&dyn Fn(u64)>,
-    ) -> Result<Response> {
+    ) -> Result<(Response, String)> {
         let id = self.id();
         let invalid = |field: &str, reason: &str| UploadError::invalid(&id, field, reason);
         let url_template = Custom::template(config, "requestUrl", Place::Request)
@@ -49,10 +50,66 @@ impl Custom {
         // A file name keeps `#`, `?`, `%`, `&` and spaces, which would cut the path or start a
         // query, so what a call gives enters the address percent-encoded; headers and the form get
         // it as it is.
-        let mut url = parse_http_url(&url_template.fill_address(file_name))
+        let (address, computed) = url_template.fill_address_noting(file_name);
+        let mut url = parse_http_url(&address)
             .ok_or_else(|| invalid("requestUrl", "the request URL is not an http or https address"))?;
-        let fill = |value: &str| -> Result<String> {
-            Ok(Template::parse(value, Place::Request).map_err(|e| invalid("headers", e.message))?.fill(file_name))
+        // What a value's template makes of it is what the host may quote back; the keychain holds
+        // only the template, so the engine learns the value here, from the one fill the request
+        // carries. A template of the file name alone in every branch holds nothing secret, and a
+        // link may well repeat the file name; its shape decides, as a second fill could take
+        // another `{random:}` branch. A credential (`redact::credential_name`) is also one no link
+        // may carry.
+        let note = |value: &str, credential: bool| match credential {
+            true => connection.conceal_credential(value),
+            false => connection.conceal(value),
+        };
+        let fill = |value: &str, credential: bool| -> Result<String> {
+            let template = Template::parse(value, Place::Request).map_err(|e| invalid("headers", e.message))?;
+            let filled = template.fill(file_name);
+            if !template.only_file_name() {
+                note(&filled, credential);
+            }
+            Ok(filled)
+        };
+        // A call in the address (its path included) may compute a token, which an error can quote.
+        for value in &computed {
+            connection.conceal(value);
+        }
+        // A request URL saved before saves checked it may still carry a user name and password,
+        // or a token in its query: such a value is concealed like a parameter's, and
+        // `{responseurl}` reads the address without them (without any query, when its pairs
+        // cannot be told apart).
+        for user in [url.username(), url.password().unwrap_or_default()].into_iter().filter(|u| !u.is_empty()) {
+            note(&crate::redact::decode(user, false), true);
+        }
+        let mut bare = url.clone();
+        let _ = bare.set_username("");
+        let _ = bare.set_password(None);
+        let address = match config.text("requestUrl").map(sxcu::split_query) {
+            Some(Ok((_, pairs))) if pairs.is_empty() => bare.to_string(),
+            Some(Ok((_, pairs))) => {
+                let secret_names: Vec<&str> = pairs
+                    .iter()
+                    .filter(|(_, value)| Template::parse(value, Place::Request).map_or(true, |t| !t.only_file_name()))
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                for (name, value) in url.query_pairs() {
+                    if secret_names.contains(&name.as_ref()) {
+                        note(&value, crate::redact::credential_name(&name));
+                    }
+                }
+                let names: Vec<&str> = pairs.iter().map(|(name, _)| name.as_str()).collect();
+                without_pairs(&bare, &names)
+            }
+            _ => {
+                for (name, value) in url.query_pairs() {
+                    // A word without `=` reads as a name with no value, and may be the token.
+                    let value = if value.is_empty() { name.clone() } else { value };
+                    note(&value, crate::redact::credential_name(&name));
+                }
+                bare.set_query(None);
+                bare.to_string()
+            }
         };
         // The parameters follow the address's own query in their saved order, percent-encoded as
         // the address encodes a call, so a pair an import moved out of the address reaches the
@@ -64,7 +121,7 @@ impl Custom {
                 if !query.is_empty() {
                     query.push('&');
                 }
-                let value = fill(value.expose())?;
+                let value = fill(value.expose(), crate::redact::credential_name(name))?;
                 query.push_str(&format!("{}={}", crate::sigv4::encode(name, true), crate::sigv4::encode(&value, true)));
             }
             url.set_query(Some(&query));
@@ -76,7 +133,7 @@ impl Custom {
         };
         let mut request = Request::new(method, url);
         for (name, value) in config.secret_pairs("headers") {
-            request = request.header(&name, fill(value.expose())?);
+            request = request.header(&name, fill(value.expose(), true)?);
         }
         let request = if config.text("body") == Some("binary") {
             let length = data.len()?;
@@ -84,27 +141,30 @@ impl Custom {
         } else {
             let mut form = Multipart::new();
             for (name, value) in config.secret_pairs("arguments") {
-                form = form.text(&name, &fill(value.expose())?);
+                form = form.text(&name, &fill(value.expose(), crate::redact::credential_name(&name))?);
             }
             let form = form.file(config.text("fileFormName").unwrap_or("file"), file_name, content_type, data);
             let header = form.content_type();
             let (reader, length) = form.into_reader()?;
             request.header("content-type", header).body(Body::Stream { reader, length, progress })
         };
-        connection.send(request)
+        Ok((connection.send(request)?, address))
     }
 
-    /// Reads the link, and the deletion link, from the answer.
+    /// Reads the link, and the deletion link, from the answer. `address` is the request's address
+    /// without its parameters (`send`): without a redirect, `{responseurl}` reads it, and the full
+    /// address would put a token in the link the user copies and shares.
     fn read_answer(
         &self,
         config: &ProviderConfig,
         response: &Response,
+        address: &str,
         file_name: &str,
     ) -> Result<(String, Option<String>)> {
         let id = self.id();
         let body = response.text();
         let location = response.header("location").map(str::to_string);
-        let answer = Answer::new(&body, &response.headers, location.as_deref().unwrap_or(&response.url), file_name);
+        let answer = Answer::new(&body, &response.headers, location.as_deref().unwrap_or(address), file_name);
 
         if !(200..400).contains(&response.status) {
             let reason = Custom::template(config, "errorTemplate", Place::Response)
@@ -127,7 +187,7 @@ impl Custom {
             UploadError::refused(
                 &id,
                 Some(response.status),
-                format!("the link the answer gave is not an http or https address: {}", crate::shorten(&link)),
+                format!("the link the answer gave is not an http or https address: {link}"),
             )
         })?;
         let deletion = Custom::template(config, "deletionUrlTemplate", Place::Response)
@@ -137,6 +197,26 @@ impl Custom {
             .map(|u| u.to_string());
         Ok((link.to_string(), deletion))
     }
+}
+
+/// The address without the query's `name=value` pairs of these names; the rest of the query stays
+/// as it was written.
+fn without_pairs(url: &url::Url, names: &[&str]) -> String {
+    let kept: Vec<&str> = url
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|piece| {
+            let named = piece.contains('=')
+                && url::form_urlencoded::parse(piece.as_bytes())
+                    .next()
+                    .is_some_and(|(name, _)| names.contains(&name.as_ref()));
+            !piece.is_empty() && !named
+        })
+        .collect();
+    let mut url = url.clone();
+    url.set_query((!kept.is_empty()).then(|| kept.join("&")).as_deref());
+    url.to_string()
 }
 
 impl Provider for Custom {
@@ -217,8 +297,9 @@ impl Provider for Custom {
             match sxcu::check_request_url(url) {
                 Err(message) => issues.push(Issue::error("requestUrl", message)),
                 Ok(()) => {
-                    // An import moves these to the keychain; a typed one stays in the settings.
-                    if !matches!(sxcu::split_query(url), Ok((_, moved)) if moved.is_empty()) {
+                    // A save moves these to the keychain (`Uploader::move_query`), so what is left is
+                    // a query that could not move whole, or one saved before saves moved queries.
+                    if sxcu::holds_query_pairs(url) {
                         issues.push(Issue::warning("requestUrl", "upload.issue.queryInUrl"));
                     }
                     let filled = Template::parse(url, Place::Request).map(|t| t.fill("file.png")).unwrap_or_default();
@@ -293,7 +374,7 @@ impl Provider for Custom {
     }
 
     fn upload(&self, connection: &Connection, request: UploadRequest, progress: &dyn Fn(u64)) -> Result<UploadResult> {
-        let response = self.send(
+        let (response, address) = self.send(
             connection,
             &request.config,
             &request.data,
@@ -301,7 +382,7 @@ impl Provider for Custom {
             &request.content_type,
             Some(progress),
         )?;
-        let (url, deletion) = self.read_answer(&request.config, &response, &request.file_name)?;
+        let (url, deletion) = self.read_answer(&request.config, &response, &address, &request.file_name)?;
         Ok(UploadResult {
             upload_id: request.id,
             provider: self.id(),
@@ -324,8 +405,8 @@ impl Provider for Custom {
     fn test(&self, connection: &Connection, config: &ProviderConfig) -> Result<ProviderTestResult> {
         let started = Instant::now();
         let data = UploadData::Bytes(TEST_PNG.into());
-        let response = self.send(connection, config, &data, "glimpsfy-test.png", "image/png", None)?;
-        let (url, _) = self.read_answer(config, &response, "glimpsfy-test.png")?;
+        let (response, address) = self.send(connection, config, &data, "glimpsfy-test.png", "image/png", None)?;
+        let (url, _) = self.read_answer(config, &response, &address, "glimpsfy-test.png")?;
         Ok(ProviderTestResult {
             provider: self.id(),
             checked_at_ms: crate::now_ms(),

@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::consent::{self, ConsentInfo, RetentionNow};
 use crate::http::{Connection, HttpClient};
+use crate::redact::Secrets as Redacted;
 use crate::secrets::SecretStore;
 use crate::sxcu;
 use crate::{
@@ -91,6 +92,18 @@ impl std::fmt::Debug for PendingUpload {
             .field("total_bytes", &self.total_bytes)
             .finish_non_exhaustive()
     }
+}
+
+/// What [`Uploader::save_request_url`] did with the custom provider's request URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestUrlSaved {
+    /// The entry went to the settings as the page sent it.
+    AsSent,
+    /// The query's pairs became parameters; these are their names, in the query's order.
+    Moved(Vec<String>),
+    /// The URL was refused for this reason, a key of `upload.json`, and the entry the settings
+    /// held stayed.
+    Refused(String),
 }
 
 /// What an imported `.sxcu` file gave the custom provider.
@@ -190,7 +203,7 @@ impl Uploader {
     pub fn consent_info(&self, id: &ProviderId, stored: Stored) -> Result<ConsentInfo> {
         let provider = self.provider(id)?;
         let config = self.config(provider.as_ref(), stored.values)?;
-        let destination = provider.destination(&config).map_err(|e| scrub(e, &config))?;
+        let destination = provider.destination(&config).map_err(|e| scrub(e, &config, &[]))?;
         let description = provider.describe();
         let facts = description.facts.as_ref();
         let retention = match facts {
@@ -223,7 +236,7 @@ impl Uploader {
     pub fn consent_key(&self, id: &ProviderId, values: Option<&Value>) -> Result<String> {
         let provider = self.provider(id)?;
         let config = self.config(provider.as_ref(), values)?;
-        let destination = provider.destination(&config).map_err(|e| scrub(e, &config))?;
+        let destination = provider.destination(&config).map_err(|e| scrub(e, &config, &[]))?;
         Ok(consent::consent_key(id, &destination))
     }
 
@@ -235,7 +248,7 @@ impl Uploader {
         self.client.admit()?;
         let provider = self.provider(id)?;
         let config = self.config(provider.as_ref(), stored.values)?;
-        let destination = provider.destination(&config).map_err(|e| scrub(e, &config))?;
+        let destination = provider.destination(&config).map_err(|e| scrub(e, &config, &[]))?;
         if !consent::is_confirmed(stored.confirmed, id, &destination) {
             return Err(UploadError::NotConfirmed { provider: id.clone(), domain: destination.domain.clone() });
         }
@@ -312,7 +325,21 @@ impl Uploader {
         };
         let result = implementation.upload(&connection, request, &report);
         self.running_uploads().remove(&id);
-        result.map_err(|e| scrub(e, &config))
+        let written = connection.concealed();
+        let result = result.map_err(|e| scrub(e, &config, &written.values))?;
+        let deletion = match &result.deletion {
+            Some(DeletionHandle::Url { url }) | Some(DeletionHandle::Token { url: Some(url), .. }) => {
+                Some(url.as_str())
+            }
+            _ => None,
+        };
+        refuse_secret_links(
+            &provider,
+            &config,
+            &written.credentials,
+            std::iter::once(result.url.as_str()).chain(deletion),
+        )?;
+        Ok(result)
     }
 
     /// Cancels a running upload. Returns whether an upload with this id was running.
@@ -343,7 +370,11 @@ impl Uploader {
         let (provider, config, destination) = self.admit(id, stored)?;
         drop(snapshot);
         let connection = Connection::open(&self.client, id.clone(), destination.origins, CancelToken::new());
-        provider.test(&connection, &config).map_err(|e| scrub(e, &config))
+        let tested = provider.test(&connection, &config);
+        let written = connection.concealed();
+        let tested = tested.map_err(|e| scrub(e, &config, &written.values))?;
+        refuse_secret_links(id, &config, &written.credentials, tested.url.as_deref())?;
+        Ok(tested)
     }
 
     /// Deletes an upload from its host. A deletion page is never requested here: its URL comes
@@ -367,7 +398,7 @@ impl Uploader {
         let (provider, config, destination) = self.admit(id, stored)?;
         drop(snapshot);
         let connection = Connection::open(&self.client, id.clone(), destination.origins, CancelToken::new());
-        provider.delete(&connection, deletion, &config).map_err(|e| scrub(e, &config))
+        provider.delete(&connection, deletion, &config).map_err(|e| scrub(e, &config, &connection.concealed().values))
     }
 
     // ------------------------------------------------------------------------------- secrets
@@ -498,6 +529,63 @@ impl Uploader {
         Ok(SxcuImported { values: imported.values, secret_keys, warnings })
     }
 
+    /// Saves the custom provider's entry a page sent (`values`, `settings.upload.providers.custom`)
+    /// as one transaction under the lock every change to the keychain takes, so an import or a
+    /// rename in another window cannot land between its parts. The request URL is checked as an
+    /// import checks it (`sxcu::check_request_url`: no user name or password, a written host), and
+    /// the `name=value` pairs of its query move to the parameters by the import's rules
+    /// (`sxcu::take_query`): their values go to the keychain, then `save` writes the entry it is
+    /// handed (the URL without the pairs, the parameters with the moved names in front), and a
+    /// keychain or settings file that fails on the way puts back what the keychain held. A URL that
+    /// fails the check or whose query cannot move whole is refused: `save` gets `None` and keeps the
+    /// entry the settings hold, under its own lock, and nothing reaches the keychain.
+    pub fn save_request_url(
+        &self,
+        values: &Value,
+        save: impl FnOnce(Option<Value>) -> Result<()>,
+    ) -> Result<RequestUrlSaved> {
+        let id = ProviderId::new(crate::providers::CUSTOM);
+        let _changing = self.changing();
+        let url = values.get("requestUrl").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+        if url.is_empty() {
+            save(Some(values.clone()))?;
+            return Ok(RequestUrlSaved::AsSent);
+        }
+        if let Err(reason) = sxcu::check_request_url(url) {
+            save(None)?;
+            return Ok(RequestUrlSaved::Refused(reason.to_string()));
+        }
+        let mut names = stored_names(Some(values), "parameters");
+        let before = names.len();
+        let mut secrets = Vec::new();
+        let url = match sxcu::take_query(url, &mut names, &mut secrets) {
+            Ok(url) => url,
+            Err(reason) => {
+                save(None)?;
+                // The import's reasons ask for a change in the file; a typed address has its own words.
+                return Ok(RequestUrlSaved::Refused(reason.replacen("upload.sxcu.", "upload.query.", 1)));
+            }
+        };
+        if secrets.is_empty() {
+            save(Some(values.clone()))?;
+            return Ok(RequestUrlSaved::AsSent);
+        }
+        let moved = names[..names.len() - before].to_vec();
+        let mut entry = match values {
+            Value::Object(map) => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        entry.insert("requestUrl".into(), Value::String(url));
+        entry.insert("parameters".into(), Value::from(names));
+        let mut replaced = Vec::new();
+        if let Err(error) =
+            self.write_secrets(&id, &secrets, &mut replaced).and_then(|()| save(Some(Value::Object(entry))))
+        {
+            return Err(self.put_back(&id, replaced, error));
+        }
+        Ok(RequestUrlSaved::Moved(moved))
+    }
+
     /// Stores each value, noting in `replaced` what its key held before, in memory and before the
     /// write: a store that fails halfway through a write may have replaced the item already.
     fn write_secrets(
@@ -592,25 +680,21 @@ fn full_validation(provider: &dyn Provider, config: &ProviderConfig) -> Vec<Issu
     issues
 }
 
-/// Cuts every secret of `config` out of an error's text, as it is and percent-encoded, so a host
-/// that echoes a key back cannot carry it into a toast, a log or an event.
-pub fn scrub(error: UploadError, config: &ProviderConfig) -> UploadError {
-    let clean = |text: String| -> String {
-        let mut text = text;
-        for secret in config.secrets.values() {
-            let raw = secret.expose();
-            if raw.len() < 4 {
-                continue;
-            }
-            for form in [raw.to_string(), crate::sigv4::encode(raw, true)] {
-                text = text.replace(&form, "•••");
-            }
-        }
-        text
-    };
+/// Cuts every secret out of an error's text, so a host that echoes a key back cannot carry it into
+/// a toast, a log or an event: the secrets of `config` and the values `written` that the request
+/// carried in their place (`Connection::conceal`), in any encoding a host writes them back in
+/// (`redact`). A host's reason is shortened only afterwards, since a cut through a secret would
+/// leave a piece no match finds, and a reason that quotes a secret too short to cut out goes whole.
+pub fn scrub(error: UploadError, config: &ProviderConfig, written: &[String]) -> UploadError {
+    let secrets = call_secrets(config, written);
+    let clean = |text: String| secrets.mask(&text);
     match error {
         UploadError::Provider { provider, status, reason } => {
-            UploadError::Provider { provider, status, reason: clean(reason) }
+            let reason = match secrets.cut(&reason) {
+                Some(reason) => crate::shorten(&reason),
+                None => HIDDEN_REASON.to_string(),
+            };
+            UploadError::Provider { provider, status, reason }
         }
         UploadError::InvalidConfig { provider, field, reason } => {
             UploadError::InvalidConfig { provider, field: clean(field), reason: clean(reason) }
@@ -620,6 +704,49 @@ pub fn scrub(error: UploadError, config: &ProviderConfig) -> UploadError {
         UploadError::Keychain(reason) => UploadError::Keychain(clean(reason)),
         UploadError::Io(io) => UploadError::Io(std::io::Error::new(io.kind(), clean(io.to_string()))),
         other => other,
+    }
+}
+
+/// The reason a toast shows in place of a host's text that quoted a short secret.
+const HIDDEN_REASON: &str = "the host's answer is not shown, because it quotes a value Glimpsfy sent as a secret";
+
+fn call_secrets(config: &ProviderConfig, written: &[String]) -> Redacted {
+    Redacted::new(config.secrets.values().map(Secret::expose).chain(written.iter().map(String::as_str)))
+}
+
+/// Refuses a link a host gave (the upload's link, its deletion link, a test's link) that carries
+/// a credential of the call, in any part of it, the path included: the user shares the link and
+/// the history keeps it on disk, so cutting the credential out would only break the link. Only
+/// credentials count, not every value the keychain holds: the custom form keeps a folder name or
+/// a format in the keychain too, and a host's link may repeat such a value and still be fine.
+/// A credential is a secret row's value, a value sent in a header or in the address's user name
+/// or password, or one sent under a name like `token` or `api_key` (`redact::credential_name`).
+fn refuse_secret_links<'a>(
+    provider: &ProviderId,
+    config: &ProviderConfig,
+    written: &[String],
+    links: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    let credentials: Vec<&str> = config
+        .secrets
+        .iter()
+        .filter(|(key, _)| stored_credential(key))
+        .map(|(_, secret)| secret.expose())
+        .chain(written.iter().map(String::as_str))
+        .collect();
+    if links.into_iter().any(|link| crate::redact::link_carries(link, &credentials)) {
+        return Err(UploadError::SecretInLink { provider: provider.clone() });
+    }
+    Ok(())
+}
+
+/// Whether a value the keychain holds under `key` is a credential: a secret row's value always
+/// is, and a pair's value (`field:name`) is when it goes in a header or its name says so. What a
+/// template value became on the wire comes from the connection (`Connection::conceal_credential`).
+fn stored_credential(key: &str) -> bool {
+    match key.split_once(':') {
+        None => true,
+        Some((field, name)) => field == "headers" || crate::redact::credential_name(name),
     }
 }
 

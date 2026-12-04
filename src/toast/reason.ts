@@ -14,6 +14,7 @@ const REASON: Partial<Record<ErrorCode, Key>> = {
   provider: "toast.reason.provider",
   not_confirmed: "error.not_confirmed",
   keychain: "error.keychain",
+  secret_in_link: "upload.failed.secretInLink",
   uploads_off: "error.uploads_off",
   offline: "error.offline",
   invalid_argument: "toast.reason.invalid_argument",
@@ -37,9 +38,10 @@ export function reasonText(code: ErrorCode | null | undefined): string {
 }
 
 /** One sentence that says what to do next, or `null` when nothing helps (not implemented yet), or
- * when the reason already says it (a switch of Settings stopped the request). */
+ * when the reason already says it (a switch of Settings stopped the request, a link that carried
+ * a secret names the row to change). */
 export function fixText(code: ErrorCode | null | undefined): string | null {
-  if (code === "not_implemented" || code === "cancelled" || code === "uploads_off" || code === "offline") return null;
+  if (code === "not_implemented" || code === "cancelled" || code === "uploads_off" || code === "offline" || code === "secret_in_link") return null;
   const key = code ? FIX[code] : undefined;
   return tp(key ?? "toast.fix.other");
 }

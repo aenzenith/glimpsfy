@@ -31,6 +31,9 @@ pub enum ErrorCode {
     Capture,
     /// An upload provider refused or failed; the message carries the provider's reason.
     Provider,
+    /// The host answered with a link that carries a value the request sent as a secret, so the
+    /// link was not kept (`UploadError::SecretInLink`).
+    SecretInLink,
     /// The user has not confirmed uploads to this destination yet, so nothing was sent. It is the
     /// user's own consent, not a macOS permission, so it has a code of its own.
     NotConfirmed,

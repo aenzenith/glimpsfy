@@ -32,6 +32,8 @@ export function describeError(error: unknown): string {
         return t("error.offline");
       case "keychain":
         return tp("settings.error.keychain", { detail: error.message });
+      case "secret_in_link":
+        return t("upload.failed.secretInLink");
       default:
         return t("settings.error.other", { detail: error.message });
     }

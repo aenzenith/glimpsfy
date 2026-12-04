@@ -529,6 +529,7 @@
   "upload.failed.network": "Glimpsfy {name} hizmetine ulaşamadı. Bağlantını denetleyip yeniden dene.",
   "upload.failed.fileTooLarge": "Dosya, {name} hizmetinin kabul ettiğinden büyüktür. Daha küçük bir yakalama ya da başka bir barındırıcı seç.",
   "upload.failed.hostNotAllowed": "{name} yüklemeyi başka bir adrese göndermeye çalıştı, bu yüzden Glimpsfy yüklemeyi durdurdu.",
+  "upload.failed.secretInLink": "Barındırıcı, Glimpsfy’ın gönderdiği bir anahtarı ya da jetonu içeren bir bağlantı döndürdü, bu yüzden Glimpsfy bağlantıyı saklamadı. Ayarlar › Yükleme bölümündeki Bağlantı satırının yanıtın başka bir kısmını okumasını sağla.",
   "upload.failed.notConfirmed": "{name} hizmetine yükleme henüz onaylanmadı. Yeniden yükle ve önce barındırıcıyı onayla.",
   "upload.failed.missingSecret": "{name} henüz kaydedilmemiş bir anahtar ister. Anahtarı Ayarlar › Yükleme bölümünden ekle.",
   "upload.failed.invalidConfig": "{name} ayarlarından biri geçerli değildir. Ayarı Ayarlar › Yükleme bölümünden düzelt.",

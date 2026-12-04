@@ -16,7 +16,7 @@ use ureq::http::Method;
 use url::Url;
 
 use crate::http::{Body, Connection, Origin, Request, Response};
-use crate::{shorten, Destination, ProviderId, ProviderTestResult, Result, UploadError};
+use crate::{Destination, ProviderId, ProviderTestResult, Result, UploadError};
 
 pub(crate) use catbox::Catbox;
 pub(crate) use custom::Custom;
@@ -84,7 +84,7 @@ pub(crate) fn refusal(provider: &ProviderId, response: &Response) -> UploadError
         })
         .unwrap_or_else(|| strip_html(&text));
     let reason = if reason.trim().is_empty() { format!("HTTP {}", response.status) } else { reason };
-    UploadError::refused(provider, Some(response.status), shorten(&reason))
+    UploadError::refused(provider, Some(response.status), reason)
 }
 
 /// The answer of a host that replies with the link as plain text.
@@ -94,11 +94,7 @@ pub(crate) fn text_link(provider: &ProviderId, response: &Response) -> Result<Ur
     }
     let text = response.text();
     crate::http::parse_http_url(text.trim()).ok_or_else(|| {
-        UploadError::refused(
-            provider,
-            Some(response.status),
-            format!("the host answered without a link: {}", shorten(&text)),
-        )
+        UploadError::refused(provider, Some(response.status), format!("the host answered without a link: {text}"))
     })
 }
 

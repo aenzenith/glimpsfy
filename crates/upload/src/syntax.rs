@@ -101,6 +101,14 @@ impl Template {
         self.0.iter().all(|p| matches!(p, Piece::Text(_)))
     }
 
+    /// Whether every value the template can give is made of the file name alone: plain file name
+    /// calls and `{base64:}` of them, in every branch of each `{random:}`. It reads the template's
+    /// shape and never fills it, since a second fill could take another `{random:}` branch than
+    /// the one the request carried.
+    pub fn only_file_name(&self) -> bool {
+        self.0.iter().all(Piece::only_file_name)
+    }
+
     /// Fills a request template.
     pub fn fill(&self, file_name: &str) -> String {
         self.evaluate(&Answer::none(file_name)).unwrap_or_default()
@@ -112,16 +120,28 @@ impl Template {
     /// included), and a file name cannot cut the path or start a query. The address's own text is
     /// left as it was written.
     pub fn fill_address(&self, file_name: &str) -> String {
+        self.fill_address_noting(file_name).0
+    }
+
+    /// Fills an address like [`Template::fill_address`], and gives beside it what each call that
+    /// holds more than the file name gave, from the same fill: a call may compute a token into the
+    /// address's path, and a host's error can quote the path back.
+    pub fn fill_address_noting(&self, file_name: &str) -> (String, Vec<String>) {
         let answer = Answer::none(file_name);
-        let filled: Result<String, EvalError> = self
-            .0
-            .iter()
-            .map(|piece| match piece {
-                Piece::Text(text) => Ok(text.clone()),
-                Piece::Call(call) => call.evaluate(&answer).map(|out| crate::sigv4::encode(&out, true)),
-            })
-            .collect();
-        filled.unwrap_or_default()
+        let (mut address, mut noted) = (String::new(), Vec::new());
+        for piece in &self.0 {
+            match piece {
+                Piece::Text(text) => address.push_str(text),
+                Piece::Call(call) => {
+                    let Ok(given) = call.evaluate(&answer) else { return (String::new(), Vec::new()) };
+                    address.push_str(&crate::sigv4::encode(&given, true));
+                    if !piece.only_file_name() {
+                        noted.push(given);
+                    }
+                }
+            }
+        }
+        (address, noted)
     }
 
     /// Fills a template from a host's answer.
@@ -142,7 +162,8 @@ pub struct Answer<'a> {
     pub body: &'a str,
     /// Header names in lower case.
     pub headers: &'a [(String, String)],
-    /// The URL the request went to, or the `Location` of a redirect, for `{responseurl}`.
+    /// The URL the request went to without the parameters that hold its tokens, or the `Location`
+    /// of a redirect, for `{responseurl}`.
     pub url: &'a str,
     pub file_name: &'a str,
     json: OnceCell<Option<Value>>,
@@ -173,6 +194,18 @@ pub enum EvalError {
     NoHeader(String),
     #[error("the pattern did not match the answer")]
     NoMatch,
+}
+
+impl Piece {
+    fn only_file_name(&self) -> bool {
+        match self {
+            Piece::Text(text) => text.is_empty(),
+            Piece::Call(Call::FileName) => true,
+            Piece::Call(Call::Random(choices)) => choices.iter().all(Template::only_file_name),
+            Piece::Call(Call::Base64(inner)) => inner.only_file_name(),
+            Piece::Call(_) => false,
+        }
+    }
 }
 
 impl Call {
@@ -414,7 +447,7 @@ fn parse_json_path(path: &str) -> Result<Vec<Step>, SyntaxError> {
 }
 
 /// Standard Base64 with padding.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

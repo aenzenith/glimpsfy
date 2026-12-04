@@ -529,6 +529,7 @@
   "upload.failed.network": "Glimpsfy 无法连接到 {name}。请检查网络连接后再试一次。",
   "upload.failed.fileTooLarge": "文件超过了 {name} 接受的大小。请选择更小的截图或其他服务。",
   "upload.failed.hostNotAllowed": "{name} 试图把上传内容转发到另一个地址，所以 Glimpsfy 已将其拦下。",
+  "upload.failed.secretInLink": "服务返回的链接中含有 Glimpsfy 发送的密钥或令牌，所以 Glimpsfy 没有保留该链接。请在“设置 › 上传”中让“链接”读取应答的其他部分。",
   "upload.failed.notConfirmed": "向 {name} 上传还没有得到确认。请再上传一次，并先确认这个服务。",
   "upload.failed.missingSecret": "{name} 需要一个尚未保存的密钥。请在“设置 › 上传”中添加。",
   "upload.failed.invalidConfig": "{name} 的某项设置无效。请在“设置 › 上传”中修正。",

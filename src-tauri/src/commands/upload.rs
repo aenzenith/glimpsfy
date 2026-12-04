@@ -59,6 +59,8 @@ impl From<UploadError> for CommandError {
             }
             // The user has not allowed this destination yet: the page shows the confirmation.
             UploadError::NotConfirmed { .. } => ErrorCode::NotConfirmed,
+            // The page words it: the link was not kept because it carries a secret.
+            UploadError::SecretInLink { .. } => ErrorCode::SecretInLink,
             UploadError::Provider { .. }
             | UploadError::Network(_)
             | UploadError::FileTooLarge { .. }
@@ -120,8 +122,8 @@ pub mod events {
         /// then carries the host's own reason (English, with every secret cut out).
         pub error: CommandError,
         /// The failure in one word, for the page's sentence: `cancelled`, `provider`, `network`,
-        /// `fileTooLarge`, `hostNotAllowed`, `notConfirmed`, `missingSecret`, `invalidConfig`,
-        /// `keychain`, `uploadsOff`, `offline`, `io` or `other`.
+        /// `fileTooLarge`, `hostNotAllowed`, `secretInLink`, `notConfirmed`, `missingSecret`,
+        /// `invalidConfig`, `keychain`, `uploadsOff`, `offline`, `io` or `other`.
         pub kind: &'static str,
         /// The HTTP status of the host's refusal, when it answered.
         pub status: Option<u16>,
@@ -704,6 +706,7 @@ fn failure_kind(error: &UploadError) -> &'static str {
         UploadError::Network(_) => "network",
         UploadError::FileTooLarge { .. } => "fileTooLarge",
         UploadError::HostNotAllowed { .. } => "hostNotAllowed",
+        UploadError::SecretInLink { .. } => "secretInLink",
         UploadError::NotConfirmed { .. } => "notConfirmed",
         UploadError::MissingSecret { .. } => "missingSecret",
         UploadError::InvalidConfig { .. } => "invalidConfig",

@@ -529,6 +529,7 @@
   "upload.failed.network": "Glimpsfy could not reach {name}. Check your connection and try again.",
   "upload.failed.fileTooLarge": "The file is larger than {name} accepts. Choose a smaller capture or another host.",
   "upload.failed.hostNotAllowed": "{name} tried to send the upload to another address, so Glimpsfy stopped it.",
+  "upload.failed.secretInLink": "The host answered with a link that carries a key or token Glimpsfy sent, so Glimpsfy did not keep the link. Point the Link row in Settings › Upload at another part of the answer.",
   "upload.failed.notConfirmed": "Uploads to {name} are not confirmed yet. Upload again and confirm the host first.",
   "upload.failed.missingSecret": "{name} needs a key that is not stored yet. Add it in Settings › Upload.",
   "upload.failed.invalidConfig": "A setting of {name} is not valid. Fix it in Settings › Upload.",

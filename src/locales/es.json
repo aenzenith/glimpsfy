@@ -529,6 +529,7 @@
   "upload.failed.network": "Glimpsfy no pudo conectar con {name}. Revisa tu conexión e inténtalo de nuevo.",
   "upload.failed.fileTooLarge": "El archivo es más grande de lo que acepta {name}. Elige una captura más pequeña u otro servidor.",
   "upload.failed.hostNotAllowed": "{name} intentó enviar la subida a otra dirección, así que Glimpsfy la detuvo.",
+  "upload.failed.secretInLink": "El servidor respondió con un enlace que lleva una clave o un token que Glimpsfy envió, así que Glimpsfy no guardó el enlace. Haz que la fila Enlace de Ajustes › Subida lea otra parte de la respuesta.",
   "upload.failed.notConfirmed": "Las subidas a {name} aún no están confirmadas. Sube de nuevo y confirma primero el servidor.",
   "upload.failed.missingSecret": "{name} necesita una clave que aún no está guardada. Añádela en Ajustes › Subida.",
   "upload.failed.invalidConfig": "Un ajuste de {name} no es válido. Corrígelo en Ajustes › Subida.",
