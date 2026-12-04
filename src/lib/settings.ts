@@ -126,6 +126,31 @@ export function readSendTargets(list: unknown[]): SendTarget[] {
   return list.filter(isSendTarget);
 }
 
+/** Changes of the Send to app list, for `changeSendTargets`. Each finds its targets by bundle id,
+ * never by their place on screen: the settings window runs a change again on the list the file
+ * holds (`settings/store.ts`), where a failed save before it may have kept a target the screen no
+ * longer shows. A change whose target is gone does nothing. */
+export const sendTargetEdits = {
+  add: (target: SendTarget) => (list: SendTarget[]) => {
+    if (!list.some((t) => t.bundleId === target.bundleId)) list.push(target);
+  },
+  paste: (bundleId: string, paste: SendPaste) => (list: SendTarget[]) => {
+    const target = list.find((t) => t.bundleId === bundleId);
+    if (target) target.paste = paste;
+  },
+  remove: (bundleId: string) => (list: SendTarget[]) => {
+    const at = list.findIndex((t) => t.bundleId === bundleId);
+    if (at >= 0) list.splice(at, 1);
+  },
+  /** Moves `bundleId` next to `anchor`: after it when `after`, else before it. */
+  move: (bundleId: string, anchor: string, after: boolean) => (list: SendTarget[]) => {
+    const at = list.findIndex((t) => t.bundleId === bundleId);
+    if (at < 0 || bundleId === anchor || !list.some((t) => t.bundleId === anchor)) return;
+    const [target] = list.splice(at, 1);
+    list.splice(list.findIndex((t) => t.bundleId === anchor) + (after ? 1 : 0), 0, target);
+  },
+};
+
 /** `list` after `change` to its readable entries; the others keep their places. */
 export function changeSendTargets(list: unknown[], change: (targets: SendTarget[]) => void): unknown[] {
   const targets = readSendTargets(list).map((target) => ({ ...target }));

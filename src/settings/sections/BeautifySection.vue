@@ -14,6 +14,7 @@ import type { BeautifyStyle } from "../../lib/annotate";
 import { t, type Key } from "../../lib/i18n";
 import type { Settings } from "../../lib/settings";
 import {
+  freshId,
   jpegLoses,
   presetName,
   readPresets,
@@ -116,12 +117,8 @@ async function create(): Promise<void> {
 }
 
 async function duplicate(p: Preset, name = t("settings.beautify.copyName", { name: presetName(p) })): Promise<void> {
-  let id = "";
-  change((s) => {
-    const made = withDuplicatedPreset(s, p.id, name);
-    id = made.id;
-    return made.settings;
-  });
+  const id = freshId(props.settings.beautify.presets);
+  change((s) => withDuplicatedPreset(s, p.id, id, name));
   await nextTick();
   const copy = presets.value.find((x) => x.id === id);
   if (copy) await rename(copy);

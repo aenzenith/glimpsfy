@@ -14,7 +14,7 @@ import { permissions_open_settings, permissions_status, type PermissionState, ty
 import { send_list_targets, send_pick_app, type SendTargetInfo } from "../../lib/api/send";
 import { PERMISSIONS_CHANGED } from "../../lib/events";
 import { t } from "../../lib/i18n";
-import { changeSendTargets, readSendTargets, type SendPaste, type SendTarget, type Settings } from "../../lib/settings";
+import { changeSendTargets, readSendTargets, sendTargetEdits, type SendPaste, type SendTarget, type Settings } from "../../lib/settings";
 import { update } from "../store";
 import { describeError } from "../text";
 
@@ -87,24 +87,27 @@ function sub(target: SendTarget): { text: string; tone?: "warn" } | null {
   return null;
 }
 
+/** Saves a change of the list, which finds its targets by bundle id (`sendTargetEdits`). */
 function setTargets(change: (list: SendTarget[]) => void): void {
   void update((s) => {
     s.output.sendTargets = changeSendTargets(s.output.sendTargets, change);
   });
 }
 
-function setPaste(index: number, paste: SendPaste): void {
-  setTargets((list) => (list[index].paste = paste));
+function setPaste(bundleId: string, paste: SendPaste): void {
+  setTargets(sendTargetEdits.paste(bundleId, paste));
 }
 
-function remove(index: number): void {
+function remove(bundleId: string): void {
   note.value = null;
-  setTargets((list) => list.splice(index, 1));
+  setTargets(sendTargetEdits.remove(bundleId));
 }
 
+/** Moves the row at `from` to the place of the row at `to`: before that target when it moves up,
+ * after it when it moves down. */
 function moveTo(from: number, to: number): void {
   if (from === to || to < 0 || to >= targets.value.length) return;
-  setTargets((list) => list.splice(to, 0, ...list.splice(from, 1)));
+  setTargets(sendTargetEdits.move(targets.value[from].bundleId, targets.value[to].bundleId, to > from));
 }
 
 async function add(): Promise<void> {
@@ -118,7 +121,7 @@ async function add(): Promise<void> {
       note.value = { text: t("settings.output.send.already", { app: picked.name }), tone: "warn" };
       return;
     }
-    setTargets((list) => list.push({ bundleId: picked.bundleId, name: picked.name, paste: picked.paste }));
+    setTargets(sendTargetEdits.add({ bundleId: picked.bundleId, name: picked.name, paste: picked.paste }));
   } catch (error) {
     note.value = { text: describeError(error), tone: "danger" };
   } finally {
@@ -215,11 +218,11 @@ function gripKey(index: number, event: KeyboardEvent): void {
         :options="pastes"
         :label="t('settings.output.send.pasteLabel', { app: target.name })"
         :disabled="missing(target)"
-        @update:model-value="(v) => setPaste(i, v)"
+        @update:model-value="(v) => setPaste(target.bundleId, v)"
       />
       <kbd v-if="!missing(target) && i < 9" class="g-kbd st-digit">{{ i + 1 }}</kbd>
       <span v-else class="st-digit" />
-      <button type="button" class="g-btn" data-size="small" :aria-label="t('settings.output.send.remove', { app: target.name })" @click="remove(i)">
+      <button type="button" class="g-btn" data-size="small" :aria-label="t('settings.output.send.remove', { app: target.name })" @click="remove(target.bundleId)">
         <GIcon name="minus" :size="16" />
       </button>
     </div>

@@ -336,7 +336,7 @@ export function jpegLoses(style: BeautifyStyle): boolean {
 // ------------------------------------------------------------------------ the presets' file
 
 /** A new preset id that no preset of `list` has. */
-function freshId(list: unknown[]): string {
+export function freshId(list: unknown[]): string {
   const taken = new Set(list.map((e) => (typeof e === "object" && e !== null ? (e as { id?: unknown }).id : null)));
   for (let n = 1; ; n++) {
     const id = `preset-${Date.now().toString(36)}-${n}`;
@@ -381,16 +381,14 @@ export function withRenamedPreset(settings: Settings, id: string, name: string):
   });
 }
 
-/** Puts a copy of preset `id` right after it, named `name`; returns the settings and its id. */
-export function withDuplicatedPreset(settings: Settings, id: string, name: string): { settings: Settings; id: string } {
-  let copy = "";
-  const next = changedPresets(settings, (list) => {
+/** Puts a copy of preset `id` right after it, with the id `copy` (`freshId`) and named `name`. The
+ * caller picks the id, so the change gives the same preset each time it runs (`settings/store.ts`
+ * runs it twice). */
+export function withDuplicatedPreset(settings: Settings, id: string, copy: string, name: string): Settings {
+  return changedPresets(settings, (list) => {
     const at = indexIn(list, id);
-    if (at < 0) return;
-    copy = freshId(list);
-    list.splice(at + 1, 0, { ...(list[at] as object), id: copy, name });
+    if (at >= 0) list.splice(at + 1, 0, { ...(list[at] as object), id: copy, name });
   });
-  return { settings: next, id: copy };
 }
 
 /** Deletes preset `id`; when it was the automatic one, the first readable preset left takes its
