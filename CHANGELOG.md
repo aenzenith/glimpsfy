@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.2](https://github.com/aenzenith/glimpsfy/compare/v0.6.1...v0.6.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ocr:** the Copy all text chip no longer hid under the overlay's tool bar ([b33737c](https://github.com/aenzenith/glimpsfy/commit/b33737cc39d55cc0f9f836b9ce06500e0d707f89))
+
 ## [0.6.1](https://github.com/aenzenith/glimpsfy/compare/v0.6.0...v0.6.1) (2026-12-04)
 
 
