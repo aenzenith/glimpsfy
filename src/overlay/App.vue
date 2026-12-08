@@ -366,6 +366,19 @@ const noticeAt = computed(() => {
 // The text recognition layer reads the selection through this (src/annotate/textLayer.ts), and the
 // tools that snap to words share its reading.
 const textLayerVisible = ref(false);
+/** The bars around the selection, where they will stand once shown; the text layer's chips keep
+ * off them. Each layout of the bars makes a new placement, so their sizes are read again. */
+const barRects = computed(() => {
+  const p = placement.value;
+  if (!p || !barsShown.value || mode.value !== "sel") return [];
+  const box = (el: HTMLElement | null, at: { x: number; y: number } | null) =>
+    el && at ? [{ x: at.x, y: at.y, width: el.offsetWidth, height: el.offsetHeight }] : [];
+  return [
+    ...box(toolsEl.value, p.tools),
+    ...box(stripTool.value ? stripEl.value : null, p.strip),
+    ...(sensitive.open.value ? [] : box(actionsEl.value, p.actions)),
+  ];
+});
 const textLayer: TextLayerContext = {
   area: liveArea,
   view: annotationView,
@@ -373,6 +386,7 @@ const textLayer: TextLayerContext = {
   colorSpace: computed(() => frame.value?.colorSpace ?? "srgb"),
   scale: computed(() => ratio.value.x),
   visible: textLayerVisible,
+  clear: barRects,
   recognition: useRecognition(),
 };
 provide(TEXT_LAYER, textLayer);

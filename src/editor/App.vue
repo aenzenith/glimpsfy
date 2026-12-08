@@ -222,6 +222,16 @@ const cropBox = computed(() => {
   const c = engine.crop();
   return cropMode.value && c ? { screen: screen(c), width: Math.round(c.width), height: Math.round(c.height) } : null;
 });
+/** The options strip, 12 px above the canvas's bottom and centred, which the text layer's chips
+ * keep off: zoomed in, the image runs past the canvas and its chip stops at the canvas's edge,
+ * where the strip floats. */
+const optionsRect = computed(() => {
+  const el = optionsEl.value;
+  if (!pick.value || !el) return [];
+  const width = el.offsetWidth;
+  const height = el.offsetHeight;
+  return [{ x: (room.width - width) / 2, y: room.height - 12 - height, width, height }];
+});
 // The text recognition layer reads the image through this (src/annotate/textLayer.ts), and the
 // tools that snap to words share its reading.
 const textLayer: TextLayerContext = {
@@ -231,6 +241,7 @@ const textLayer: TextLayerContext = {
   colorSpace: computed(() => source.value?.colorSpace ?? "srgb"),
   scale,
   visible: textLayerVisible,
+  clear: optionsRect,
   recognition: useRecognition(),
 };
 provide(TEXT_LAYER, textLayer);

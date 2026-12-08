@@ -20,6 +20,8 @@
 // - `visible`: whether the layer shows; the context's `visible`, or true without a context.
 // - `displayId`: the display whose toast stack says "Copied"; the last capture's by default.
 //
+// Its chips stay off the page's own bars, which the page names in the context's `clear`.
+//
 // It emits `hide` when its hide button is pressed (and sets the context's `visible` to false),
 // `settings` when it opened Settings › Text recognition because the PP-OCR models are missing (so
 // the overlay can close its capture), and exposes `copySelection()`, `copyAll()` and
@@ -34,6 +36,7 @@ import { ocr_copy, type CodeResult, type OcrResult } from "../lib/api/ocr";
 import { app_open_url, window_open_settings } from "../lib/api/windows";
 import { language, t } from "../lib/i18n";
 import { ariaKeys } from "../lib/keys";
+import { freeSpot, type Box } from "./chips";
 import EntityMenu from "./EntityMenu.vue";
 import { ppOcrWithoutModels } from "./models";
 import { tablesOf, toMarkdown, toTsv } from "./table";
@@ -333,7 +336,7 @@ const chipAt = computed(() => {
   const room = root.value?.clientWidth ?? window.innerWidth;
   const center = Math.min(Math.max(r.x + r.width / 2, 180), Math.max(180, room - 180));
   const inside = r.height >= 96;
-  return { left: `${center}px`, top: `${inside ? r.y + r.height - 16 - 40 : r.y + r.height + 12}px` };
+  return { left: `${center}px`, top: `${inside ? r.y + r.height - 16 - 40 : r.y + r.height + 12}px`, inside };
 });
 
 const summary = computed(() => {
@@ -408,43 +411,48 @@ const tableChips = computed(() => {
   });
 });
 
-/** How far each chip moves down so that no two overlap: the summary chip first, then the code
- * chips, then the table chips. A chip's width is known only once it is drawn, so this runs after
- * each render. */
-const shifts = ref<number[]>([]);
+/** How far each chip moves so that it stays off the page's bars (`clear` of the context), off
+ * the chips placed before it and inside the layer: the summary chip first, then the code chips,
+ * then the table chips (`chips.ts`). Under a small selection the overlay's tool bar stands where
+ * the summary chip would go, over its Copy all text. A chip's size is known only once it is
+ * drawn, so this runs after each render. */
+const shifts = ref<{ x: number; y: number }[]>([]);
 const summaryEl = ref<HTMLElement | null>(null);
 const codeEls = ref<HTMLElement[]>([]);
 const tableEls = ref<HTMLElement[]>([]);
+const bars = computed(() => context?.clear?.value ?? []);
 
 async function layoutChips(): Promise<void> {
   await nextTick();
+  const host = root.value;
+  if (!host) return;
+  const base = host.getBoundingClientRect();
+  const bounds: Box = { left: 8, top: 8, right: host.clientWidth - 8, bottom: host.clientHeight - 8 };
+  const taken: Box[] = bars.value.map((b) => ({ left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height }));
   const els = [summaryEl.value, ...codeEls.value, ...tableEls.value];
-  const placed: { left: number; right: number; top: number; bottom: number }[] = [];
   const next = els.map((el, i) => {
-    if (!el) return 0;
+    if (!el) return { x: 0, y: 0 };
     const r = el.getBoundingClientRect();
-    const box = { left: r.left, right: r.right, top: r.top - (shifts.value[i] ?? 0), bottom: 0 };
-    const start = box.top;
-    box.bottom = box.top + r.height;
-    for (let moved = true; moved; ) {
-      moved = false;
-      for (const p of placed) {
-        if (box.left < p.right && box.right > p.left && box.top < p.bottom + 8 && box.bottom + 8 > p.top) {
-          const by = p.bottom + 8 - box.top;
-          box.top += by;
-          box.bottom += by;
-          moved = true;
-        }
-      }
-    }
-    placed.push(box);
-    return box.top - start;
+    const was = shifts.value[i] ?? { x: 0, y: 0 };
+    const left = r.left - base.left - was.x;
+    const top = r.top - base.top - was.y;
+    const home = { left, top, right: left + r.width, bottom: top + r.height };
+    // The summary chip under a small selection moves around it, never over the text it read.
+    const area = rect.value;
+    const avoid = i === 0 && area && !chipAt.value?.inside ? [...taken, { left: area.x, top: area.y, right: area.x + area.width, bottom: area.y + area.height }] : taken;
+    const spot = freeSpot(home, avoid, bounds);
+    taken.push(spot);
+    return { x: spot.left - home.left, y: spot.top - home.top };
   });
-  if (next.some((v, i) => Math.abs(v - (shifts.value[i] ?? 0)) > 0.5)) shifts.value = next;
+  const moved = (v: { x: number; y: number }, i: number) => Math.abs(v.x - (shifts.value[i]?.x ?? 0)) > 0.5 || Math.abs(v.y - (shifts.value[i]?.y ?? 0)) > 0.5;
+  if (next.length !== shifts.value.length || next.some(moved)) shifts.value = next;
 }
-watch([codeChips, tableChips, chipAt, message, summary, shown], layoutChips, { flush: "post" });
+watch([codeChips, tableChips, chipAt, message, summary, shown, bars], layoutChips, { flush: "post" });
 
-const shifted = (at: { left: string; top: string }, i: number) => ({ ...at, top: `${parseFloat(at.top) + (shifts.value[i] ?? 0)}px` });
+const shifted = (at: { left: string; top: string }, i: number) => ({
+  left: `${parseFloat(at.left) + (shifts.value[i]?.x ?? 0)}px`,
+  top: `${parseFloat(at.top) + (shifts.value[i]?.y ?? 0)}px`,
+});
 
 async function openLink(url: string): Promise<void> {
   try {

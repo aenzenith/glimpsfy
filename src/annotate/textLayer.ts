@@ -28,6 +28,10 @@ export type TextLayerContext = {
   scale: Readonly<Ref<number>>;
   /** Whether the layer should show: Copy text (⇧⌘C) toggles it, Esc hides it. */
   visible: Ref<boolean>;
+  /** The page's own bars over the mount box, in its CSS pixels, which the layer's chips move off
+   * (the overlay's tool bar, strip and action bar hug a small selection where its chip would go).
+   * None when the page leaves it out. */
+  clear?: Readonly<Ref<{ x: number; y: number; width: number; height: number }[]>>;
   /** The page's one reading of the area, shared by the layer and the tools that snap to words
    * (`useSnapWords.ts`); the page resets it for a new capture or image. */
   recognition: Recognition;
