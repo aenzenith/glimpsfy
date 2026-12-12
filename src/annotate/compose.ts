@@ -12,11 +12,14 @@
 // The live view keeps a copy of the area's original pixels on a canvas and the redacted patches as
 // `ImageData`, so a redraw while the user drags an arrow costs a canvas copy and the drawing; the
 // export flattens the redactions into one pixel array (redact.ts), which is the exact same data.
+// While a gesture draws, moves or resizes a redaction, its patch would be computed again on every
+// frame (a quarter of a second for a large blur), so the live view shows its block means scaled up
+// instead (`redactionPreview`) and computes the patch once the gesture ends.
 
 import type { AnnotationDocument, AnnotationObject } from "../lib/annotate";
 import { drawMagnifier, drawObject, drawSpotlights } from "./draw";
 import { loupePatch, loupePixels, smoothAt, sourceRegion, type LoupePatch, type Magnify } from "./magnify";
-import { PatchCache, flattenRedactions, intersect, isRedaction, type Bytes, type PixelRect, type Pixels } from "./redact";
+import { PatchCache, flattenRedactions, intersect, isRedaction, redactionPreview, type Bytes, type PixelRect, type Pixels, type Redaction } from "./redact";
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Canvas = HTMLCanvasElement | OffscreenCanvas;
@@ -179,12 +182,15 @@ export class Composer {
   private baseKey = "";
   private layer: HTMLCanvasElement | OffscreenCanvas | null = null;
   private loupes: Loupes | null = null;
+  private means: HTMLCanvasElement | OffscreenCanvas | null = null;
 
   constructor(readonly source: ImageSource) {}
 
   /** Draws `area` of the composed image into `ctx`, whose canvas is `area`'s size. `skip` leaves
-   * one object out (the text being typed, which the text field shows). */
-  draw(ctx: CanvasRenderingContext2D, doc: AnnotationDocument, area: PixelRect, skip: string | null = null): void {
+   * one object out (the text being typed, which the text field shows). With `live` (a gesture
+   * runs) a redaction whose patch is not computed yet shows its preview; the answer says whether
+   * one did, so the caller draws again once the gesture ends. */
+  draw(ctx: CanvasRenderingContext2D, doc: AnnotationDocument, area: PixelRect, skip: string | null = null, live = false): boolean {
     const { pixels, colorSpace } = this.source;
     const key = `${area.x},${area.y},${area.width},${area.height}`;
     if (!this.base || key !== this.baseKey) {
@@ -201,9 +207,15 @@ export class Composer {
     ctx.globalCompositeOperation = "copy";
     ctx.drawImage(this.base, 0, 0);
     ctx.restore();
+    let previewed = false;
     for (const object of doc.objects) {
       if (object.hidden || !isRedaction(object)) continue;
-      const patch = this.patches.get(pixels, object, doc.scale);
+      const patch = live ? this.patches.peek(pixels, object, doc.scale) : this.patches.get(pixels, object, doc.scale);
+      if (patch === undefined) {
+        this.drawPreview(ctx, object, doc.scale, area);
+        previewed = true;
+        continue;
+      }
       if (!patch) continue;
       const part = intersect(patch.region, area);
       if (!part) continue;
@@ -219,6 +231,33 @@ export class Composer {
     ctx.save();
     ctx.translate(-area.x, -area.y);
     drawDrawings(ctx, doc, area, this.layer, skip, this.loupes);
+    ctx.restore();
+    return previewed;
+  }
+
+  /** Draws a redaction's preview over its region: one pixel per block mean, scaled to the blocks'
+   * size on the GPU. */
+  private drawPreview(ctx: CanvasRenderingContext2D, object: Redaction, scale: number, area: PixelRect): void {
+    const { pixels, colorSpace } = this.source;
+    const preview = redactionPreview(pixels, object, scale);
+    if (!preview || !intersect(preview.region, area)) return;
+    const { region, block, cols, rows, data, smooth } = preview;
+    // A canvas of the means' own size: a smooth scale reads past a smaller source rectangle.
+    if (!this.means || this.means.width !== cols || this.means.height !== rows) this.means = scratchCanvas(cols, rows);
+    context2d(this.means, colorSpace).putImageData(new ImageData(data, cols, rows, { colorSpace }), 0, 0);
+    const x = region.x - area.x;
+    const y = region.y - area.y;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.beginPath();
+    ctx.rect(x, y, region.width, region.height);
+    ctx.clip();
+    // The preview replaces the pixels under it, as a patch does: a see-through image must not
+    // show its original through a blur.
+    ctx.globalCompositeOperation = "copy";
+    ctx.imageSmoothingEnabled = smooth;
+    ctx.imageSmoothingQuality = "medium";
+    ctx.drawImage(this.means, x, y, cols * block, rows * block);
     ctx.restore();
   }
 

@@ -40,6 +40,8 @@ const canvas = ref<HTMLCanvasElement | null>(null);
 const field = ref<HTMLElement | null>(null);
 let composer: Composer | null = null;
 let frame = 0;
+/** Waits for the gesture to end after a redaction was drawn as a preview. */
+let settling = 0;
 
 const rev = computed(() => props.engine.rev.value);
 const px = (v: number) => `${v}px`;
@@ -69,7 +71,16 @@ function draw(): void {
   if (el.height !== a.height) el.height = a.height;
   const ctx = el.getContext("2d", { colorSpace: source.colorSpace });
   if (!ctx) return;
-  composer.draw(ctx, props.engine.doc, a, props.engine.editingId);
+  const previewed = composer.draw(ctx, props.engine.doc, a, props.engine.editingId, props.engine.busy());
+  // The exact patch is drawn once the gesture ends; a gesture that changed nothing ends without a
+  // new revision, so the end is watched for here.
+  if (previewed && !settling) settling = requestAnimationFrame(settle);
+}
+
+function settle(): void {
+  settling = 0;
+  if (props.engine.busy()) settling = requestAnimationFrame(settle);
+  else schedule();
 }
 
 function schedule(): void {
@@ -81,7 +92,10 @@ watch(
   schedule,
   { immediate: true },
 );
-onBeforeUnmount(() => cancelAnimationFrame(frame));
+onBeforeUnmount(() => {
+  cancelAnimationFrame(frame);
+  cancelAnimationFrame(settling);
+});
 
 // ------------------------------------------------------------------------ outline, handles
 

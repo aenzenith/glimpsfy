@@ -57,17 +57,31 @@ function blockMeans(src: Pixels, region: PixelRect, cell: number): Means {
   const rows = Math.ceil(region.height / cell);
   const sums = new Float64Array(cols * rows * 4);
   const counts = new Float64Array(cols * rows);
+  const data = src.data;
+  // Sums of bytes stay whole numbers far below 2^53, so they are exact in any order: each row of
+  // a block is summed in locals first, which keeps the loop tight enough for a live preview.
   for (let y = 0; y < region.height; y++) {
-    const by = Math.floor(y / cell);
-    let at = ((region.y + y) * src.width + region.x) * 4;
-    for (let x = 0; x < region.width; x++, at += 4) {
-      const b = by * cols + Math.floor(x / cell);
-      const s = b * 4;
-      sums[s] += src.data[at];
-      sums[s + 1] += src.data[at + 1];
-      sums[s + 2] += src.data[at + 2];
-      sums[s + 3] += src.data[at + 3];
-      counts[b] += 1;
+    const row = Math.floor(y / cell) * cols;
+    const at = ((region.y + y) * src.width + region.x) * 4;
+    for (let bx = 0; bx < cols; bx++) {
+      const x0 = bx * cell;
+      const x1 = Math.min(region.width, x0 + cell);
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      for (let i = at + x0 * 4, end = at + x1 * 4; i < end; i += 4) {
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
+        a += data[i + 3];
+      }
+      const s = (row + bx) * 4;
+      sums[s] += r;
+      sums[s + 1] += g;
+      sums[s + 2] += b;
+      sums[s + 3] += a;
+      counts[row + bx] += x1 - x0;
     }
   }
   for (let b = 0; b < counts.length; b++) for (let c = 0; c < 4; c++) sums[b * 4 + c] /= counts[b];
@@ -92,23 +106,58 @@ export function pixelate(src: Pixels, region: PixelRect, cell: number): Bytes {
   return out;
 }
 
-/** A box blur of half-width `half` along rows (`dx` = 4) or columns, with the edge pixels
- * repeated, so the result inside the region reads only the region. */
+/** A box blur of half-width `half` along rows or columns, with the edge pixels repeated, so the
+ * result inside the region reads only the region. The indices are plain arithmetic rather than
+ * closures: this runs over every channel of every pixel four times per blur, and the closures
+ * made moving a large blur take a quarter of a second per frame. */
 function boxPass(input: Float32Array<ArrayBuffer>, width: number, height: number, half: number, horizontal: boolean): Float32Array<ArrayBuffer> {
+  if (!horizontal) return columnPass(input, width, height, half);
   const out = new Float32Array(input.length);
   const length = horizontal ? width : height;
   const lines = horizontal ? height : width;
+  // From one sample of a line to the next, and from one line to the next.
+  const step = horizontal ? 4 : width * 4;
+  const lineStep = horizontal ? width * 4 : 4;
   const span = 2 * half + 1;
-  const index = (line: number, i: number) => (horizontal ? (line * width + i) * 4 : (i * width + line) * 4);
-  const clampI = (i: number) => (i < 0 ? 0 : i >= length ? length - 1 : i);
+  const last = length - 1;
   for (let line = 0; line < lines; line++) {
     for (let c = 0; c < 4; c++) {
+      const start = line * lineStep + c;
       let sum = 0;
-      for (let i = -half; i <= half; i++) sum += input[index(line, clampI(i)) + c];
+      for (let i = -half; i <= half; i++) sum += input[start + (i < 0 ? 0 : i > last ? last : i) * step];
       for (let i = 0; i < length; i++) {
-        out[index(line, i) + c] = sum / span;
-        sum += input[index(line, clampI(i + half + 1)) + c] - input[index(line, clampI(i - half)) + c];
+        out[start + i * step] = sum / span;
+        const add = i + half + 1;
+        const drop = i - half;
+        sum += input[start + (add > last ? last : add) * step] - input[start + (drop < 0 ? 0 : drop) * step];
       }
+    }
+  }
+  return out;
+}
+
+/** The column pass of `boxPass`, walked row by row with one running sum per column and channel,
+ * so memory is read in order. Each sum takes the same values in the same order as a column walked
+ * on its own, so the result is the same to the bit. */
+function columnPass(input: Float32Array<ArrayBuffer>, width: number, height: number, half: number): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(input.length);
+  const stride = width * 4;
+  const span = 2 * half + 1;
+  const last = height - 1;
+  const sums = new Float64Array(stride);
+  for (let i = -half; i <= half; i++) {
+    const row = (i < 0 ? 0 : i > last ? last : i) * stride;
+    for (let k = 0; k < stride; k++) sums[k] += input[row + k];
+  }
+  for (let i = 0; i < height; i++) {
+    const at = i * stride;
+    const add = i + half + 1;
+    const drop = i - half;
+    const addRow = (add > last ? last : add) * stride;
+    const dropRow = (drop < 0 ? 0 : drop) * stride;
+    for (let k = 0; k < stride; k++) {
+      out[at + k] = sums[k] / span;
+      sums[k] += input[addRow + k] - input[dropRow + k];
     }
   }
   return out;
@@ -133,16 +182,30 @@ export function blur(src: Pixels, region: PixelRect, block: number): Bytes {
     const t = Math.max(0, Math.min(1, f - i0));
     return { i0, i1, t };
   };
-  const xs = Array.from({ length: width }, (_, x) => coord(x, cols));
+  const c0s = new Int32Array(width);
+  const c1s = new Int32Array(width);
+  const txs = new Float64Array(width);
+  for (let x = 0; x < width; x++) {
+    const { i0, i1, t } = coord(x, cols);
+    c0s[x] = i0;
+    c1s[x] = i1;
+    txs[x] = t;
+  }
   for (let y = 0; y < height; y++) {
     const { i0: r0, i1: r1, t: ty } = coord(y, rows);
+    const uy = 1 - ty;
     for (let x = 0; x < width; x++) {
-      const { i0: c0, i1: c1, t: tx } = xs[x];
+      const tx = txs[x];
+      const ux = 1 - tx;
+      const p00 = (r0 * cols + c0s[x]) * 4;
+      const p01 = (r0 * cols + c1s[x]) * 4;
+      const p10 = (r1 * cols + c0s[x]) * 4;
+      const p11 = (r1 * cols + c1s[x]) * 4;
       const o = (y * width + x) * 4;
       for (let c = 0; c < 4; c++) {
-        const top = values[(r0 * cols + c0) * 4 + c] * (1 - tx) + values[(r0 * cols + c1) * 4 + c] * tx;
-        const bottom = values[(r1 * cols + c0) * 4 + c] * (1 - tx) + values[(r1 * cols + c1) * 4 + c] * tx;
-        surface[o + c] = top * (1 - ty) + bottom * ty;
+        const top = values[p00 + c] * ux + values[p01 + c] * tx;
+        const bottom = values[p10 + c] * ux + values[p11 + c] * tx;
+        surface[o + c] = top * uy + bottom * ty;
       }
     }
   }
@@ -167,19 +230,44 @@ export function redactionPatch(src: Pixels, object: Redaction, scale: number): {
   return { region, data };
 }
 
+/** What a redaction shows while it is drawn, moved or resized: the mean of each of its blocks,
+ * one pixel per block, which the live view scales up on the GPU, smoothly for a blur and in hard
+ * blocks for a pixelate (where that is the exact patch). Like the patch, it holds nothing finer
+ * than a block, so the preview shows no more of the original than the export does. */
+export type RedactionPreview = { region: PixelRect; block: number; cols: number; rows: number; data: Bytes; smooth: boolean };
+
+export function redactionPreview(src: Pixels, object: Redaction, scale: number): RedactionPreview | null {
+  const region = pixelBounds(object.rect, src.width, src.height);
+  if (!region) return null;
+  const block = blockSize(object, scale);
+  const { cols, rows, values } = blockMeans(src, region, block);
+  const data = new Uint8ClampedArray(cols * rows * 4);
+  for (let i = 0; i < data.length; i++) data[i] = Math.round(values[i]);
+  return { region, block, cols, rows, data, smooth: object.kind === "blur" };
+}
+
 /** A cache of patches keyed by everything a patch depends on, so a redraw that moves an arrow
  * does not blur the same region again. */
 export class PatchCache {
   private patches = new Map<string, { region: PixelRect; data: Bytes } | null>();
   private source: Pixels | null = null;
 
+  private key(object: Redaction, scale: number): string {
+    const r = object.rect;
+    return `${object.kind}|${object.kind === "blur" ? object.strength : object.cell}|${scale}|${r.x}|${r.y}|${r.width}|${r.height}`;
+  }
+
+  /** The patch when it was computed before, `undefined` when it was not; never computes one. */
+  peek(src: Pixels, object: Redaction, scale: number): { region: PixelRect; data: Bytes } | null | undefined {
+    return src === this.source ? this.patches.get(this.key(object, scale)) : undefined;
+  }
+
   get(src: Pixels, object: Redaction, scale: number): { region: PixelRect; data: Bytes } | null {
     if (src !== this.source) {
       this.patches.clear();
       this.source = src;
     }
-    const r = object.rect;
-    const key = `${object.kind}|${object.kind === "blur" ? object.strength : object.cell}|${scale}|${r.x}|${r.y}|${r.width}|${r.height}`;
+    const key = this.key(object, scale);
     if (!this.patches.has(key)) {
       // Patches of objects that no longer exist would pile up during a drag; a small cap is enough.
       if (this.patches.size > 64) this.patches.clear();
