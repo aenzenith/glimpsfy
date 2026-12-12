@@ -86,6 +86,25 @@ const rect = computed<Rect | null>(() => {
 const size = computed(() => props.imageSize ?? current.value?.imageSize ?? null);
 const place = computed(() => (rect.value && size.value ? placer(rect.value, size.value) : null));
 
+/** The image's box at the layer's origin. The parts that lie on the image (the veil, the outlines
+ * and the words) are placed on this sheet, and the sheet moves as one layer: a pan places and
+ * paints none of them again, only a zoom, which changes the sheet's size, does. */
+const sheet = computed<Rect | null>((previous) => {
+  const r = rect.value;
+  if (!r) return null;
+  if (previous && previous.width === r.width && previous.height === r.height) return previous;
+  return { x: 0, y: 0, width: r.width, height: r.height };
+});
+const local = computed(() => (sheet.value && size.value ? placer(sheet.value, size.value) : null));
+/** The sheet moves by whole device pixels, so its outlines stay as sharp as painted ones. */
+const sheetStyle = computed(() => {
+  const r = rect.value;
+  const s = sheet.value;
+  if (!r || !s) return {};
+  const d = window.devicePixelRatio || 1;
+  return { width: `${s.width}px`, height: `${s.height}px`, transform: `translate(${Math.round(r.x * d) / d}px, ${Math.round(r.y * d) / d}px)` };
+});
+
 // ------------------------------------------------------------------------- reading on its own
 
 let pending = 0;
@@ -119,7 +138,7 @@ const css = (r: Rect) => ({ left: `${r.x}px`, top: `${r.y}px`, width: `${r.width
 /** The words of a line in runs (`lineRuns`, the rule the snapping tools use too); each run gets
  * its own outline. */
 const runs = computed(() => {
-  const p = place.value;
+  const p = local.value;
   if (!p || !current.value) return [];
   return current.value.lines.map((line) => ({ lineBox: p(line.bounds), boxes: line.words.map((word) => p(word.bounds)), groups: lineRuns(line) }));
 });
@@ -143,18 +162,20 @@ function textWidth(text: string, px: number): number {
   return measure.measureText(text).width;
 }
 
-/** Every word as an absolutely placed span inside the box of the image, stretched to its box.
- * A word followed by another of its run also carries the space after it, stretched to reach the
- * next word, so a selection highlights the run without holes. */
+/** Every word as an absolutely placed span in the image's own pixels, stretched to its box; the text
+ * box scales them to the image's size on the screen (`textStyle`), so a zoom changes one transform
+ * and measures no word again. A word followed by another of its run also carries the space after
+ * it, stretched to reach the next word, so a selection highlights the run without holes. */
 const words = computed(() => {
-  const r = rect.value;
-  if (!r || !current.value) return [];
-  return runs.value.flatMap(({ lineBox, boxes, groups }, l) => {
-    const line = current.value!.lines[l];
+  const result = current.value;
+  if (!result) return [];
+  return result.lines.flatMap((line, l) => {
+    const lineBox = line.bounds;
+    const boxes = line.words.map((word) => word.bounds);
     // One font size per line, from the line's height, so the selection highlight is even.
     const px = Math.max(4, lineBox.height * 0.8);
     const nextInRun = new Map<number, number>();
-    for (const group of groups) group.slice(0, -1).forEach((i, n) => nextInRun.set(i, group[n + 1]));
+    for (const group of lineRuns(line)) group.slice(0, -1).forEach((i, n) => nextInRun.set(i, group[n + 1]));
     return line.words.map((word, w) => {
       const b = boxes[w];
       const next = nextInRun.get(w);
@@ -168,8 +189,8 @@ const words = computed(() => {
         w,
         text,
         style: {
-          left: `${b.x - r.x}px`,
-          top: `${lineBox.y - r.y}px`,
+          left: `${b.x}px`,
+          top: `${lineBox.y}px`,
           height: `${lineBox.height}px`,
           lineHeight: `${lineBox.height}px`,
           fontSize: `${px}px`,
@@ -178,6 +199,14 @@ const words = computed(() => {
       };
     });
   });
+});
+
+/** The text box: the image's size in its own pixels, scaled to the sheet. */
+const textStyle = computed(() => {
+  const s = sheet.value;
+  const n = size.value;
+  if (!s || !n || n.width <= 0 || n.height <= 0) return {};
+  return { width: `${n.width}px`, height: `${n.height}px`, transform: `scale(${s.width / n.width}, ${s.height / n.height})` };
 });
 
 const offsets = computed(() => (current.value ? wordOffsets(current.value) : []));
@@ -371,13 +400,16 @@ const message = computed(() => {
 
 const codeChips = computed(() => {
   const p = place.value;
-  if (!p) return [];
+  const q = local.value;
+  if (!p || !q) return [];
   return codes.value.map((code, i) => {
     const r = p(code.bounds);
+    const o = q(code.bounds);
     return {
       key: i,
       code,
-      outline: { x: r.x - 5, y: r.y - 5, width: r.width + 10, height: r.height + 10 },
+      // The outline lies on the sheet; the chip under it stays on the layer, off the bars.
+      outline: { x: o.x - 5, y: o.y - 5, width: o.width + 10, height: o.height + 10 },
       at: { left: `${r.x - 5}px`, top: `${r.y + r.height + 12}px` },
       label: code.symbology === "qr" || code.symbology === "microQr" ? t("ocr.code.qr") : t("ocr.code.barcode"),
       shown: code.url ?? code.payload,
@@ -465,9 +497,28 @@ async function openLink(url: string): Promise<void> {
 
 <template>
   <div v-if="shown && rect" ref="root" class="ocr-layer" :data-status="status">
-    <div class="ocr-veil" :style="css(rect)" />
-    <span v-for="(box, i) in outlines" :key="`o${i}`" class="ocr-line" :style="css(box)" />
-    <span v-for="chip in codeChips" :key="`q${chip.key}`" class="ocr-line" data-kind="code" :style="css(chip.outline)" />
+    <div class="ocr-sheet" :style="sheetStyle">
+      <div class="ocr-veil" />
+      <span v-for="(box, i) in outlines" :key="`o${i}`" class="ocr-line" :style="css(box)" />
+      <span v-for="chip in codeChips" :key="`q${chip.key}`" class="ocr-line" data-kind="code" :style="css(chip.outline)" />
+      <div
+        ref="textEl"
+        class="ocr-text"
+        role="document"
+        :aria-label="t('ocr.layer')"
+        :style="textStyle"
+        :data-hover="actions.hovering.value || undefined"
+        @pointerdown.stop="actions.press"
+        @pointerup="actions.release"
+        @pointermove="actions.move"
+        @mousedown.stop
+        @click.stop
+        @dblclick.stop
+        @copy="onCopy"
+      >
+        <span v-for="word in words" :key="word.key" class="ocr-word" :data-l="word.l" :data-w="word.w" :style="word.style">{{ word.text }}</span>
+      </div>
+    </div>
     <span v-for="(box, i) in selRects" :key="`s${i}`" class="ocr-sel" :style="css(box)" />
     <template v-if="carets">
       <span class="ocr-caret" data-end="start" :style="css(carets.start)" />
@@ -475,24 +526,6 @@ async function openLink(url: string): Promise<void> {
     </template>
     <span v-for="(box, i) in actions.tints.value" :key="`h${i}`" class="ocr-hi" :style="css(box)" />
     <span v-for="(box, i) in actions.underlines.value" :key="`u${i}`" class="ocr-u" :style="css(box)" />
-
-    <div
-      ref="textEl"
-      class="ocr-text"
-      role="document"
-      :aria-label="t('ocr.layer')"
-      :style="css(rect)"
-      :data-hover="actions.hovering.value || undefined"
-      @pointerdown.stop="actions.press"
-      @pointerup="actions.release"
-      @pointermove="actions.move"
-      @mousedown.stop
-      @click.stop
-      @dblclick.stop
-      @copy="onCopy"
-    >
-      <span v-for="word in words" :key="word.key" class="ocr-word" :data-l="word.l" :data-w="word.w" :style="word.style">{{ word.text }}</span>
-    </div>
 
     <div v-if="chipAt && (message || (current && current.text.trim()))" ref="summaryEl" class="g-chip ocr-chip" :style="shifted(chipAt, 0)" @pointerdown.stop @mousedown.stop>
       <GIcon name="ocr" :size="16" />
@@ -568,8 +601,16 @@ async function openLink(url: string): Promise<void> {
   inset: 0;
   pointer-events: none;
 }
+/* A pan moves this layer on the GPU; nothing on it is laid out or painted again. */
+.ocr-sheet {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+}
 .ocr-veil {
   position: absolute;
+  inset: 0;
   background: var(--ocr-veil);
 }
 .ocr-line {
@@ -610,9 +651,16 @@ async function openLink(url: string): Promise<void> {
 .ocr-caret[data-end="end"]::before {
   bottom: -7px;
 }
+/* The words are never seen (.ocr-sel draws the highlight). At opacity 0 WebKit does not paint
+ * them, which every frame of a zoom would otherwise do, while hit testing and selection still
+ * work. */
 .ocr-text {
   position: absolute;
+  left: 0;
+  top: 0;
   z-index: 1;
+  transform-origin: 0 0;
+  opacity: 0;
   pointer-events: auto;
   cursor: text;
   -webkit-user-select: text;
