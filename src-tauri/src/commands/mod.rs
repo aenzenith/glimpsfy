@@ -82,6 +82,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         render::editor_pending,
         render::editor_image,
         render::editor_close,
+        render::editor_painted,
         render::editor_set_document,
         // ocr
         ocr::ocr_recognize,

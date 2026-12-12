@@ -54,6 +54,7 @@ import {
   editor_image,
   editor_open,
   editor_open_clipboard,
+  editor_painted,
   editor_pending,
   editor_set_document,
   output_copy_rendered,
@@ -142,11 +143,16 @@ const tool = computed(() => (rev.value, engine.tool));
 const cropMode = computed(() => tool.value === "crop");
 const scale = computed(() => (rev.value, engine.doc.scale));
 /** The part of the image on the canvas: all of it while cropping, else the crop. */
-const area = computed<PixelRect | null>(() => {
+const area = computed<PixelRect | null>((previous) => {
   void rev.value;
   if (!source.value) return null;
   const { width, height } = engine.doc.image;
-  return cropMode.value ? { x: 0, y: 0, width, height } : exportArea(engine.doc);
+  const next = cropMode.value ? { x: 0, y: 0, width, height } : exportArea(engine.doc);
+  // Every step of a drawing bumps `rev`. The same rectangle keeps its object, so the beautify
+  // ring, its Match colour and the overview, which follow the area, are not drawn again.
+  const same =
+    previous && next && previous.x === next.x && previous.y === next.y && previous.width === next.width && previous.height === next.height;
+  return same ? previous : next;
 });
 /** What the options strip shows: the selected object's tool, whose choices then restyle that
  * object, else the chosen tool. Crop mode keeps the crop's ratios. */
@@ -221,6 +227,28 @@ const cropBox = computed(() => {
   void rev.value;
   const c = engine.crop();
   return cropMode.value && c ? { screen: screen(c), width: Math.round(c.width), height: Math.round(c.height) } : null;
+});
+/** The dim around the crop as four solid bands on device pixels, as the overlay dims
+ * (`paintDim`): the kit's spread shadow repainted the whole canvas on every move of the crop,
+ * while WebKit moves a solid layer without painting it. */
+const cropBands = computed(() => {
+  const box = cropBox.value?.screen;
+  if (!box) return [];
+  const d = window.devicePixelRatio || 1;
+  const snap = (v: number) => Math.round(v * d) / d;
+  const W = room.width;
+  const H = room.height;
+  const l = Math.min(Math.max(snap(box.x), 0), W);
+  const r = Math.min(Math.max(snap(box.x + box.w), l), W);
+  const t = Math.min(Math.max(snap(box.y), 0), H);
+  const b = Math.min(Math.max(snap(box.y + box.h), t), H);
+  const bands = [
+    [0, 0, W, t],
+    [0, b, W, H - b],
+    [0, t, l, b - t],
+    [r, t, W - r, b - t],
+  ];
+  return bands.map(([x, y, w, h]) => ({ transform: `translate(${x}px, ${y}px)`, width: px(w), height: px(h) }));
 });
 /** The options strip, 12 px above the canvas's bottom and centred, which the text layer's chips
  * keep off: zoomed in, the image runs past the canvas and its chip stops at the canvas's edge,
@@ -565,6 +593,8 @@ async function show(img: EditorImage): Promise<void> {
     if (previous) void editor_close(previous.token).catch(() => {});
     await nextTick();
     openingView();
+    // The second frame after the image was set is the one that shows it.
+    requestAnimationFrame(() => requestAnimationFrame(() => void editor_painted(img.token).catch(() => {})));
   } catch (error) {
     say(errorText(error));
   } finally {
@@ -1459,22 +1489,18 @@ onMounted(async () => {
   );
   stops.push(
     await win.onCloseRequested(async (event) => {
-      if (closing) return;
+      // The window never closes: it hides and its page loads again, so the next image opens in
+      // a web view that is already up (`windows::prewarm_editor`) and nothing of this one stays.
+      event.preventDefault();
       // While arrivals are asked about or shown the window stays, as a window with a sheet does;
       // closing then would take a capture away that cannot be taken again.
-      if (receiving) {
-        event.preventDefault();
-        return;
-      }
-      if (dirty.value) {
-        event.preventDefault();
-        if (!(await settle(t("editor.unsaved.title"), true))) return;
-        closing = true;
-        await release();
-        await win.destroy();
-        return;
-      }
+      if (closing || receiving) return;
+      if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
+      closing = true;
       await release();
+      // A window that failed to hide still loads its page again, or it could never close.
+      await win.hide().catch(() => {});
+      location.reload();
     }),
   );
   // A page that loads after `editor://opened` was sent picks the images up in the order they
@@ -1608,7 +1634,7 @@ onUnmounted(() => {
         <div v-if="gridStyle" class="e-pixgrid" :style="gridStyle" aria-hidden="true" />
 
         <template v-if="cropBox">
-          <div class="g-dim e-crop-dim" :style="boxStyle(cropBox.screen)" />
+          <i v-for="(band, i) in cropBands" :key="i" class="e-crop-band" :style="band" aria-hidden="true" />
           <div class="g-selection e-crop-edge" :style="boxStyle(cropBox.screen)" />
           <div class="g-size e-crop-size" :style="{ left: px(cropBox.screen.x), top: px(Math.max(8, cropBox.screen.y - 30)) }">
             {{ cropBox.width }}<span class="g-size-x">×</span>{{ cropBox.height }}
@@ -1911,8 +1937,14 @@ onUnmounted(() => {
     linear-gradient(180deg, var(--crosshair-halo) var(--hairline), transparent var(--hairline));
   opacity: 0.55;
 }
-.e-crop-dim {
+.e-crop-band {
+  position: absolute;
+  left: 0;
+  top: 0;
   z-index: 5;
+  background: var(--dim);
+  pointer-events: none;
+  will-change: transform;
 }
 .e-crop-edge {
   z-index: 6;
@@ -2012,6 +2044,14 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   justify-content: center;
+  /* The hidden editor is shown a moment before its image arrives; the empty state waits that
+     moment out instead of flashing. */
+  animation: e-empty-in 120ms ease-out 160ms both;
+}
+@keyframes e-empty-in {
+  from {
+    opacity: 0;
+  }
 }
 .e-drop {
   position: absolute;

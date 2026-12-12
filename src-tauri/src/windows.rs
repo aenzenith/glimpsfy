@@ -71,6 +71,10 @@ pub(crate) fn build_panel(app: &AppHandle, label: &str, title: &str) -> tauri::R
             .visible_on_all_workspaces(true)
             .accept_first_mouse(true)
             .disable_drag_drop_handler()
+            // macOS suspends the page of a window that is not on screen by default, and an
+            // overlay waits ordered out between captures: its first frame of a capture then
+            // waited for the page to wake. A waiting page runs no timers, so this costs nothing.
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
             .build()
     };
     #[cfg(target_os = "macos")]
@@ -491,35 +495,76 @@ pub fn toast_pointer(app: &AppHandle) -> Option<glimpsfy_capture::LogicalPoint> 
 
 /// Opens (or brings forward) one of the app's ordinary windows on the active screen
 /// (`active_point`). A new window is made hidden and shown once it is in place, so it never
-/// flashes on the main screen first; an open window moves only when it sits on another screen.
+/// flashes on the main screen first; an open window moves only when it sits on another screen,
+/// and a hidden one (the editor waits hidden, see [`prewarm_editor`]) is placed as a new one.
 pub fn open(app: &AppHandle, kind: WindowKind) {
     let label = kind.label();
     // Read before the window is made or shown, so it never counts itself as the active one.
     let at = active_point(app);
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.unminimize();
-        bring_forward(app, window, at, true);
+        let shown = window.is_visible().unwrap_or(true);
+        bring_forward(app, window, at, shown);
         return;
     }
+    match build(app, kind) {
+        Ok(window) => bring_forward(app, window, at, false),
+        Err(error) => trace::log(format!("[glimpsfy] window {label}: {error}")),
+    }
+}
+
+/// Makes one of the app's ordinary windows, hidden.
+fn build(app: &AppHandle, kind: WindowKind) -> tauri::Result<WebviewWindow> {
     let (width, height) = kind.size();
     let (min_width, min_height) = kind.min_size();
-    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+    let mut builder = WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::App("index.html".into()))
         .title(kind.title())
         .inner_size(width, height)
         .min_inner_size(min_width, min_height)
         // Where the window stays when no screen can be read.
         .center()
-        .visible(false)
-        .build();
-    match built {
-        Ok(window) => {
-            // Linux has no app menu whose Close Window answers Ctrl+W, as ⌘W does on macOS.
-            #[cfg(target_os = "linux")]
-            crate::desktop::close_on_ctrl_w(&window);
-            bring_forward(app, window, at, false)
-        }
-        Err(error) => trace::log(format!("[glimpsfy] window {label}: {error}")),
+        .visible(false);
+    if kind == WindowKind::Editor {
+        // The hidden editor's page loads again after each close and must finish while hidden;
+        // macOS would suspend a page whose window is not on screen.
+        builder = builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
     }
+    let window = builder.build()?;
+    // Linux has no app menu whose Close Window answers Ctrl+W, as ⌘W does on macOS.
+    #[cfg(target_os = "linux")]
+    crate::desktop::close_on_ctrl_w(&window);
+    Ok(window)
+}
+
+/// Makes the editor window hidden a few seconds after launch, so the first capture handed to it
+/// opens in a web view whose page has already loaded: a new one took about 200 ms from the
+/// request to the image on screen. Closing the editor hides it and loads its page again
+/// (`src/editor/App.vue`), so every later image opens warm as well.
+pub fn prewarm_editor(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // After launch's own work, which the user may be waiting on.
+        std::thread::sleep(Duration::from_secs(3));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if handle.get_webview_window(WindowKind::Editor.label()).is_some() {
+                return;
+            }
+            let made = {
+                #[cfg(target_os = "macos")]
+                {
+                    crate::macos::without_activating(|| build(&handle, WindowKind::Editor))
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    build(&handle, WindowKind::Editor)
+                }
+            };
+            if let Err(error) = made {
+                trace::log(format!("[glimpsfy] editor: {error}"));
+            }
+        });
+    });
 }
 
 /// The middle of the window the user works in: the front ordinary window (layer 0) of the app in
@@ -561,6 +606,10 @@ fn bring_forward(
     #[cfg(target_os = "macos")]
     crate::macos::on_main(app, move |mtm| {
         crate::macos::center_on_screen(&window, at, only_if_elsewhere, mtm);
+        if crate::dev::options().quiet {
+            crate::macos::show_quietly(&window, mtm);
+            return;
+        }
         let _ = window.show();
         let _ = window.set_focus();
     });

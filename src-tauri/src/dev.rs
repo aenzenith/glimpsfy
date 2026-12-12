@@ -9,6 +9,11 @@
 //! - `GLIMPSFY_AUTOCAPTURE=N` runs the area capture N times after start, each through the same
 //!   entry the shortcut uses, closes each overlay once it has painted, prints the statistics and
 //!   quits. `GLIMPSFY_AUTOCAPTURE_GAP_MS` sets the pause between runs (default 600).
+//!   `GLIMPSFY_AUTOCAPTURE_EDITOR=1` hands each painted capture to the editor instead, as ⌘O
+//!   does, and times the editor from the request to its first painted image before it closes it.
+//! - `GLIMPSFY_QUIET=1` keeps a measurement run out of the user's way on macOS: the overlays and
+//!   the editor still reach the screen (so their pages draw as they would), but at
+//!   [`QUIET_ALPHA`], click-through and without the keyboard or the app's activation.
 //! - `GLIMPSFY_HOME=<folder>` moves the settings, the history, the caches, the default save and
 //!   recordings folders and the keychain service under that folder (`paths.rs`), so a dev run
 //!   never touches the user's real data.
@@ -28,9 +33,15 @@ pub struct DevOptions {
     pub simulate_5k: bool,
     pub autocapture: u32,
     pub autocapture_gap_ms: u64,
+    pub autocapture_editor: bool,
+    pub quiet: bool,
     /// `GLIMPSFY_HOME`: the folder a dev run keeps all of its data in.
     pub home: Option<PathBuf>,
 }
+
+/// The opacity of a shown window in a quiet run (`GLIMPSFY_QUIET`): above zero, so the window
+/// server composites it and WebKit draws it as a visible page, and too faint to get in the way.
+pub const QUIET_ALPHA: f64 = 0.02;
 
 pub fn options() -> &'static DevOptions {
     static OPTIONS: OnceLock<DevOptions> = OnceLock::new();
@@ -43,6 +54,8 @@ pub fn options() -> &'static DevOptions {
             simulate_5k: on("GLIMPSFY_SIMULATE_5K"),
             autocapture: var("GLIMPSFY_AUTOCAPTURE").and_then(|v| v.parse().ok()).unwrap_or(0),
             autocapture_gap_ms: var("GLIMPSFY_AUTOCAPTURE_GAP_MS").and_then(|v| v.parse().ok()).unwrap_or(600),
+            autocapture_editor: on("GLIMPSFY_AUTOCAPTURE_EDITOR"),
+            quiet: on("GLIMPSFY_QUIET"),
             home: var("GLIMPSFY_HOME").filter(|v| !v.trim().is_empty()).map(PathBuf::from),
         }
     })

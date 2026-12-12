@@ -736,8 +736,68 @@ fn icc_is_wide(profile: &[u8]) -> bool {
 
 /// Shows the editor window and tells its page that a new image is open.
 fn show_editor(app: &AppHandle, image: &EditorImage) {
+    let start = std::time::Instant::now();
+    let window = match app.get_webview_window(WindowKind::Editor.label()) {
+        None => EditorWindow::New,
+        Some(window) if window.is_visible().unwrap_or(false) => EditorWindow::Open,
+        Some(_) => EditorWindow::Hidden,
+    };
     crate::windows::open(app, WindowKind::Editor);
+    *opening() =
+        Some(Opening { token: image.token.clone(), start, window, window_ms: crate::trace::ms(start.elapsed()) });
     let _ = app.emit_to(EventTarget::webview_window(WindowKind::Editor.label()), events::EDITOR_OPENED, image.clone());
+}
+
+/// What the editor window was when an image asked for it, which is what its opening time
+/// depends on: a new web view boots its page first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorWindow {
+    New,
+    Hidden,
+    Open,
+}
+
+impl EditorWindow {
+    pub fn name(self) -> &'static str {
+        match self {
+            EditorWindow::New => "new window",
+            EditorWindow::Hidden => "hidden window",
+            EditorWindow::Open => "open window",
+        }
+    }
+}
+
+/// The latest image the editor was asked to show, timed until its page reports it drawn
+/// (`editor_painted`).
+struct Opening {
+    token: String,
+    start: std::time::Instant,
+    window: EditorWindow,
+    /// How long making or bringing forward the window took.
+    window_ms: f64,
+}
+
+fn opening() -> MutexGuard<'static, Option<Opening>> {
+    static OPENING: Mutex<Option<Opening>> = Mutex::new(None);
+    OPENING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The editor's page drew the image of `token` on screen (two animation frames after it set the
+/// image). Dev builds print how long the image took from the request to the screen, which is how
+/// the editor's opening is measured (`GLIMPSFY_AUTOCAPTURE_EDITOR`).
+#[tauri::command]
+pub fn editor_painted(token: String) {
+    let Some(opening) = opening().take_if(|o| o.token == token) else {
+        return;
+    };
+    let painted_ms = crate::trace::ms(opening.start.elapsed());
+    crate::trace::log(format!(
+        "[glimpsfy] editor · {} · window {:.1} · painted {:.1} ms",
+        opening.window.name(),
+        opening.window_ms,
+        painted_ms
+    ));
+    session::record_editor_sample(opening.window, opening.window_ms, painted_ms);
 }
 
 /// What a file's bytes say about drawing on them: their colour space, their size when known,

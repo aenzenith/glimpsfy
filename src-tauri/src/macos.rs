@@ -288,6 +288,31 @@ pub fn setup_overlay(window: &WebviewWindow, screen: &Screen, mtm: MainThreadMar
     ns_window.setAlphaValue(0.0);
     ns_window.setIgnoresMouseEvents(true);
     ns_window.setFrame_display(screen.cocoa, false);
+    keep_page_visible(window);
+}
+
+/// Turns off WebKit's window occlusion detection for the overlay's web view. WebKit treats a page
+/// whose window AppKit reports occluded as hidden and holds back its animation frames until the
+/// next occlusion notification, which the window server coalesces; an overlay shown at alpha 0
+/// and raised to 1 could wait for it. Without the detection the page is visible whenever its
+/// window is ordered in. The selector is WebKit's own SPI, so it is asked for first.
+fn keep_page_visible(window: &WebviewWindow) {
+    let _ = window.with_webview(|webview| {
+        let view = webview.inner() as *mut AnyObject;
+        // SAFETY: wry hands over its WKWebView, alive for the call, on the main thread.
+        let Some(view) = (unsafe { view.as_ref() }) else {
+            return;
+        };
+        let selector = sel!(_setWindowOcclusionDetectionEnabled:);
+        // SAFETY: every NSObject answers `respondsToSelector:`.
+        let answers: bool = unsafe { msg_send![view, respondsToSelector: selector] };
+        if answers {
+            // SAFETY: the web view answers the selector, which takes one BOOL and returns void.
+            unsafe {
+                let _: () = msg_send![view, _setWindowOcclusionDetectionEnabled: Bool::NO];
+            }
+        }
+    });
 }
 
 /// Moves an overlay onto its screen again after the screen moved or changed resolution.
@@ -311,6 +336,10 @@ pub fn prewarm_overlay(window: &WebviewWindow, mtm: MainThreadMarker) {
 
 /// Shows an overlay at full opacity; `key` gives it the keyboard.
 pub fn show_overlay(window: &WebviewWindow, key: bool, mtm: MainThreadMarker) {
+    if crate::dev::options().quiet {
+        show_quietly(window, mtm);
+        return;
+    }
     forward_pointer(true);
     if let Some(ns_window) = ns_window(window, mtm) {
         ns_window.setIgnoresMouseEvents(false);
@@ -336,12 +365,26 @@ pub fn key_overlay(window: &WebviewWindow, keep: &[WebviewWindow], mtm: MainThre
     if !ns_window.isVisible() || ns_window.alphaValue() == 0.0 || ns_window.isKeyWindow() {
         return;
     }
+    // A quiet measurement run leaves the keyboard with the user's app.
+    if crate::dev::options().quiet {
+        return;
+    }
     if let Some(key) = objc2_app_kit::NSApplication::sharedApplication(mtm).keyWindow() {
         if keep.iter().filter_map(|w| self::ns_window(w, mtm)).any(|w| std::ptr::eq(w, &*key)) {
             return;
         }
     }
     ns_window.makeKeyAndOrderFront(None);
+}
+
+/// Orders a window in for a quiet measurement run (`GLIMPSFY_QUIET`): faint, click-through, and
+/// without the keyboard, so the user's app in front keeps it.
+pub fn show_quietly(window: &WebviewWindow, mtm: MainThreadMarker) {
+    if let Some(ns_window) = ns_window(window, mtm) {
+        ns_window.setAlphaValue(crate::dev::QUIET_ALPHA);
+        ns_window.setIgnoresMouseEvents(true);
+        ns_window.orderFrontRegardless();
+    }
 }
 
 /// Gives the pointer back before the overlays go. The colour picker hides it with CSS

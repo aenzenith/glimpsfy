@@ -131,6 +131,8 @@ export const editor_pending = () => call<EditorImage[]>("editor_pending");
 export const editor_image = (token: string) => call<ArrayBuffer>("editor_image", { token });
 /** Forgets the editor's image when its window closes. */
 export const editor_close = (token: string) => call<void>("editor_close", { token });
+/** Tells the core the image of `token` reached the screen, which times the editor's opening. */
+export const editor_painted = (token: string) => call<void>("editor_painted", { token });
 /** Keeps the page's annotation document (JSON) with the editor's image, so the next Copy, Save
  * or Save as stores it with the history entry and the drawings stay editable. */
 export const editor_set_document = (token: string, document: string | null) =>

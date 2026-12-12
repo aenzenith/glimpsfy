@@ -966,9 +966,24 @@ pub fn painted(app: &AppHandle, id: CaptureId, display: DisplayId, report: Paint
 
     if session.auto {
         let app = app.clone();
+        let to_editor = dev::options().autocapture_editor.then(|| entry.frame.clone());
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(120));
-            close(&app, id, CloseReason::Cancelled);
+            let Some(frame) = to_editor else {
+                close(&app, id, CloseReason::Cancelled);
+                return;
+            };
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let Some(session) = handle.state::<AppState>().sessions.get(id) else {
+                    return;
+                };
+                let size = glimpsfy_annotate::ImageSize { width: frame.size.width, height: frame.size.height };
+                let Ok(document) = glimpsfy_annotate::Document::new(size, frame.scale.0).to_json() else {
+                    return;
+                };
+                crate::commands::render::open_frame(&handle, &session, display, frame, document, None);
+            });
         });
     }
 }
@@ -1341,6 +1356,24 @@ fn samples() -> &'static Mutex<Vec<Sample>> {
     SAMPLES.get_or_init(Default::default)
 }
 
+/// One opening of the editor in a measurement run (`GLIMPSFY_AUTOCAPTURE_EDITOR`).
+#[derive(Clone, Copy, Debug)]
+struct EditorSample {
+    window: crate::commands::render::EditorWindow,
+    window_ms: f64,
+    painted_ms: f64,
+}
+
+fn editor_samples() -> &'static Mutex<Vec<EditorSample>> {
+    static SAMPLES: OnceLock<Mutex<Vec<EditorSample>>> = OnceLock::new();
+    SAMPLES.get_or_init(Default::default)
+}
+
+/// Keeps the editor's opening time for the measurement run's statistics.
+pub fn record_editor_sample(window: crate::commands::render::EditorWindow, window_ms: f64, painted_ms: f64) {
+    editor_samples().lock().unwrap_or_else(|p| p.into_inner()).push(EditorSample { window, window_ms, painted_ms });
+}
+
 fn record_sample(trace: &Trace) {
     let at = |mark| trace.get(mark).map_or(f64::NAN, trace::ms);
     samples().lock().unwrap_or_else(|p| p.into_inner()).push(Sample {
@@ -1358,7 +1391,9 @@ pub fn autocapture(app: AppHandle, runs: u32) {
         // Let every overlay page load and start listening first.
         thread::sleep(Duration::from_secs(4));
         let gap = Duration::from_millis(dev::options().autocapture_gap_ms);
+        let editor = dev::options().autocapture_editor;
         for _ in 0..runs {
+            let opened = editor_samples().lock().unwrap_or_else(|p| p.into_inner()).len();
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
                 let _ = start_area(&handle, Instant::now(), true);
@@ -1368,6 +1403,9 @@ pub fn autocapture(app: AppHandle, runs: u32) {
             while !app.state::<AppState>().sessions.is_idle() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(10));
             }
+            if editor {
+                close_editor_once_painted(&app, opened);
+            }
             thread::sleep(gap);
         }
         print_statistics(runs);
@@ -1375,26 +1413,67 @@ pub fn autocapture(app: AppHandle, runs: u32) {
     });
 }
 
+/// Waits until the editor drew the capture handed to it (the run's `opened` + 1st opening), then
+/// closes its window as its close button would, and waits for the window to go.
+fn close_editor_once_painted(app: &AppHandle, opened: usize) {
+    let label = crate::commands::windows::WindowKind::Editor.label();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while editor_samples().lock().unwrap_or_else(|p| p.into_inner()).len() <= opened && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Let a person's look at the image pass before the window closes.
+    thread::sleep(Duration::from_millis(300));
+    // As a person who answered Don't save: a capture handed over with its drawings asks first.
+    for image in crate::commands::render::editor_pending() {
+        crate::commands::render::editor_close(image.token);
+    }
+    // What the page does once nothing is left unsaved (`src/editor/App.vue`): the window hides
+    // and its page loads again, ready for the next image.
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.hide();
+        let _ = window.reload();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.get_webview_window(label).is_some_and(|w| w.is_visible().unwrap_or(false)) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// `min · median · p90 · max` of `values`.
+fn spread(mut values: Vec<f64>) -> String {
+    values.retain(|v| v.is_finite());
+    values.sort_by(f64::total_cmp);
+    if values.is_empty() {
+        return "n/a".to_string();
+    }
+    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
+    format!("min {:.1} · median {:.1} · p90 {:.1} · max {:.1}", values[0], at(0.5), at(0.9), values[values.len() - 1])
+}
+
 fn print_statistics(runs: u32) {
     let samples = samples().lock().unwrap_or_else(|p| p.into_inner()).clone();
-    let stat = |pick: fn(&Sample) -> f64| {
-        let mut values: Vec<f64> = samples.iter().map(pick).filter(|v| v.is_finite()).collect();
-        values.sort_by(f64::total_cmp);
-        if values.is_empty() {
-            return "n/a".to_string();
-        }
-        let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
-        format!(
-            "min {:.1} · median {:.1} · p90 {:.1} · max {:.1}",
-            values[0],
-            at(0.5),
-            at(0.9),
-            values[values.len() - 1]
-        )
-    };
+    let stat = |pick: fn(&Sample) -> f64| spread(samples.iter().map(pick).collect());
     eprintln!("[glimpsfy] autocapture: {} of {runs} captures painted (ms since the trigger)", samples.len());
     eprintln!("[glimpsfy]   captured  {}", stat(|s| s.captured));
     eprintln!("[glimpsfy]   served    {}", stat(|s| s.served));
     eprintln!("[glimpsfy]   visible   {}", stat(|s| s.visible));
     eprintln!("[glimpsfy]   painted   {}", stat(|s| s.painted));
+    let editor = editor_samples().lock().unwrap_or_else(|p| p.into_inner()).clone();
+    if editor.is_empty() {
+        return;
+    }
+    eprintln!("[glimpsfy] editor: {} of {runs} images painted (ms since the request)", editor.len());
+    for window in [
+        crate::commands::render::EditorWindow::New,
+        crate::commands::render::EditorWindow::Hidden,
+        crate::commands::render::EditorWindow::Open,
+    ] {
+        let of: Vec<&EditorSample> = editor.iter().filter(|s| s.window == window).collect();
+        if of.is_empty() {
+            continue;
+        }
+        eprintln!("[glimpsfy]   {} ({}):", window.name(), of.len());
+        eprintln!("[glimpsfy]     window   {}", spread(of.iter().map(|s| s.window_ms).collect()));
+        eprintln!("[glimpsfy]     painted  {}", spread(of.iter().map(|s| s.painted_ms).collect()));
+    }
 }

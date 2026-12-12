@@ -150,6 +150,7 @@ pub fn run() {
             // and the first-run window when it is due.
             tray::set_visible(&handle, app.state::<AppState>().settings.get().general.show_menu_bar_icon);
             popover::setup(&handle);
+            windows::prewarm_editor(&handle);
             pins::clear_cache(&handle);
             permissions::at_launch(&handle);
             // Linux: the portal's state, a word when nothing can be captured, Settings when no
