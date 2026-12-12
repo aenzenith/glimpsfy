@@ -445,6 +445,34 @@ pub async fn app_choose_folder(app: AppHandle, start: Option<PathBuf>) -> Option
     dialog.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
 }
 
+/// A folder of the user's that Settings names, for [`app_open_folder`].
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UserFolder {
+    /// Settings › Recording › Recordings folder.
+    Recordings,
+    /// Settings › Output › Save folder.
+    Saves,
+}
+
+/// Opens the recordings or the save folder in Finder (or the platform's file manager), making it
+/// first when it does not exist yet. The page names the folder, not a path, so it can never open
+/// an arbitrary file or app.
+#[tauri::command]
+pub fn app_open_folder(app: AppHandle, folder: UserFolder) -> CommandResult<()> {
+    use tauri::Manager;
+    use tauri_plugin_opener::OpenerExt;
+    let settings = app.state::<crate::AppState>().settings.get();
+    let path = match folder {
+        UserFolder::Recordings => settings.recording.recordings_folder,
+        UserFolder::Saves => settings.output.save_folder,
+    };
+    std::fs::create_dir_all(&path).map_err(|e| CommandError::new(super::error::ErrorCode::Io, e.to_string()))?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| CommandError::new(super::error::ErrorCode::Io, e.to_string()))
+}
+
 /// Lets the user pick one file of the given types; `None` when they cancel. While a capture is
 /// open (the beautify panel's image), its overlays step aside for the panel, as they do for Save
 /// as, and come back with the capture as it was.

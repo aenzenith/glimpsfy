@@ -219,6 +219,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         windows::app_platform,
         windows::app_restart,
         windows::app_choose_folder,
+        windows::app_open_folder,
         windows::app_choose_file,
         windows::popover_hide,
         windows::popover_fit,

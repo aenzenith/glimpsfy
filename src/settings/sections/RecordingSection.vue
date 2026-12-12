@@ -370,7 +370,7 @@ function swatchKey(event: KeyboardEvent): void {
 
   <SectionHead :title="t('settings.recording.headFiles')" />
   <div class="g-group">
-    <FolderRow :label="t('settings.recording.folder')" :path="r.recordingsFolder" @change="(path) => update((s) => (s.recording.recordingsFolder = path))" />
+    <FolderRow :label="t('settings.recording.folder')" :path="r.recordingsFolder" folder="recordings" @change="(path) => update((s) => (s.recording.recordingsFolder = path))" />
   </div>
 
   <SectionHead :title="t('settings.recording.headGif')" :desc="t('settings.recording.gifDesc')" />

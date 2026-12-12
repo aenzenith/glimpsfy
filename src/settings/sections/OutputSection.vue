@@ -240,7 +240,7 @@ function cancelClear(): void {
 <template>
   <SectionHead :title="t('settings.output.headSaving')" />
   <div class="g-group">
-    <FolderRow :label="t('settings.output.folder')" :path="o.saveFolder" @change="(path) => update((s) => (s.output.saveFolder = path))" />
+    <FolderRow :label="t('settings.output.folder')" :path="o.saveFolder" folder="saves" @change="(path) => update((s) => (s.output.saveFolder = path))" />
     <FormRow :label="t('settings.output.name')" :for="ids.template" :help="nameHelp" stacked>
       <div class="p-template">
         <input

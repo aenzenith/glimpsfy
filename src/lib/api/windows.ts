@@ -225,6 +225,11 @@ export const app_restart = () => call<void>("app_restart");
 export type FileFilter = { name: string; extensions: string[] };
 /** The folder the user picked, or `null` when they cancelled. */
 export const app_choose_folder = (start: string | null) => call<string | null>("app_choose_folder", { start });
+/** A folder of the user's that Settings names: the recordings folder or the save folder. */
+export type UserFolder = "recordings" | "saves";
+/** Opens the folder in Finder (or the platform's file manager), making it first when it does not
+ * exist yet. */
+export const app_open_folder = (folder: UserFolder) => call<void>("app_open_folder", { folder });
 /** The file the user picked, or `null` when they cancelled. */
 export const app_choose_file = (filters: FileFilter[]) => call<string | null>("app_choose_file", { filters });
 
