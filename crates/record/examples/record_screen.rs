@@ -121,6 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             purpose: ExportPurpose::Save,
             cuts: Vec::new(),
             captions: Default::default(),
+            replace_original: false,
         };
         let wanted = export::wanted_path(&folder, &result.path, &format, false);
         let wanted =

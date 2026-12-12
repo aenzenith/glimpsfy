@@ -401,6 +401,7 @@ fn options(format: ExportFormat, trim: Option<TrimRange>) -> ExportOptions {
         purpose: ExportPurpose::Save,
         cuts: Vec::new(),
         captions: Default::default(),
+        replace_original: false,
     }
 }
 

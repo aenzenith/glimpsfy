@@ -1,5 +1,6 @@
 //! The files a recording writes: free names, a rename that never replaces a file, free disk
-//! space, and the hidden working files an export writes before it takes its final name.
+//! space, the hidden working files an export writes before it takes its final name, and an
+//! export that takes the recording's place.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -273,6 +274,58 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
     }
 }
 
+/// Whether two paths name the same folder, also when one of them goes through a link.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Where an export that took a recording's place ended up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replaced {
+    pub path: PathBuf,
+    pub captions_path: Option<PathBuf>,
+}
+
+/// Lets a finished `export` take the place of the `original` recording it was made from. The
+/// recording goes to the Trash first, while the export is already complete on disk, so the user
+/// never has neither file. Then the export takes the recording's name (and its subtitles the
+/// matching one), when the two share a folder and the name is still free; a file that took the
+/// name in between is never replaced, and the export keeps its own name instead. When the Trash
+/// refuses, nothing changed and both files stay.
+pub fn replace_original(
+    original: &Path,
+    export: &Path,
+    captions: Option<&Path>,
+    trash: &dyn Trash,
+) -> io::Result<Replaced> {
+    let finished = std::fs::metadata(export).is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !finished || original == export {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the export is not a finished file of its own"));
+    }
+    let beside = matches!((original.parent(), export.parent()), (Some(a), Some(b)) if same_folder(a, b));
+    // A recording the user already removed has nothing to go to the Trash.
+    if exists(original) {
+        trash.trash(original)?;
+    }
+    let mut placed = Replaced { path: export.to_path_buf(), captions_path: captions.map(Path::to_path_buf) };
+    let named_as = |path: &Path, like: &Path| path.extension().map(|ext| like.with_extension(ext));
+    let Some(target) = named_as(export, original).filter(|_| beside) else {
+        return Ok(placed);
+    };
+    if rename_no_replace(export, &target).is_err() {
+        return Ok(placed);
+    }
+    placed.path = target;
+    if let Some(captions) = captions {
+        if let Some(name) = named_as(captions, &placed.path) {
+            if rename_no_replace(captions, &name).is_ok() {
+                placed.captions_path = Some(name);
+            }
+        }
+    }
+    Ok(placed)
+}
+
 /// Moves a file to the Trash, where the user can still get it back. It is never unlinked.
 pub trait Trash: Send + Sync {
     fn trash(&self, path: &Path) -> io::Result<()>;
@@ -309,5 +362,93 @@ mod tests {
         assert_eq!(std::fs::read(&taken).unwrap(), b"keep me");
         assert_eq!(std::fs::read(&placed).unwrap(), b"new");
         assert!(!from.exists());
+    }
+
+    /// A Trash that moves files into a folder of its own, or refuses, and can drop a file under
+    /// the name it just freed, as another app might.
+    struct FakeTrash {
+        bin: PathBuf,
+        refuse: bool,
+        squatter: bool,
+        moved: std::sync::Mutex<Vec<PathBuf>>,
+    }
+
+    impl Trash for FakeTrash {
+        fn trash(&self, path: &Path) -> io::Result<()> {
+            if self.refuse {
+                return Err(io::Error::other("the Trash refused"));
+            }
+            std::fs::rename(path, self.bin.join(path.file_name().unwrap()))?;
+            self.moved.lock().unwrap().push(path.to_path_buf());
+            if self.squatter {
+                std::fs::write(path, b"someone else's")?;
+            }
+            Ok(())
+        }
+    }
+
+    fn fake_trash(dir: &Path, refuse: bool, squatter: bool) -> FakeTrash {
+        let bin = dir.join("Trash");
+        std::fs::create_dir_all(&bin).unwrap();
+        FakeTrash { bin, refuse, squatter, moved: Default::default() }
+    }
+
+    /// The recording goes to the Trash (never unlinked) and the export with its subtitles takes
+    /// its name; a refused Trash, an unfinished export, a name taken in between and another
+    /// folder all leave every file the user had.
+    #[test]
+    fn an_export_takes_the_recordings_place_without_losing_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let setup = || {
+            let original = root.join("Take.mp4");
+            let export = root.join("Take (exported).mp4");
+            let captions = root.join("Take (exported).srt");
+            for (path, bytes) in [(&original, &b"master"[..]), (&export, b"smaller"), (&captions, b"1")] {
+                std::fs::write(path, bytes).unwrap();
+            }
+            let _ = std::fs::remove_dir_all(root.join("Trash"));
+            (original, export, captions)
+        };
+
+        let (original, export, captions) = setup();
+        let trash = fake_trash(root, false, false);
+        let placed = replace_original(&original, &export, Some(&captions), &trash).unwrap();
+        assert_eq!(placed, Replaced { path: original.clone(), captions_path: Some(root.join("Take.srt")) });
+        assert_eq!(std::fs::read(&original).unwrap(), b"smaller");
+        assert_eq!(std::fs::read(root.join("Trash/Take.mp4")).unwrap(), b"master");
+        assert!(!export.exists() && !captions.exists());
+        std::fs::remove_file(root.join("Take.srt")).unwrap();
+
+        let (original, export, captions) = setup();
+        let refused = replace_original(&original, &export, Some(&captions), &fake_trash(root, true, false));
+        assert!(refused.is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"master");
+        assert_eq!(std::fs::read(&export).unwrap(), b"smaller");
+
+        std::fs::write(&export, b"").unwrap();
+        let trash = fake_trash(root, false, false);
+        assert!(replace_original(&original, &export, None, &trash).is_err(), "an empty export is not finished");
+        assert!(replace_original(&original, &root.join("gone.mp4"), None, &trash).is_err());
+        assert!(replace_original(&original, &original, None, &trash).is_err());
+        assert!(trash.moved.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(&original).unwrap(), b"master");
+
+        let (original, export, captions) = setup();
+        let placed = replace_original(&original, &export, Some(&captions), &fake_trash(root, false, true)).unwrap();
+        assert_eq!(placed, Replaced { path: export.clone(), captions_path: Some(captions.clone()) });
+        assert_eq!(std::fs::read(&original).unwrap(), b"someone else's");
+        assert_eq!(std::fs::read(&export).unwrap(), b"smaller");
+        assert_eq!(std::fs::read(root.join("Trash/Take.mp4")).unwrap(), b"master");
+
+        let (original, _, _) = setup();
+        let elsewhere = root.join("Elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let away = elsewhere.join("Take.mp4");
+        std::fs::write(&away, b"smaller").unwrap();
+        let placed = replace_original(&original, &away, None, &fake_trash(root, false, false)).unwrap();
+        assert_eq!(placed.path, away);
+        assert!(!original.exists() && away.exists());
+        assert_eq!(std::fs::read(root.join("Trash/Take.mp4")).unwrap(), b"master");
     }
 }

@@ -762,6 +762,31 @@ impl HistoryStore {
         )
     }
 
+    /// Points a recording's entry at the file that took the recording's place (a saved export
+    /// that replaced it), with that file's length, size and bytes. The old file is the user's and
+    /// is not touched here; the thumbnail stays until a new one is set.
+    pub fn set_recording_file(
+        &self,
+        id: &EntryId,
+        path: &Path,
+        duration_ms: u64,
+        size: PixelSize,
+        file_bytes: u64,
+    ) -> Result<Entry> {
+        self.update(
+            id,
+            "UPDATE entries SET saved_path = ?2, duration_ms = ?3, width = ?4, height = ?5, file_bytes = ?6
+             WHERE id = ?1 AND kind = 'recording'",
+            &[
+                &path.to_string_lossy().into_owned(),
+                &(duration_ms as i64),
+                &size.width,
+                &size.height,
+                &(file_bytes as i64),
+            ],
+        )
+    }
+
     /// Adds the next frame of a series: a file that is already on disk in the series' folder
     /// (the crash invariant), or a skipped frame without one. The counts, the bytes and the span
     /// of the entry change in the same transaction. `NotFound` means the series was deleted

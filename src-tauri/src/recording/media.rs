@@ -15,8 +15,8 @@ use glimpsfy_capture::{ImageEncoding, PhysicalSize};
 use glimpsfy_record::captions::Caption;
 use glimpsfy_record::export::Subtitles;
 use glimpsfy_record::{
-    ExportCaptions, ExportFormat, ExportOptions, ExportPurpose, ExportResult, MediaInfo, RecordingId, RecordingResult,
-    TrackInfo, TrackKind, TrimRange, VideoCodec,
+    ExportCaptions, ExportFormat, ExportOptions, ExportPurpose, ExportResult, MediaInfo, Original, RecordingId,
+    RecordingResult, TrackInfo, TrackKind, TrimRange, VideoCodec,
 };
 use serde::{Deserialize, Serialize};
 use tauri::http::{header, Request, Response, StatusCode};
@@ -159,10 +159,17 @@ fn info(app: &AppHandle, known: &Known, format: StartFormat) -> RecordingInfo {
 }
 
 /// The recording id a history entry opens under: its own id with a prefix, so it never meets a
-/// take's id and passes [`RecordingId::is_well_formed`].
-fn entry_recording_id(entry_id: &str) -> RecordingId {
-    let clean: String = entry_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(60).collect();
-    RecordingId(format!("h-{clean}"))
+/// take's id and passes [`RecordingId::is_well_formed`], and the file's modification time, so a
+/// file that took the recording's place never shows frames a page cached for the old one.
+fn entry_recording_id(entry_id: &str, path: &Path) -> RecordingId {
+    let clean: String = entry_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
+    let modified = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    RecordingId(format!("h-{clean}-{modified:x}"))
 }
 
 /// A history entry of kind recording, described from its file (or from the entry when the file
@@ -179,22 +186,28 @@ fn from_entry(app: &AppHandle, entry_id: &str) -> CommandResult<Known> {
         .filter(|p| p.is_file())
         .map(Path::to_path_buf)
         .ok_or_else(|| CommandError::not_found("the recording's file is missing, so it cannot be trimmed"))?;
-    let id = entry_recording_id(entry_id);
+    let id = entry_recording_id(entry_id, &path);
     let read = glimpsfy_record::platform::inspect(&path).ok();
-    let result = describe(id, path, read.as_ref(), &entry);
+    let known = Fallback {
+        size: entry.size.map(|s| PhysicalSize { width: s.width, height: s.height }),
+        duration_ms: entry.duration_ms,
+        file_bytes: entry.file_bytes,
+        created_at_ms: entry.created_at_ms,
+    };
+    let result = describe(id, path, read.as_ref(), &known);
     Ok(Known { result, entry_id: Some(entry_id.to_string()) })
 }
 
-fn describe(
-    id: RecordingId,
-    path: PathBuf,
-    info: Option<&MediaInfo>,
-    entry: &glimpsfy_history::Entry,
-) -> RecordingResult {
-    let size = info
-        .map(|i| i.size)
-        .or_else(|| entry.size.map(|s| PhysicalSize { width: s.width, height: s.height }))
-        .unwrap_or_default();
+/// What is known of a recording before its file is read, for what the file cannot tell.
+struct Fallback {
+    size: Option<PhysicalSize>,
+    duration_ms: Option<u64>,
+    file_bytes: Option<u64>,
+    created_at_ms: i64,
+}
+
+fn describe(id: RecordingId, path: PathBuf, info: Option<&MediaInfo>, known: &Fallback) -> RecordingResult {
+    let size = info.map(|i| i.size).or(known.size).unwrap_or_default();
     let codec = match info.map(|i| i.video_codec.as_str()) {
         Some("hvc1" | "hev1") => VideoCodec::Hevc,
         _ => VideoCodec::H264,
@@ -206,13 +219,13 @@ fn describe(
     }
     RecordingResult {
         id,
-        duration_ms: info.map(|i| i.duration_ms).or(entry.duration_ms).unwrap_or(0),
+        duration_ms: info.map(|i| i.duration_ms).or(known.duration_ms).unwrap_or(0),
         size,
-        file_bytes: std::fs::metadata(&path).map(|m| m.len()).or(entry.file_bytes.ok_or(())).unwrap_or(0),
+        file_bytes: std::fs::metadata(&path).map(|m| m.len()).or(known.file_bytes.ok_or(())).unwrap_or(0),
         tracks,
         codec,
         fps: info.map(|i| i.fps.round() as u32).unwrap_or(0),
-        created_at_ms: entry.created_at_ms,
+        created_at_ms: known.created_at_ms,
         stopped_because: None,
         path,
     }
@@ -373,7 +386,7 @@ fn run_export(
     };
     let build = |kept: &[TrimRange]| transcript.as_ref().map(|t| captions_of(t, kept)).unwrap_or_default();
     let subtitles = transcript.as_ref().map(|t| Subtitles { language: &t.language, captions: &build });
-    let result = glimpsfy_record::export::export_with(
+    let mut result = glimpsfy_record::export::export_with(
         &known.result.id,
         &known.result.path,
         options,
@@ -385,7 +398,66 @@ fn run_export(
     if options.purpose == ExportPurpose::Copy {
         copy_file(&result.path)?;
     }
+    let replaces = options.replace_original
+        && options.purpose == ExportPurpose::Save
+        && matches!(options.format, ExportFormat::Mp4 { .. });
+    if replaces {
+        result.original = replace(app, known, &mut result);
+    }
     Ok(result)
+}
+
+/// Lets a saved MP4 take the place of the recording it was made from
+/// (`ExportOptions::replace_original`): the recording goes to the Trash once the file is
+/// complete, the file takes the recording's name, and the history entry, the trim window and the
+/// transcript follow the new file. When the Trash refuses, both files stay.
+fn replace(app: &AppHandle, known: &Known, result: &mut ExportResult) -> Original {
+    let placed = match glimpsfy_record::files::replace_original(
+        &known.result.path,
+        &result.path,
+        result.captions_path.as_deref(),
+        &glimpsfy_record::files::SystemTrash,
+    ) {
+        Ok(placed) => placed,
+        Err(error) => {
+            crate::trace::log(format!("[glimpsfy] the recording stayed next to its export: {error}"));
+            return Original::Stayed;
+        }
+    };
+    result.path = placed.path;
+    result.captions_path = placed.captions_path;
+    // A new id: the pages cache frames and the waveform by URL, and the URL holds the id.
+    let read = glimpsfy_record::platform::inspect(&result.path).ok();
+    let before = Fallback {
+        size: Some(result.size),
+        duration_ms: Some(result.duration_ms),
+        file_bytes: Some(result.file_bytes),
+        created_at_ms: known.result.created_at_ms,
+    };
+    let reopened = Known {
+        result: describe(RecordingId::new(), result.path.clone(), read.as_ref(), &before),
+        entry_id: known.entry_id.clone(),
+    };
+    if let Some(entry) = &known.entry_id {
+        let r = &reopened.result;
+        let size = glimpsfy_history::PixelSize { width: r.size.width, height: r.size.height };
+        let id = glimpsfy_history::EntryId(entry.clone());
+        if let Err(error) =
+            crate::commands::history::recording_replaced(app, &id, &r.path, r.duration_ms, size, r.file_bytes)
+        {
+            crate::trace::log(format!("[glimpsfy] the history entry kept the old recording: {}", error.message));
+        }
+    }
+    // The text was read from the old file; the new one is read again when the panel asks.
+    super::transcript::forget(app, known);
+    let lib = library(app);
+    lib.forget(&known.result.id.0);
+    lib.remember(reopened.result.clone(), reopened.entry_id.clone());
+    let showing = lib.current().filter(|c| c.result.id == known.result.id);
+    if let Some(showing) = showing {
+        *lock(&lib.current) = Some(info(app, &reopened, showing.start_format));
+    }
+    Original::Replaced { reopen_as: reopened.result.id }
 }
 
 /// The captions of a file that holds the `kept` parts of the recording `transcript` was read from.
@@ -424,7 +496,9 @@ fn report(app: &AppHandle, known: &Known, options: &ExportOptions, outcome: &Com
                 ExportFormat::Mp4 { .. } => "mp4",
                 ExportFormat::Gif { .. } => "gif",
             });
-            saved.thumbnail = super::thumbnail(&known.result.path);
+            let shown =
+                if matches!(done.original, Original::Replaced { .. }) { &done.path } else { &known.result.path };
+            saved.thumbnail = super::thumbnail(shown);
             toast(app, None, saved);
         }
         Ok(_) => {}

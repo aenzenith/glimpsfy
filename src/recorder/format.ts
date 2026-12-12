@@ -37,6 +37,11 @@ export function approxSize(bytes: number): string {
   return `≈ ${n(bytes / 1e9, 1)} GB`;
 }
 
+/** "576 MB" for a file whose size is known, not estimated. */
+export function fileSize(bytes: number): string {
+  return approxSize(bytes).replace(/^≈\s*/, "");
+}
+
 /** "Today at 14:32", "Yesterday at 9:05" or "12 Nov 2026 14:32". */
 export function createdAt(ms: number, now = Date.now()): string {
   const day = (v: number) => {

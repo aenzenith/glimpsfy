@@ -472,6 +472,10 @@ pub struct ExportOptions {
     /// room for a second one.
     #[serde(default)]
     pub captions: ExportCaptions,
+    /// Lets a saved MP4 take the recording's place: once the file is complete, the app moves the
+    /// recording to the Trash and gives the file its name. A copy, an upload and a GIF ignore it.
+    #[serde(default)]
+    pub replace_original: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -496,6 +500,26 @@ pub struct ExportResult {
     /// parts hold speech.
     #[serde(default)]
     pub captions_path: Option<PathBuf>,
+    /// What became of the recording itself, which only `ExportOptions::replace_original` changes.
+    #[serde(default)]
+    pub original: Original,
+}
+
+/// What a save that was to take the recording's place did with the recording.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Original {
+    /// The recording stayed where it was, because the export did not ask to replace it.
+    #[default]
+    Kept,
+    /// The recording went to the Trash and the file took its place. The app opens the file under
+    /// `reopen_as` from then on, so nothing cached for the old file is shown for it.
+    Replaced {
+        #[serde(rename = "reopenAs")]
+        reopen_as: RecordingId,
+    },
+    /// The recording could not go to the Trash, so both files stay where they are.
+    Stayed,
 }
 
 /// How a microphone or a camera is connected.

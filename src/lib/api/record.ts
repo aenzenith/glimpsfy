@@ -152,6 +152,9 @@ export type ExportOptions = {
   /** An SRT or VTT file is written only when the MP4 is saved; a copy or an upload carries
    * only the track. */
   captions: ExportCaptions;
+  /** A saved MP4 takes the recording's place: once the file is complete, the recording moves to
+   * the Trash and the file takes its name. A copy, an upload and a GIF ignore it. */
+  replaceOriginal: boolean;
 };
 
 export type ExportResult = {
@@ -169,7 +172,13 @@ export type ExportResult = {
   /** The SRT or VTT file written next to the MP4, when one was asked for and the file holds
    * speech. */
   captionsPath: string | null;
+  /** What became of the recording itself, which only `replaceOriginal` changes. */
+  original: ExportOriginal;
 };
+
+/** `replaced`: the recording went to the Trash and the file took its place, and the trim window
+ * opens it under `reopenAs`. `stayed`: the Trash refused, so both files stay. */
+export type ExportOriginal = { kind: "kept" } | { kind: "replaced"; reopenAs: RecordingId } | { kind: "stayed" };
 
 export type ExportProgress = {
   recordingId: RecordingId;

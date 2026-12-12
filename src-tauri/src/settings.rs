@@ -829,6 +829,9 @@ pub struct Recording {
     pub silence_threshold_ms: u32,
     /// Whether Shorten leaves 0.3 s of a long silence (`true`) or cuts it whole.
     pub silence_shorten: bool,
+    /// Whether the trim window's Save moves the recording to the Trash and puts the saved MP4
+    /// in its place (the "Delete the original" box, which keeps its last state).
+    pub replace_original: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -864,6 +867,7 @@ impl Default for Recording {
             transcript_language: "auto".into(),
             silence_threshold_ms: 1000,
             silence_shorten: true,
+            replace_original: false,
             extra: Map::new(),
         }
     }

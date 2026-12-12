@@ -253,6 +253,7 @@ pub fn export_with(
         trim,
         kept,
         captions_path,
+        original: crate::Original::Kept,
     })
 }
 
@@ -600,13 +601,23 @@ fn write_gif(
 }
 
 /// The file name an export of `recording` takes in `folder` for `format`, before a free name
-/// is picked.
+/// is picked. A trimmed file is "… (trimmed)". A whole MP4 next to its recording is
+/// "… (exported)", because the recording's own name is taken and a bare "… 2" would not say
+/// which file is the copy.
 pub fn wanted_path(folder: &Path, recording: &Path, format: &ExportFormat, trimmed: bool) -> PathBuf {
     let stem = recording.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Recording".into());
-    let stem = if trimmed { format!("{stem} (trimmed)") } else { stem };
     let ext = match format {
         ExportFormat::Mp4 { .. } => "mp4",
         ExportFormat::Gif { .. } => "gif",
+    };
+    let same_name = recording.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        && recording.parent().is_some_and(|parent| files::same_folder(parent, folder));
+    let stem = if trimmed {
+        format!("{stem} (trimmed)")
+    } else if same_name {
+        format!("{stem} (exported)")
+    } else {
+        stem
     };
     folder.join(format!("{stem}.{ext}"))
 }

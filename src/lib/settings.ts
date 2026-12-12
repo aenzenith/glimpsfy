@@ -223,6 +223,9 @@ export type Recording = Extra & {
   silenceThresholdMs: number;
   /** Whether "Shorten" leaves 0.3 s of a long silence (true) or cuts it whole (false). */
   silenceShorten: boolean;
+  /** Whether the trim window's Save moves the recording to the Trash and puts the saved MP4 in
+   * its place (the "Delete the original" box, which keeps its last state). */
+  replaceOriginal: boolean;
 };
 
 export type OcrEngineChoice = "system" | "ppOcr";

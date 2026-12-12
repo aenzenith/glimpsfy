@@ -8,6 +8,11 @@
 // because the export runs on in the core. Discard (⌘⌫) asks, then moves the take to the Trash and
 // closes the window. A new recording (`record://trim`) replaces the one on show.
 //
+// "Delete the original" (it keeps its last state in Settings) lets a saved MP4 take the
+// recording's place: the core moves the recording to the Trash once the file is complete, and the
+// window opens the new file. After a save the footer says where the file went, with Show in
+// Finder, until the next change; the folder's name in the footer opens the folder.
+//
 // The Text panel on the left (design row 22, Y1) cuts the recording by its speech. The window owns
 // the cuts: it keeps them with the undo stack (⌘Z, ⇧⌘Z), saves them with the transcript, plays
 // past them (Space skips what was cut, as the file will) and hands them to the export; the
@@ -25,6 +30,7 @@ import {
   onRecordTrim,
   record_export,
   record_export_cancel,
+  record_info,
   record_trash,
   record_trim_current,
   recordingFrameUrl,
@@ -34,7 +40,8 @@ import {
   type RecordingInfo,
   type TrimRange,
 } from "../lib/api/record";
-import { settings_get } from "../lib/api/settings";
+import { output_reveal } from "../lib/api/output";
+import { settings_get, settings_set } from "../lib/api/settings";
 import { transcript_save_cuts } from "../lib/api/transcript";
 import {
   onUploadDone,
@@ -47,7 +54,7 @@ import {
   type UploadFailed,
   type UploadId,
 } from "../lib/api/upload";
-import { window_open_settings } from "../lib/api/windows";
+import { app_open_folder, window_open_settings } from "../lib/api/windows";
 import { t, tp } from "../lib/i18n";
 import { uploadsAllowed } from "../lib/network";
 import { can, isMac } from "../lib/platform";
@@ -59,7 +66,7 @@ import { exportFormat, exportOptions, initialChoice, keptSources, MIN_KEPT_MS, t
 import { CutHistory, keptMs as keptOf, playableFrom, sameCuts } from "./cuts";
 import { estimateExport } from "./estimate";
 import ExportPanel from "./ExportPanel.vue";
-import { codeOf, createdAt, errorText, tenths, type ErrorPlace } from "./format";
+import { codeOf, createdAt, errorText, fileSize, tenths, type ErrorPlace } from "./format";
 import { clamp } from "./geometry";
 import Timeline from "./Timeline.vue";
 import Transcript from "./Transcript.vue";
@@ -113,6 +120,11 @@ const preparing = ref(false);
 const confirming = ref(false);
 const trashing = ref(false);
 const asking = shallowRef<ConsentInfo | null>(null);
+/** Save moves the recording to the Trash and puts the MP4 in its place (Settings keep it). */
+const replaceOriginal = ref(false);
+/** The last save, said in the footer while the panel and the trim are as they were for it. */
+type Saved = { tone: "ok" | "warn"; text: string; path: string; state: string };
+const saved = shallowRef<Saved | null>(null);
 
 type UploadView = { id: UploadId | null; name: string; sent: number; total: number; text: string | null };
 const upload = ref<UploadView | null>(null);
@@ -166,6 +178,28 @@ const videoBox = computed(() => {
     w = h * aspect.value;
   }
   return { width: `${Math.floor(w)}px`, height: `${Math.floor(h)}px` };
+});
+
+/** What the panel would export now; a saved file's line goes once this changes. */
+const exportState = computed(() =>
+  JSON.stringify([info.value?.result.id ?? null, { ...choice }, range.startMs, range.endMs, cuts.value]),
+);
+const savedLine = computed(() => (saved.value?.state === exportState.value ? saved.value : null));
+
+/** The footer's sentence about Save, around the folder's name, which opens the folder. */
+const saveHelp = computed(() => {
+  const i = info.value;
+  if (!i) return null;
+  if (choice.format !== "mp4" && replaceOriginal.value) return { before: t("record.export.replaceGif"), after: null };
+  // The name goes in as a mark, so each language puts it where its sentence needs it.
+  const mark = "\u0001";
+  const text =
+    choice.format === "mp4" && replaceOriginal.value
+      ? tp("record.export.replaceHelp", { folder: mark, size: fileSize(i.result.fileBytes) })
+      : t("record.export.saveTo", { folder: mark });
+  const at = text.indexOf(mark);
+  if (at < 0) return { before: text, after: null };
+  return { before: text.slice(0, at), after: text.slice(at + mark.length) };
 });
 
 const percent = (fraction: number) => t("record.export.percent", { n: Math.round(clamp(fraction, 0, 1) * 100) });
@@ -417,11 +451,15 @@ async function runExport(purpose: ExportPurpose): Promise<ExportResult | null> {
   problem.value = null;
   note.value = null;
   upload.value = null;
+  saved.value = null;
   video.value?.pause();
   const mine = ++token;
   job.value = { token: mine, recordingId: i.result.id, format: choice.format, fraction: 0, remainingMs: null, adopted: false };
   try {
-    return await record_export(i.result.id, exportOptions(choice, i, range, purpose, cuts.value, textReady.value));
+    return await record_export(
+      i.result.id,
+      exportOptions(choice, i, range, purpose, cuts.value, textReady.value, replaceOriginal.value),
+    );
   } catch (error) {
     if (info.value?.result.id === i.result.id) fail(error, "export");
     return null;
@@ -454,8 +492,47 @@ function cancelExport(): void {
   if (id) record_export_cancel(id).catch((error) => fail(error, "export"));
 }
 
-function save(): void {
-  void runExport("save");
+async function save(): Promise<void> {
+  const i = info.value;
+  const done = await runExport("save");
+  if (!i || !done || info.value?.result.id !== i.result.id) return;
+  // The recording went to the Trash and the file took its place: the window shows the new file.
+  if (done.original.kind === "replaced") {
+    try {
+      open(await record_info(done.original.reopenAs));
+    } catch (error) {
+      fail(error, "export");
+      return;
+    }
+  }
+  const size = fileSize(done.fileBytes);
+  const folder = done.path.split(/[\\/]/).slice(-2, -1)[0] ?? i.folderName;
+  const line: Record<typeof done.original.kind, Omit<Saved, "path" | "state">> = {
+    kept: { tone: "ok", text: t("record.export.saved", { size, folder }) },
+    replaced: { tone: "ok", text: tp("record.export.savedReplacing", { size }) },
+    stayed: { tone: "warn", text: tp("record.export.savedStayed", { size }) },
+  };
+  saved.value = { ...line[done.original.kind], path: done.path, state: exportState.value };
+}
+
+function reveal(path: string): void {
+  output_reveal(path).catch((error) => fail(error, "export"));
+}
+
+function openFolder(): void {
+  app_open_folder("recordings").catch((error) => fail(error, "export"));
+}
+
+/** The "Delete the original" box, kept in Settings › Recording; the settings are read fresh first
+ * so a change another window made in the meantime is kept. */
+async function setReplace(on: boolean): Promise<void> {
+  replaceOriginal.value = on;
+  try {
+    const now = await settings_get();
+    settings.value = (await settings_set({ ...now, recording: { ...now.recording, replaceOriginal: on } })).settings;
+  } catch (error) {
+    console.warn("The Delete the original choice was not saved.", error);
+  }
 }
 
 function copy(): void {
@@ -676,6 +753,7 @@ onMounted(async () => {
     stops.push(await onUploadDone((done) => rememberEnd(done.result.uploadId, done)));
     stops.push(await onUploadFailed((failed) => rememberEnd(failed.uploadId, failed)));
     settings.value = await settings_get().catch(() => null);
+    replaceOriginal.value = settings.value?.recording.replaceOriginal ?? false;
     const first = await record_trim_current();
     if (!heard && first) open(first);
   } catch (error) {
@@ -828,6 +906,15 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-else class="r-export-foot">
+            <label class="g-choice">
+              <input
+                type="checkbox"
+                class="g-checkbox"
+                :checked="choice.format === 'mp4' && replaceOriginal"
+                :disabled="choice.format !== 'mp4'"
+                @change="setReplace(($event.target as HTMLInputElement).checked)"
+              />{{ t("record.export.replace") }}
+            </label>
             <p v-if="result.stoppedBecause === 'diskFull'" class="g-help" data-tone="warn">
               <GIcon name="warning" :size="14" />{{ t("record.trim.diskFull") }}
             </p>
@@ -837,7 +924,17 @@ onUnmounted(() => {
               <button type="button" class="g-link r-link" @click="openUploadSettings">{{ t("record.upload.openSettings") }}</button>
             </p>
             <p v-else-if="uploadLine" class="g-help" role="status">{{ uploadLine }}</p>
-            <p v-else class="g-help">{{ t("record.export.saveTo", { folder: info.folderName }) }}</p>
+            <p v-else-if="savedLine" class="g-help" :data-tone="savedLine.tone" role="status">
+              <GIcon :name="savedLine.tone === 'ok' ? 'check' : 'warning'" :size="14" />{{ savedLine.text }}
+              <button type="button" class="g-link r-link" @click="reveal(savedLine.path)">{{ tp("toast.showInFinder") }}</button>
+            </p>
+            <p v-else-if="saveHelp" class="g-help">
+              {{ saveHelp.before
+              }}<template v-if="saveHelp.after !== null"
+                ><button type="button" class="g-link r-link r-folder" :title="tp('toast.showInFinder')" @click="openFolder">{{ info.folderName }}</button
+                >{{ saveHelp.after }}</template
+              >
+            </p>
             <div class="r-outputs">
               <TipWrap v-if="uploadsAllowed" :tip="t('record.export.uploadTip')" :caps="['⌘', 'U']" align="start">
                 <button type="button" class="g-button" :disabled="preparing" @click="startUpload">
@@ -923,5 +1020,6 @@ onUnmounted(() => {
 .r-progress-head { display: flex; justify-content: space-between; font: var(--type-title); color: var(--win-text); }
 .r-progress-head > span:last-child { font: var(--type-num); color: var(--win-text-2); }
 .r-link { display: inline; padding: 0; margin-left: 2px; font: inherit; }
+.r-link.r-folder { margin-left: 0; }
 .r-empty { flex: 1; justify-content: center; }
 </style>

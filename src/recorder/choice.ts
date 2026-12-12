@@ -120,6 +120,7 @@ export function exportOptions(
   purpose: ExportPurpose,
   cuts: readonly TrimRange[] = [],
   textReady = false,
+  replaceOriginal = false,
 ): ExportOptions {
   return {
     format: exportFormat(choice),
@@ -129,5 +130,7 @@ export function exportOptions(
     purpose,
     cuts: cutsWithin(cuts, range),
     captions: choice.format === "mp4" && textReady ? choice.captions : "none",
+    // Only a saved MP4 can stand in for the recording; a copy, an upload and a GIF never touch it.
+    replaceOriginal: replaceOriginal && purpose === "save" && choice.format === "mp4",
   };
 }

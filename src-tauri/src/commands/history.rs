@@ -430,6 +430,34 @@ pub fn record_capture(app: &AppHandle, handoff: CaptureHandoff) -> CommandResult
     Ok(Some(entry))
 }
 
+/// Points a recording's entry at the saved export that took the recording's place, and makes
+/// its thumbnail again from the new file, whose first frame a trim moved. Call it from a
+/// blocking thread only.
+pub fn recording_replaced(
+    app: &AppHandle,
+    id: &EntryId,
+    path: &Path,
+    duration_ms: u64,
+    size: PixelSize,
+    bytes: u64,
+) -> CommandResult<()> {
+    let store = store(app)?;
+    let entry = store.set_recording_file(id, path, duration_ms, size, bytes)?;
+    changed(app, HistoryChanged::Updated { entry: light(entry) });
+    let thumbnail = glimpsfy_record::platform::frame_at(path, 0, 720)
+        .map_err(|e| e.to_string())
+        .and_then(|frame| {
+            glimpsfy_history::thumbnail::from_srgb_rgba(frame.size.width, frame.size.height, &frame.to_rgba())
+                .map_err(|e| e.to_string())
+        })
+        .and_then(|thumbnail| store.set_thumbnail(id, &thumbnail).map_err(|e| e.to_string()));
+    match thumbnail {
+        Ok(entry) => changed(app, HistoryChanged::Updated { entry: light(entry) }),
+        Err(error) => trace::log(format!("[glimpsfy] history: no new thumbnail for {id}: {error}")),
+    }
+    Ok(())
+}
+
 /// The entries of the last captures, by capture id, so a toast's Send finds the history's copy of
 /// the capture it reports (`send::resolve_file`). The hand-off arrives a moment after the toast,
 /// so [`entry_of_capture`] waits for it.
