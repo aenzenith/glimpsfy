@@ -174,24 +174,33 @@ impl MacBackend {
         }
     }
 
-    /// Whether the displays can be taken with the rectangle capture: it needs macOS 15.2, it
-    /// never draws the pointer, and it cannot leave windows out, so it is used only while none
-    /// of Glimpsfy's windows shows on screen (the warm overlays are on screen but fully clear)
-    /// and never for a clean desktop.
-    fn rect_capture_fits(&self, displays: &[DisplayId], options: &CaptureOptions) -> bool {
+    /// Which of `displays` can be taken with the rectangle capture: it needs macOS 15.2, it
+    /// never draws the pointer, and it cannot leave windows out, so it is used only for a display
+    /// that none of Glimpsfy's windows shows on (the warm overlays are on screen but fully clear)
+    /// and never for a clean desktop. The decision is made per display: an editor or a pin left
+    /// open on one display used to send every display down the filter, about 45 ms slower each.
+    fn rect_displays(&self, displays: &[DisplayId], described: &[Display], options: &CaptureOptions) -> Vec<DisplayId> {
         if options.shows_cursor || options.clean_desktop || !rect_capture_available() {
-            return false;
+            return Vec::new();
         }
-        // A rectangle comes in 8 bits with the highlights clipped; HDR content needs the filter.
-        if displays.iter().any(|d| super::macos_hdr::headroom(d.0).is_some()) {
-            return false;
-        }
-        let refused = self.rect_refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if displays.iter().any(|d| refused.contains(&d.0)) {
-            return false;
-        }
-        drop(refused);
-        !options.exclude_own_windows || !own_window_showing()
+        let own = if options.exclude_own_windows { own_windows_showing() } else { Some(Vec::new()) };
+        // A window list that could not be read might hide an own window anywhere.
+        let Some(own) = own else {
+            return Vec::new();
+        };
+        let refused = self.rect_refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        displays
+            .iter()
+            .copied()
+            // A rectangle comes in 8 bits with the highlights clipped; HDR content needs the filter.
+            .filter(|d| super::macos_hdr::headroom(d.0).is_none() && !refused.contains(&d.0))
+            .filter(|d| {
+                described
+                    .iter()
+                    .find(|info| info.id == *d)
+                    .is_some_and(|info| !own.iter().any(|window| window.intersection(&info.frame).is_some()))
+            })
+            .collect()
     }
 
     /// The screens' names, read on the main thread once per display layout.
@@ -330,11 +339,19 @@ impl MacBackend {
             return Err(CaptureError::PermissionDenied);
         }
         let described = self.displays()?;
-        if self.rect_capture_fits(displays, options) {
+        let rects = self.rect_displays(displays, &described, options);
+        let mut taken = Vec::new();
+        let mut filtered: Vec<DisplayId> = displays.to_vec();
+        if !rects.is_empty() {
             let started = Instant::now();
-            report.path = CapturePath::Rect;
-            match capture_rects(displays, &described, deadline, &mut report.frames) {
-                Ok(frames) => return Ok(frames),
+            let all = rects.len() == displays.len();
+            report.path = if all { CapturePath::Rect } else { CapturePath::RectAndFiltered };
+            match capture_rects(&rects, &described, deadline, &mut report.frames) {
+                Ok(frames) if all => return Ok(frames),
+                Ok(frames) => {
+                    filtered.retain(|d| !rects.contains(d));
+                    taken = frames;
+                }
                 // The filtered capture would wait in the same queue, behind the requests just
                 // made, so a late answer ends the capture instead of starting another one.
                 Err(RectFailure::TimedOut) => return Err(deadline.timed_out()),
@@ -347,6 +364,26 @@ impl MacBackend {
                     report.frames.iter_mut().for_each(|(_, arrived)| *arrived = None);
                 }
             }
+        }
+        let mut frames = self.filtered_until(&filtered, &described, options, deadline, report)?;
+        frames.extend(taken);
+        // In the order the displays were asked for.
+        frames.sort_by_key(|(id, _)| displays.iter().position(|d| d == id));
+        Ok(frames)
+    }
+
+    /// Takes `displays` with a display filter that leaves Glimpsfy's own windows out (and, for a
+    /// clean desktop, the desktop's icons and notifications), until `deadline`.
+    fn filtered_until(
+        &self,
+        displays: &[DisplayId],
+        described: &[Display],
+        options: &CaptureOptions,
+        deadline: Deadline,
+        report: &mut CaptureReport,
+    ) -> Result<Vec<(DisplayId, Frame)>> {
+        if displays.is_empty() {
+            return Ok(Vec::new());
         }
         // First, so a fetch it needs leaves the fresh content in the cache for the displays.
         let Shared((desktop_apps, desktop_windows)) =
@@ -388,7 +425,9 @@ impl MacBackend {
         let mut frames: Vec<Option<Frame>> = displays.iter().map(|_| None).collect();
         for _ in 0..displays.len() {
             let (index, frame) = deadline.wait(&rx)?;
-            report.frames[index].1 = Some(requested.elapsed());
+            if let Some((_, arrived)) = report.frames.iter_mut().find(|(id, _)| *id == displays[index]) {
+                *arrived = Some(requested.elapsed());
+            }
             let (frame, tone_mapped) = frame?;
             if let Some(headroom) = tone_mapped {
                 report.tone_mapped = Some(report.tone_mapped.map_or(headroom, |kept| kept.max(headroom)));
@@ -877,20 +916,34 @@ fn finder_window_unlisted(content: &SCShareableContent) -> bool {
     shown.iter().any(|id| !listed.contains(id))
 }
 
-/// Whether one of Glimpsfy's windows is on screen and not fully clear (a toast, a pin, the
-/// settings). The window list costs about a millisecond once the process has read it before.
-fn own_window_showing() -> bool {
+/// Where Glimpsfy's windows are on screen and not fully clear (a toast, a pin, the settings), with
+/// room for their shadows, in the displays' global points; `None` when the window list could not
+/// be read. The window list
+/// costs about a millisecond once the process has read it before.
+fn own_windows_showing() -> Option<Vec<LogicalRect>> {
     let flags = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    let Some(list) = CGWindowListCopyWindowInfo(flags, kCGNullWindowID) else {
-        return true;
-    };
+    let list = CGWindowListCopyWindowInfo(flags, kCGNullWindowID)?;
     // SAFETY: a CFArray of CFDictionary is toll-free bridged to NSArray of NSDictionary.
     let list: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe { &*(CFRetained::as_ptr(&list).as_ptr().cast()) };
     let own = std::process::id() as i32;
-    list.iter().any(|dict| {
-        number(&dict, unsafe { kCGWindowOwnerPID }).is_some_and(|n| n.as_i32() == own)
-            && number(&dict, unsafe { kCGWindowAlpha }).map_or(1.0, |n| n.as_f64()) > 0.0
-    })
+    let mut shown = Vec::new();
+    for dict in list.iter() {
+        let mine = number(&dict, unsafe { kCGWindowOwnerPID }).is_some_and(|n| n.as_i32() == own)
+            && number(&dict, unsafe { kCGWindowAlpha }).map_or(1.0, |n| n.as_f64()) > 0.0;
+        if mine {
+            // A window whose place cannot be read could be on any display.
+            let bounds = rect(&dict, unsafe { kCGWindowBounds })?;
+            // The bounds leave the shadow out, which reaches onto a neighbouring display when the
+            // window stands at its edge.
+            shown.push(LogicalRect::new(
+                bounds.origin.x - SHADOW_MARGIN,
+                bounds.origin.y - SHADOW_MARGIN,
+                bounds.size.width + 2.0 * SHADOW_MARGIN,
+                bounds.size.height + 2.0 * SHADOW_MARGIN,
+            ));
+        }
+    }
+    Some(shown)
 }
 
 /// Why the rectangle capture gave up.
@@ -953,7 +1006,7 @@ fn capture_rects(
             Err(CaptureError::Timeout(_)) => return Err(RectFailure::TimedOut),
             Err(_) => return Err(RectFailure::Refused(None)),
         };
-        if let Some((_, arrived)) = arrivals.get_mut(index) {
+        if let Some((_, arrived)) = arrivals.iter_mut().find(|(id, _)| *id == displays[index]) {
             *arrived = Some(requested.elapsed());
         }
         frames[index] = Some(frame?);

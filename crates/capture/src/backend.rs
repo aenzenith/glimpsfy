@@ -88,6 +88,8 @@ pub enum CapturePath {
     Filtered,
     /// The rectangles were refused, so the displays were taken with the filter after all.
     RectThenFiltered,
+    /// Rectangles of the displays no Glimpsfy window shows on, the filter for the others.
+    RectAndFiltered,
     /// One window on its own.
     Window,
 }
@@ -98,6 +100,7 @@ impl CapturePath {
             CapturePath::Rect => "rect",
             CapturePath::Filtered => "filtered",
             CapturePath::RectThenFiltered => "rect refused, then filtered",
+            CapturePath::RectAndFiltered => "rect and filtered",
             CapturePath::Window => "window",
         }
     }
