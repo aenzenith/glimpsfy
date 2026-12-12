@@ -77,15 +77,16 @@ pub struct Frame {
 }
 
 /// How hard the PNG encoder works. `Fast` suits the clipboard, `Balanced` suits files, and
-/// `Optimised` suits a file that is written once and kept, where a save that takes a second or two
-/// longer is worth a smaller file.
+/// `Optimised` suits a file that is written once and kept, where a save that takes a few tenths of
+/// a second longer is worth a smaller file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PngEffort {
     Fastest,
     Fast,
     Balanced,
-    /// `Balanced`, then compressed again by oxipng within [`crate::encode::PNG_OPTIMISE_BUDGET`]
-    /// ([`crate::encode::optimise_png`]); the pixels and the colour chunks stay as they are.
+    /// `Balanced`, then compressed again by oxipng and zlib within
+    /// [`crate::encode::PNG_OPTIMISE_BUDGET`] ([`crate::encode::optimise_png`]); the pixels and the
+    /// colour chunks stay as they are.
     Optimised,
 }
 

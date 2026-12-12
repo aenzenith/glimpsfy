@@ -92,6 +92,14 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.libdeflate-sys]
 opt-level = 3
+# The same save then deflates its data again with zlib-rs on every core
+# (`encode::deflate_in_pieces`).
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
 # The QR and barcode search outside macOS (`crates/ocr/src/barcodes.rs`) takes 406 ms for a
 # full-HD screen unoptimised and 37 ms optimised.
 [profile.dev.package.rxing]

@@ -15,31 +15,28 @@
 //! with its shadow) is composited over the background colour first.
 //!
 //! **Smaller PNGs.** A file written once and kept (`PngEffort::Optimised`) goes through oxipng
-//! after the balanced encoder: its filters are chosen again and the data is deflated by
-//! libdeflate. Nothing that shows is touched: the pixels, `iCCP` (recompressed, the same
-//! profile), `sRGB`, `pHYs` and `cICP` stay.
+//! after the balanced encoder, which chooses its reductions and filters again, and its data is
+//! then deflated again by zlib on every core ([`deflate_in_pieces`]). Nothing that shows is
+//! touched: the pixels, `iCCP` (recompressed, the same profile), `sRGB`, `pHYs` and `cICP` stay.
 
+use std::io::Read;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
+
+use rayon::prelude::*;
 
 use crate::error::{CaptureError, Result};
 use crate::frame::{Frame, PixelFormat, PngEffort};
 
 /// What a smaller PNG may take in all, from the balanced encoder to the end of the second pass.
-/// oxipng's last deflate pass cannot be stopped once it runs, so [`optimise_png`] picks a level
-/// that fits and stops waiting when the time is up.
+/// A deflate pass cannot be stopped once it runs, so [`optimise_png`] stops waiting when the time
+/// is up and writes the balanced PNG.
 pub const PNG_OPTIMISE_BUDGET: Duration = Duration::from_millis(2500);
 
-/// The libdeflate levels of the second pass, best first, each with how many times the balanced
-/// encoder's own time it may take. The balanced encoder deflates the same pixels, so its time says
-/// how slow this image is on this machine at this moment: on screenshots from 2 to 15 megapixels
-/// on an M4 Pro, level 10 took at most 3.8 times as long, filter trials included, and level 8 at
-/// most 1.5 times.
-const PNG_LEVELS: [(u8, f64); 2] = [(10, 4.0), (8, 1.6)];
-
-/// The balanced encoder's time per byte of a fast PNG of the same pixels, at its slowest on the
-/// same screenshots (97 ns): the estimate for a PNG that was not just encoded, such as a pin's.
-const PNG_ENCODE_NS_PER_BYTE: u64 = 100;
+/// How many bytes of filtered rows one core deflates on its own ([`deflate_in_pieces`]). Each piece
+/// starts with an empty window, which costs well under one percent at this size, and a 5K screen
+/// splits into about forty of them.
+const PNG_PIECE: usize = 1 << 20;
 
 /// JPEG stores its dimensions in 16 bits.
 const JPEG_MAX_SIDE: u32 = u16::MAX as u32;
@@ -140,25 +137,26 @@ impl Frame {
     }
 }
 
-/// `png` compressed again by oxipng, with the same pixels and colour chunks in fewer bytes, within
+/// `png` compressed again, with the same pixels and colour chunks in fewer bytes, within
 /// [`PNG_OPTIMISE_BUDGET`]. `encoded_in` is how long the balanced encoder took to make `png`, which
-/// the budget already spent; without it (a PNG made earlier) the time is estimated from the size.
-/// It answers `png` itself when no level fits the time left, when oxipng fails, finds nothing
-/// smaller or is still at work when the time is up, so the caller always has a file to write.
+/// the budget already spent. It answers `png` itself when oxipng fails, nothing comes out smaller
+/// or the pass is still at work when the time is up, so the caller always has a file to write.
+///
+/// oxipng chooses the reductions (a palette for a flat image) and the filters, at libdeflate's
+/// first level because the choice does not depend on the level, and [`deflate_in_pieces`] then
+/// deflates the data again on every core. On screenshots from 6 to 15 megapixels on an M4 Pro this
+/// took between a quarter and a half of the time of oxipng's own last pass at level 10, for files
+/// 0 to 6 % larger than that pass made: a 5K screen of windows in 0.27 s instead of 0.93 s.
 pub fn optimise_png(png: Vec<u8>, encoded_in: Option<Duration>) -> Vec<u8> {
-    let probe = encoded_in.unwrap_or_else(|| Duration::from_nanos(png.len() as u64 * PNG_ENCODE_NS_PER_BYTE));
     let left = PNG_OPTIMISE_BUDGET.saturating_sub(encoded_in.unwrap_or_default());
-    // A small capture, where most of the gain is, gets level 10; a 5K screen of windows gets 10
-    // or 8; one full of photographs, which loses only a few percent anyway, keeps its PNG.
-    let Some(level) = PNG_LEVELS.iter().find(|(_, times)| probe.mul_f64(*times) <= left).map(|(level, _)| *level)
-    else {
+    if left.is_zero() {
         return png;
-    };
+    }
     // Preset 1 weighs the None and Bigrams filters, the two that win on screenshots; preset 2's
-    // four filters and level 11 took a 5K screen of windows to 2.6 s for one percent more.
+    // four filters took a 5K screen of windows much longer for one percent more.
     let mut options = oxipng::Options::from_preset(1);
-    options.deflater = oxipng::Deflater::Libdeflater { compression: level };
-    // No new trial starts in the second half, which the chosen filter's last pass needs.
+    options.deflater = oxipng::Deflater::Libdeflater { compression: 1 };
+    // No new trial starts in the second half, which the last deflate needs.
     options.timeout = Some(left / 2);
     // The colour chunks say how the pixels look and pHYs how large they are, so none is stripped.
     options.strip = oxipng::StripChunks::None;
@@ -173,17 +171,123 @@ pub fn optimise_png(png: Vec<u8>, encoded_in: Option<Duration>) -> Vec<u8> {
     let png = Arc::new(png);
     let (done, result) = mpsc::channel();
     let input = Arc::clone(&png);
-    let started = std::thread::Builder::new()
-        .name("glimpsfy-png".into())
-        .spawn(move || drop(done.send(oxipng::optimize_from_memory(&input, &options))));
+    let started = std::thread::Builder::new().name("glimpsfy-png".into()).spawn(move || {
+        let chosen = oxipng::optimize_from_memory(&input, &options).ok();
+        let deflated = chosen.as_deref().and_then(|chosen| deflate_in_pieces(chosen, PNG_PIECE));
+        let smallest = [chosen, deflated].into_iter().flatten().min_by_key(Vec::len);
+        drop(done.send(smallest));
+    });
     let smaller = match started {
-        Ok(_) => result.recv_timeout(left).ok().and_then(Result::ok),
+        Ok(_) => result.recv_timeout(left).ok().flatten(),
         Err(_) => None,
     };
     match smaller {
         Some(smaller) if smaller.len() < png.len() => smaller,
         _ => Arc::unwrap_or_clone(png),
     }
+}
+
+/// `png` with its image data deflated again by zlib at its best level, `piece` bytes of filtered
+/// rows at a time on every core, and every other chunk as it was. Each piece is a deflate stream
+/// of its own, and every piece but the last ends with a sync flush, which leaves it on a byte
+/// boundary without a final block, so the pieces join into the one zlib stream a PNG holds. `None`
+/// when `png` is not a PNG this can read.
+fn deflate_in_pieces(png: &[u8], piece: usize) -> Option<Vec<u8>> {
+    let chunks = png_chunks(png)?;
+    let mut stream = Vec::new();
+    for (kind, data) in &chunks {
+        if kind == b"IDAT" {
+            stream.extend_from_slice(data);
+        }
+    }
+    let mut rows = Vec::with_capacity(stream.len().saturating_mul(4));
+    flate2::read::ZlibDecoder::new(&stream[..]).read_to_end(&mut rows).ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    let piece = piece.max(1);
+    let parts = rows
+        .par_chunks(piece)
+        .enumerate()
+        .map(|(i, part)| deflate_piece(part, (i + 1) * piece >= rows.len()))
+        .collect::<Option<Vec<_>>>()?;
+    let mut checksum = simd_adler32::Adler32::new();
+    checksum.write(&rows);
+
+    // CMF 0x78 is deflate with a 32 KiB window, FLG 0xDA says the best level and makes the pair a
+    // multiple of 31.
+    let mut zlib = Vec::with_capacity(parts.iter().map(Vec::len).sum::<usize>() + 6);
+    zlib.extend_from_slice(&[0x78, 0xDA]);
+    for part in &parts {
+        zlib.extend_from_slice(part);
+    }
+    zlib.extend_from_slice(&checksum.finish().to_be_bytes());
+
+    let mut out = Vec::with_capacity(zlib.len() + png.len() - stream.len());
+    out.extend_from_slice(&png[..8]);
+    let mut written = false;
+    for (kind, data) in &chunks {
+        if kind != b"IDAT" {
+            write_chunk(&mut out, kind, data);
+        } else if !written {
+            written = true;
+            for data in zlib.chunks(i32::MAX as usize) {
+                write_chunk(&mut out, b"IDAT", data);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// One piece of [`deflate_in_pieces`]: raw deflate, ended by a sync flush, or finished when it is
+/// the last.
+fn deflate_piece(input: &[u8], last: bool) -> Option<Vec<u8>> {
+    let mut deflate = flate2::Compress::new(flate2::Compression::best(), false);
+    let flush = if last { flate2::FlushCompress::Finish } else { flate2::FlushCompress::Sync };
+    let mut out = Vec::with_capacity(input.len() / 2 + 64);
+    loop {
+        if out.capacity() - out.len() < 64 {
+            out.reserve(out.capacity().max(4096));
+        }
+        let read = deflate.total_in() as usize;
+        let status = deflate.compress_vec(&input[read..], &mut out, flush).ok()?;
+        // A flush is complete once a call leaves room in the output, as with zlib's own deflate.
+        let flushed = deflate.total_in() as usize == input.len() && out.len() < out.capacity();
+        match status {
+            flate2::Status::StreamEnd => return Some(out),
+            _ if !last && flushed => return Some(out),
+            flate2::Status::BufError if out.len() < out.capacity() => return None,
+            _ => {}
+        }
+    }
+}
+
+/// The chunks of a PNG after its signature, as their type and data, or `None` when one runs past
+/// the end.
+fn png_chunks(png: &[u8]) -> Option<Vec<([u8; 4], &[u8])>> {
+    if png.get(..8)? != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut chunks = Vec::new();
+    let mut at = 8;
+    while at < png.len() {
+        let length = u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?) as usize;
+        let kind: [u8; 4] = png.get(at + 4..at + 8)?.try_into().ok()?;
+        let data = png.get(at + 8..at.checked_add(8 + length)?)?;
+        chunks.push((kind, data));
+        at += 12 + length;
+    }
+    Some(chunks)
+}
+
+fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(kind);
+    crc.update(data);
+    out.extend_from_slice(&crc.finalize().to_be_bytes());
 }
 
 fn too_large(format: &str, max: u32, width: u32, height: u32) -> CaptureError {
@@ -314,18 +418,34 @@ mod tests {
                 optimised.len(),
                 balanced.len()
             );
-            let file = decode(&optimised);
-            assert!(file.rgba == frame.to_rgba(), "{name}: the pixels changed");
-            assert_eq!(
-                file.profile,
-                frame.color.icc_profile.as_deref().map(<[u8]>::to_vec),
-                "{name}: the profile changed"
-            );
-            let srgb = frame.color.icc_profile.is_none().then_some(png::SrgbRenderingIntent::Perceptual);
-            assert_eq!(file.srgb, srgb, "{name}: the sRGB chunk changed");
-            let per_metre = (144.0 / 0.0254_f64).round() as u32;
-            assert_eq!(file.dims, Some((per_metre, per_metre, true)), "{name}: the resolution changed");
+            // These images fit one piece of a 5K screen's forty; pieces of a few hundred bytes
+            // check the joins between them as well.
+            let pieces = deflate_in_pieces(&optimised, 333).unwrap();
+            check_file(name, &frame, &optimised);
+            check_file(&format!("{name}, in pieces"), &frame, &pieces);
         }
         assert!(palettes > 0, "no image became a palette PNG, so none checked that one keeps its profile");
+    }
+
+    /// The file shows `frame`'s pixels with its profile, its sRGB chunk and its resolution, and
+    /// its zlib stream ends with the right checksum, which the png crate does not check but
+    /// stricter readers do.
+    fn check_file(name: &str, frame: &Frame, bytes: &[u8]) {
+        let stream: Vec<u8> = png_chunks(bytes)
+            .unwrap()
+            .into_iter()
+            .filter(|(kind, _)| kind == b"IDAT")
+            .flat_map(|(_, data)| data.to_vec())
+            .collect();
+        let mut rows = Vec::new();
+        let read = flate2::read::ZlibDecoder::new(&stream[..]).read_to_end(&mut rows);
+        assert!(read.is_ok(), "{name}: the zlib stream does not read: {read:?}");
+        let file = decode(bytes);
+        assert!(file.rgba == frame.to_rgba(), "{name}: the pixels changed");
+        assert_eq!(file.profile, frame.color.icc_profile.as_deref().map(<[u8]>::to_vec), "{name}: the profile changed");
+        let srgb = frame.color.icc_profile.is_none().then_some(png::SrgbRenderingIntent::Perceptual);
+        assert_eq!(file.srgb, srgb, "{name}: the sRGB chunk changed");
+        let per_metre = (144.0 / 0.0254_f64).round() as u32;
+        assert_eq!(file.dims, Some((per_metre, per_metre, true)), "{name}: the resolution changed");
     }
 }
