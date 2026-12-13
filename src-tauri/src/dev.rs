@@ -34,6 +34,7 @@ pub struct DevOptions {
     pub autocapture: u32,
     pub autocapture_gap_ms: u64,
     pub autocapture_editor: bool,
+    #[cfg(target_os = "macos")]
     pub quiet: bool,
     /// `GLIMPSFY_HOME`: the folder a dev run keeps all of its data in.
     pub home: Option<PathBuf>,
@@ -41,6 +42,7 @@ pub struct DevOptions {
 
 /// The opacity of a shown window in a quiet run (`GLIMPSFY_QUIET`): above zero, so the window
 /// server composites it and WebKit draws it as a visible page, and too faint to get in the way.
+#[cfg(target_os = "macos")]
 pub const QUIET_ALPHA: f64 = 0.02;
 
 pub fn options() -> &'static DevOptions {
@@ -55,6 +57,7 @@ pub fn options() -> &'static DevOptions {
             autocapture: var("GLIMPSFY_AUTOCAPTURE").and_then(|v| v.parse().ok()).unwrap_or(0),
             autocapture_gap_ms: var("GLIMPSFY_AUTOCAPTURE_GAP_MS").and_then(|v| v.parse().ok()).unwrap_or(600),
             autocapture_editor: on("GLIMPSFY_AUTOCAPTURE_EDITOR"),
+            #[cfg(target_os = "macos")]
             quiet: on("GLIMPSFY_QUIET"),
             home: var("GLIMPSFY_HOME").filter(|v| !v.trim().is_empty()).map(PathBuf::from),
         }
