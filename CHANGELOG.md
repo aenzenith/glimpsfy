@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.0](https://github.com/aenzenith/glimpsfy/compare/v0.6.2...v0.7.0) (2026-12-13)
+
+
+### Features
+
+* **record:** Save in the trim window could replace the original recording ([d3ffb24](https://github.com/aenzenith/glimpsfy/commit/d3ffb24935f285d293f80730acea3adb55e6a5c0))
+* **settings:** the recordings and save folders could be opened in Finder ([eac5c3c](https://github.com/aenzenith/glimpsfy/commit/eac5c3c88527bd3a00f2d9bc999f20fb8c885925))
+
+
+### Performance
+
+* **annotate:** drawing or moving a blur no longer froze the editor ([d5c4709](https://github.com/aenzenith/glimpsfy/commit/d5c470969e52e5e04565b16d2056255df11e7758))
+* **capture:** an open Glimpsfy window slowed only its own display ([47d3b87](https://github.com/aenzenith/glimpsfy/commit/47d3b8700da6bd80b5483917ec0544e1edc9c20c))
+* **editor:** an image opened in the editor in 43 ms instead of 200 ms ([6d7fe51](https://github.com/aenzenith/glimpsfy/commit/6d7fe517fcc6517e4b9074dbd8ed849e8dd14392))
+* **history:** a search showed its first results sooner ([c883699](https://github.com/aenzenith/glimpsfy/commit/c88369953d83291f4e24ddeef370e817438e3339))
+* **ocr:** panning the editor with the text layer open no longer stuttered ([d358f2a](https://github.com/aenzenith/glimpsfy/commit/d358f2a29c5930cba955ad3b9782237a522061d8))
+* **output:** a saved PNG took a third of the time to write ([5c1e710](https://github.com/aenzenith/glimpsfy/commit/5c1e71083baab96657cc49afadb6caa66bdda11b))
+* **recorder:** drawing on the film no longer slowed with each stroke ([cf4dd55](https://github.com/aenzenith/glimpsfy/commit/cf4dd555f463fa52b7809727188493c1ee5c047c))
+
 ## [0.6.2](https://github.com/aenzenith/glimpsfy/compare/v0.6.1...v0.6.2) (2026-12-08)
 
 
