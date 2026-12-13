@@ -2,8 +2,8 @@
 // The history window (DESIGN.md › History window; design/round-2/windows ab1–ab6, ab11, ab12).
 // It owns the state: the filter, the search, the sort, the view, the loaded entries, the
 // selection and the dialogs; the grid, the list and the inspector read it through `HISTORY`.
-// Entries arrive in pages of 500 until all are loaded, `history://changed` keeps them current,
-// and images come from the `glimpsfy-history` scheme, never over IPC.
+// Entries arrive in pages until all are loaded, `history://changed` keeps them current, and
+// images come from the `glimpsfy-history` scheme, never over IPC.
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 
 import ConfirmDialog from "../components/ConfirmDialog.vue";
@@ -84,6 +84,10 @@ import {
 
 const FIRST_PAGE = 500;
 const PAGE = 2000;
+// A result costs the store about ten times an entry: it reads the entry's recognised text to find
+// the snippet and the boxes of the matches. So a search starts with what the window can show.
+const FIRST_RESULTS = 100;
+const RESULTS_PAGE = 400;
 
 // ------------------------------------------------------------------------------- the state
 const remembered = (key: string, fallback: string) => {
@@ -272,10 +276,19 @@ async function fetchPage(offset: number, limit: number): Promise<HistoryPage> {
   return searching.value ? history_search(query.value, q) : history_list(q);
 }
 
+/** How many entries the first page asks for. A reload in place asks for all that were loaded, so
+ * the list does not shrink under the scroll position and the selection. */
+function firstPage(inPlace: boolean): number {
+  // The smallest card is about 148 by 130 points; a full-screen window shows more than a hundred.
+  const cards = Math.ceil(window.innerWidth / 148) * Math.ceil((window.innerHeight + 600) / 130);
+  const first = searching.value ? Math.max(FIRST_RESULTS, cards) : FIRST_PAGE;
+  return inPlace ? Math.min(PAGE, Math.max(first, items.value.length)) : first;
+}
+
 async function reload(keepScroll = false): Promise<void> {
   const gen = ++generation;
   try {
-    const page = await fetchPage(0, FIRST_PAGE);
+    const page = await fetchPage(0, firstPage(keepScroll));
     if (gen !== generation) return;
     items.value = page.items;
     total.value = page.total;
@@ -285,7 +298,7 @@ async function reload(keepScroll = false): Promise<void> {
     if (!keepScroll) feed.value?.toTop();
     let offset = page.items.length;
     while (offset < page.total && gen === generation) {
-      const next = await fetchPage(offset, PAGE);
+      const next = await fetchPage(offset, searching.value ? RESULTS_PAGE : PAGE);
       if (gen !== generation) return;
       if (!next.items.length) break;
       items.value = [...items.value, ...next.items];
@@ -340,7 +353,7 @@ watch(searchText, (text) => {
     query.value = next;
     matchIndex.value = 0;
     void reload();
-  }, 90);
+  }, 50);
 });
 
 function applyChange(change: HistoryChanged): void {
