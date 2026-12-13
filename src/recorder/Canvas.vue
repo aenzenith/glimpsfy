@@ -225,6 +225,36 @@ function inPixels(o: AnnotationObject, k: number): AnnotationObject {
   }
 }
 
+/** The finished strokes as one image in the canvas's pixels. Each stroke carries a blurred shadow
+ * that costs milliseconds to draw, so drawing them all again on every frame of the next stroke
+ * slowed the pen, and the film, with each one. The image is drawn on the visible canvas under the
+ * stroke in hand, not shown as a layer of its own, because a highlighter multiplies with what is
+ * under it. */
+let finished: { canvas: HTMLCanvasElement; last: AnnotationObject; count: number } | null = null;
+
+function finishedStrokes(width: number, height: number, k: number): HTMLCanvasElement | null {
+  if (!strokes.length) {
+    finished = null;
+    return null;
+  }
+  // The list only grows and loses its end, so the last stroke drawn tells whether the rest holds.
+  let count = finished?.count ?? 0;
+  const holds = finished && finished.canvas.width === width && finished.canvas.height === height && strokes[count - 1] === finished.last;
+  const canvas = finished?.canvas ?? document.createElement("canvas");
+  if (!holds) {
+    canvas.width = width;
+    canvas.height = height;
+    count = 0;
+  }
+  if (count < strokes.length) {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    for (const stroke of strokes.slice(count)) drawObject(ctx, inPixels(stroke, k), k);
+    finished = { canvas, last: strokes[strokes.length - 1], count: strokes.length };
+  }
+  return canvas;
+}
+
 function paint(): void {
   paintFrame = 0;
   const canvas = inkEl.value;
@@ -238,7 +268,8 @@ function paint(): void {
     canvas.height = height;
   }
   ctx.clearRect(0, 0, width, height);
-  for (const stroke of strokes) drawObject(ctx, inPixels(stroke, k), k);
+  const under = finishedStrokes(width, height, k);
+  if (under) ctx.drawImage(under, 0, 0);
   if (draft) drawObject(ctx, inPixels(shapeOf(draft), k), k);
 }
 
