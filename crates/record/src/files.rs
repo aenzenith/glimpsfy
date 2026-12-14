@@ -16,11 +16,16 @@ pub const LOW_DISK_BYTES: u64 = 512 * 1024 * 1024;
 
 /// `dir/stem.ext`, or `dir/stem 2.ext`, `dir/stem 3.ext` … for the first name no file has.
 pub fn free_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    free_path_with_sidecar(dir, stem, ext, None)
+}
+
+fn free_path_with_sidecar(dir: &Path, stem: &str, ext: &str, sidecar: Option<&str>) -> PathBuf {
+    let free = |p: &PathBuf| !exists(p) && sidecar.is_none_or(|s| !exists(&p.with_extension(s)));
     let first = dir.join(format!("{stem}.{ext}"));
-    if !exists(&first) {
+    if free(&first) {
         return first;
     }
-    (2..).map(|n| dir.join(format!("{stem} {n}.{ext}"))).find(|p| !exists(p)).unwrap_or(first)
+    (2..).map(|n| dir.join(format!("{stem} {n}.{ext}"))).find(free).unwrap_or(first)
 }
 
 fn exists(path: &Path) -> bool {
@@ -54,13 +59,19 @@ pub fn remove_stale_parts(dir: &Path, age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let run = name.strip_suffix(".part").and_then(|n| n.rsplit_once(PART_MARK)).map(|(_, run)| run);
-        let ours = name.starts_with('.')
-            && run.and_then(|r| r.split_once('-')).is_some_and(|(nonce, n)| {
-                u64::from_str_radix(nonce, 16).is_ok_and(|nonce| nonce != run_nonce()) && n.parse::<u64>().is_ok()
-            });
+        let Some((prefix, run)) =
+            name.strip_prefix('.').and_then(|n| n.strip_suffix(".part")).and_then(|n| n.rsplit_once(PART_MARK))
+        else {
+            continue;
+        };
+        let Some((file, job)) = prefix.rsplit_once('.') else { continue };
+        let Some((nonce, n)) = run.split_once('-') else { continue };
+        let (Ok(nonce), Ok(n)) = (u64::from_str_radix(nonce, 16), n.parse::<u64>()) else { continue };
+        if file.is_empty() || job.is_empty() || nonce == run_nonce() || run != format!("{nonce:016x}-{n}") {
+            continue;
+        }
         let stale = entry.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
-        if ours && stale.and_then(|t| t.elapsed().ok()).is_some_and(|idle| idle >= age) {
+        if stale.and_then(|t| t.elapsed().ok()).is_some_and(|idle| idle >= age) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -189,9 +200,9 @@ fn link_then_unlink(from: &Path, to: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         Err(_) => {
             // No hard links here either (FAT): create the name exclusively, then copy into it.
-            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
             let mut input = std::fs::File::open(from)?;
-            if let Err(e) = io::copy(&mut input, &mut out) {
+            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+            if let Err(e) = io::copy(&mut input, &mut out).and_then(|_| out.sync_all()) {
                 drop(out);
                 let _ = std::fs::remove_file(to);
                 return Err(e);
@@ -204,11 +215,16 @@ fn link_then_unlink(from: &Path, to: &Path) -> io::Result<()> {
 /// Moves `from` to the first free name based on `wanted`, never replacing a file, and returns
 /// the name it took.
 pub fn place_without_replacing(from: &Path, wanted: &Path) -> io::Result<PathBuf> {
+    place_with_sidecar(from, wanted, None)
+}
+
+/// Choose a stem free for both files so the player cannot pick up another export's subtitles.
+pub(crate) fn place_with_sidecar(from: &Path, wanted: &Path, sidecar: Option<&str>) -> io::Result<PathBuf> {
     let dir = wanted.parent().unwrap_or(Path::new("."));
     let stem = wanted.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Recording".into());
     let ext = wanted.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     for _ in 0..32 {
-        let target = free_path(dir, &stem, &ext);
+        let target = free_path_with_sidecar(dir, &stem, &ext, sidecar);
         match rename_no_replace(from, &target) {
             Ok(()) => return Ok(target),
             // Someone took the name between the check and the move; try the next one.
@@ -312,6 +328,9 @@ pub fn replace_original(
     let Some(target) = named_as(export, original).filter(|_| beside) else {
         return Ok(placed);
     };
+    if captions.and_then(|p| named_as(p, &target)).is_some_and(|name| exists(&name)) {
+        return Ok(placed);
+    }
     if rename_no_replace(export, &target).is_err() {
         return Ok(placed);
     }
@@ -343,6 +362,53 @@ impl Trash for SystemTrash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_only_removes_parts_from_other_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let nonce = run_nonce() ^ 1;
+        let stale = root.join(format!(".clip.mp4.job.glimpsfy-{nonce:016x}-3.part"));
+        let keep = [
+            part_path(&root.join("clip.mp4"), "job"),
+            root.join(".notes.glimpsfy-a-3.part"),
+            root.join(format!(".notes.glimpsfy-{nonce:016x}-3.part")),
+            root.join(format!(".clip.mp4.job.glimpsfy-{nonce:016x}-03.part")),
+        ];
+        for path in keep.iter().chain([&stale]) {
+            std::fs::write(path, b"data").unwrap();
+        }
+        remove_stale_parts(root, Duration::ZERO);
+        assert!(!stale.exists());
+        assert!(keep.iter().all(|p| p.exists()));
+    }
+
+    #[test]
+    fn a_missing_source_leaves_no_empty_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("clip.mp4");
+        assert!(link_then_unlink(&dir.path().join("missing"), &target).is_err());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_taken_subtitle_name_keeps_the_video_and_subtitles_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let original = root.join("Take.mp4");
+        let old_text = root.join("Take.srt");
+        let part = root.join("video.part");
+        std::fs::write(&old_text, b"keep me").unwrap();
+        std::fs::write(&part, b"smaller").unwrap();
+        let export = place_with_sidecar(&part, &original, Some("srt")).unwrap();
+        assert_eq!(export, root.join("Take 2.mp4"));
+        let captions = export.with_extension("srt");
+        std::fs::write(&captions, b"new").unwrap();
+        std::fs::write(&original, b"master").unwrap();
+        let placed = replace_original(&original, &export, Some(&captions), &fake_trash(root, false, false)).unwrap();
+        assert_eq!(placed, Replaced { path: export, captions_path: Some(captions) });
+        assert_eq!(std::fs::read(old_text).unwrap(), b"keep me");
+    }
 
     #[test]
     fn never_replaces_an_existing_file() {

@@ -271,13 +271,13 @@ function failed(error: unknown, what: string): void {
 
 // --------------------------------------------------------------------------------- loading
 let generation = 0;
+let paging = false;
 async function fetchPage(offset: number, limit: number): Promise<HistoryPage> {
   const q = queryFor(filter.value, effectiveSort.value, offset, limit);
   return searching.value ? history_search(query.value, q) : history_list(q);
 }
 
-/** How many entries the first page asks for. A reload in place asks for all that were loaded, so
- * the list does not shrink under the scroll position and the selection. */
+/** The store caps each request at PAGE, even on an in-place refresh. */
 function firstPage(inPlace: boolean): number {
   // The smallest card is about 148 by 130 points; a full-screen window shows more than a hundred.
   const cards = Math.ceil(window.innerWidth / 148) * Math.ceil((window.innerHeight + 600) / 130);
@@ -286,16 +286,30 @@ function firstPage(inPlace: boolean): number {
 }
 
 async function reload(keepScroll = false): Promise<void> {
+  clearTimeout(reloadTimer);
   const gen = ++generation;
+  const previous = keepScroll ? items.value.length : 0;
+  paging = true;
   try {
     const page = await fetchPage(0, firstPage(keepScroll));
     if (gen !== generation) return;
+    // Keep the old rows visible until the refresh covers them. Otherwise a selection
+    // beyond the store's first 2,000 rows disappears before its page arrives.
+    while (page.items.length < Math.min(previous, page.total)) {
+      const next = await fetchPage(page.items.length, PAGE);
+      if (gen !== generation) return;
+      if (!next.items.length) break;
+      page.items.push(...next.items);
+    }
     items.value = page.items;
     total.value = page.total;
     if (page.facets && !searching.value) facets.value = page.facets;
     status.value = "ready";
     afterLoad();
-    if (!keepScroll) feed.value?.toTop();
+    if (!keepScroll) {
+      feed.value?.toTop();
+      list.value?.toTop();
+    }
     let offset = page.items.length;
     while (offset < page.total && gen === generation) {
       const next = await fetchPage(offset, searching.value ? RESULTS_PAGE : PAGE);
@@ -308,6 +322,8 @@ async function reload(keepScroll = false): Promise<void> {
     if (gen !== generation) return;
     status.value = "error";
     errorText.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (gen === generation) paging = false;
   }
 }
 
@@ -342,7 +358,7 @@ function reloadSoon(): void {
   reloadTimer = window.setTimeout(() => void reload(true), 300);
 }
 
-watch([filter, effectiveSort], () => void reload());
+watch([filter, effectiveSort, query], () => void reload());
 let searchTimer = 0;
 watch(searchText, (text) => {
   clearTimeout(searchTimer);
@@ -352,12 +368,18 @@ watch(searchText, (text) => {
     if (!next) searchSort.value = "bestMatch";
     query.value = next;
     matchIndex.value = 0;
-    void reload();
   }, 50);
 });
 
 function applyChange(change: HistoryChanged): void {
   refreshCounts();
+  if (change.kind === "updated" && single.value?.entry.id === change.entry.id) void loadFull(change.entry.id);
+  // Inserting or removing a row shifts every subsequent page's offset.
+  if (paging) {
+    generation++;
+    paging = false;
+    reloadSoon();
+  }
   if (searching.value) return reloadSoon();
   if (change.kind === "removed") {
     const gone = new Set(change.ids);
@@ -370,7 +392,6 @@ function applyChange(change: HistoryChanged): void {
   const entry = change.entry;
   const at = items.value.findIndex((i) => i.entry.id === entry.id);
   if (change.kind === "updated") {
-    if (full.value?.id === entry.id) void loadFull(entry.id);
     if (at < 0) {
       if (passes(entry, filter.value)) reloadSoon();
       return;
@@ -397,10 +418,12 @@ function applyChange(change: HistoryChanged): void {
   }
 }
 
+let fullGeneration = 0;
 async function loadFull(id: EntryId): Promise<void> {
+  const gen = ++fullGeneration;
   try {
     const entry = await history_get(id);
-    if (single.value?.entry.id === id) full.value = entry;
+    if (gen === fullGeneration && single.value?.entry.id === id) full.value = entry;
   } catch {
     // The inspector shows the page's entry without its text.
   }
@@ -1056,6 +1079,10 @@ onMounted(async () => {
   await reload();
 });
 onBeforeUnmount(() => {
+  generation++;
+  clearTimeout(searchTimer);
+  clearTimeout(reloadTimer);
+  clearTimeout(facetsTimer);
   window.removeEventListener("resize", resized);
   document.removeEventListener("keydown", key);
   document.removeEventListener("mouseover", over);

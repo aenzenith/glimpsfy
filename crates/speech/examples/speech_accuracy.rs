@@ -3,7 +3,7 @@
 //! WER ≤ 15 %, filler recall ≥ 80 % and false fillers ≤ 5 %, over the author's ten narrations.
 //!
 //! ```sh
-//! cargo run -p glimpsfy-speech --example accuracy -- <folder> [--language tr|auto] [--verbose]
+//! cargo run -p glimpsfy-speech --example speech_accuracy -- <folder> [--language tr|auto] [--verbose]
 //! ```
 //!
 //! The folder holds pairs: `<name>.wav` (any rate and channel count) and `<name>.txt`, the text as
@@ -118,7 +118,9 @@ fn main() {
         }
     }
     let Some(folder) = folder else {
-        eprintln!("usage: accuracy <folder> [--language tr|auto] [--models <dir>] [--download] [--cpu] [--verbose]");
+        eprintln!(
+            "usage: speech_accuracy <folder> [--language tr|auto] [--models <dir>] [--download] [--cpu] [--verbose]"
+        );
         std::process::exit(2)
     };
     let pairs = pairs(&folder);

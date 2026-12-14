@@ -222,7 +222,7 @@ pub fn export_with(
         }
         return Err(RecordError::Cancelled);
     }
-    let path = match files::place_without_replacing(&part, wanted) {
+    let path = match files::place_with_sidecar(&part, wanted, sidecar.as_ref().map(|(_, ext)| *ext)) {
         Ok(path) => path,
         Err(e) => {
             let _ = std::fs::remove_file(&part);
@@ -232,15 +232,18 @@ pub fn export_with(
             return Err(e.into());
         }
     };
-    // The text file takes the name the MP4 got, so a player finds it; a name that is taken
-    // makes it the next free one instead of replacing a file.
-    let captions_path = sidecar.and_then(|(sidecar, ext)| {
-        let placed = files::place_without_replacing(&sidecar, &path.with_extension(ext));
-        if placed.is_err() {
+    // Never report success without the requested subtitles. A successful save may send the
+    // original to the Trash and discard the transcript with the user's corrections.
+    let captions_path = if let Some((sidecar, ext)) = sidecar {
+        let target = path.with_extension(ext);
+        if let Err(error) = files::rename_no_replace(&sidecar, &target) {
             let _ = std::fs::remove_file(&sidecar);
+            return Err(error.into());
         }
-        placed.ok()
-    });
+        Some(target)
+    } else {
+        None
+    };
     report(1.0);
     let file_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     Ok(ExportResult {

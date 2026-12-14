@@ -38,6 +38,53 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 pub struct Known {
     pub result: RecordingResult,
     pub entry_id: Option<String>,
+    source: Option<SourceFile>,
+}
+
+/// A trim window can stay open while another file takes the recording's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SourceFile {
+    bytes: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(windows)]
+    created: std::time::SystemTime,
+}
+
+impl SourceFile {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let file = path.symlink_metadata().ok().filter(|m| m.is_file())?;
+        Some(Self {
+            bytes: file.len(),
+            modified: file.modified().ok()?,
+            #[cfg(unix)]
+            identity: (file.dev(), file.ino()),
+            #[cfg(windows)]
+            created: file.created().ok()?,
+        })
+    }
+}
+
+impl Known {
+    fn new(result: RecordingResult, entry_id: Option<String>) -> Self {
+        let source = SourceFile::read(&result.path);
+        Self { result, entry_id, source }
+    }
+
+    fn unchanged(&self) -> bool {
+        self.source.is_some() && self.source == SourceFile::read(&self.result.path)
+    }
+
+    fn check_source(&self) -> CommandResult<()> {
+        if self.unchanged() {
+            Ok(())
+        } else {
+            Err(CommandError::not_found("the original recording was moved or changed"))
+        }
+    }
 }
 
 /// The takes and history entries this run has opened, by recording id. The scheme serves only
@@ -97,7 +144,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Library {
     pub fn remember(&self, result: RecordingResult, entry_id: Option<String>) {
-        lock(&self.known).insert(result.id.0.clone(), Known { result, entry_id });
+        self.insert(Known::new(result, entry_id));
+    }
+
+    fn insert(&self, known: Known) {
+        lock(&self.known).insert(known.result.id.0.clone(), known);
     }
 
     pub fn set_entry(&self, id: &RecordingId, entry_id: String) {
@@ -195,7 +246,7 @@ fn from_entry(app: &AppHandle, entry_id: &str) -> CommandResult<Known> {
         created_at_ms: entry.created_at_ms,
     };
     let result = describe(id, path, read.as_ref(), &known);
-    Ok(Known { result, entry_id: Some(entry_id.to_string()) })
+    Ok(Known::new(result, Some(entry_id.to_string())))
 }
 
 /// What is known of a recording before its file is read, for what the file cannot tell.
@@ -240,7 +291,7 @@ pub fn open_trim(app: &AppHandle, source: TrimSource, format: StartFormat) -> Co
         }
         TrimSource::Entry { entry_id } => {
             let known = from_entry(app, &entry_id)?;
-            lib.remember(known.result.clone(), known.entry_id.clone());
+            lib.insert(known.clone());
             known
         }
     };
@@ -278,26 +329,25 @@ pub fn trash(app: &AppHandle, id: &RecordingId) -> CommandResult<()> {
     use glimpsfy_record::files::Trash;
     let known =
         library(app).get(&id.0).ok_or_else(|| CommandError::not_found("the recording is not known any more"))?;
-    // The history entry goes with the file: the history moves its saved file to the Trash and
-    // removes the row, so the window does not keep an entry whose file is gone.
+    // Discard only the file the user saw. The history entry may now point at a newer export.
+    known.check_source()?;
+    glimpsfy_record::files::SystemTrash.trash(&known.result.path)?;
     if let Some(entry) = known.entry_id.clone() {
-        let options = glimpsfy_history::DeleteOptions { trash_saved_file: true, delete_hosted_copy: false };
+        let options = glimpsfy_history::DeleteOptions { trash_saved_file: false, delete_hosted_copy: false };
         let ids = vec![glimpsfy_history::EntryId(entry)];
         let deleted =
             tauri::async_runtime::block_on(crate::commands::history::history_delete(app.clone(), ids, options));
         if let Err(error) = deleted {
-            // The file still goes to the Trash below; the entry stays, and the history says why
-            // when the user opens it.
             eprintln!("[glimpsfy] the history entry of a discarded recording stayed: {}", error.message);
         }
     }
-    // Without an entry (the history is off), or when the entry named another file, the file is
-    // moved here; it is never unlinked.
-    if known.result.path.exists() {
-        glimpsfy_record::files::SystemTrash.trash(&known.result.path)?;
-    }
     super::transcript::forget(app, &known);
-    library(app).forget(&id.0);
+    let lib = library(app);
+    lib.forget(&id.0);
+    let mut current = lock(&lib.current);
+    if current.as_ref().is_some_and(|c| c.result.id == *id) {
+        *current = None;
+    }
     Ok(())
 }
 
@@ -349,6 +399,7 @@ fn run_export(
     options: &ExportOptions,
     cancel: &AtomicBool,
 ) -> CommandResult<ExportResult> {
+    known.check_source()?;
     let settings = app.state::<AppState>().settings.get();
     let folder = match options.purpose {
         ExportPurpose::Save => {
@@ -402,7 +453,7 @@ fn run_export(
         && options.purpose == ExportPurpose::Save
         && matches!(options.format, ExportFormat::Mp4 { .. });
     if replaces {
-        result.original = replace(app, known, &mut result);
+        result.original = if known.unchanged() { replace(app, known, &mut result) } else { Original::Stayed };
     }
     Ok(result)
 }
@@ -434,10 +485,8 @@ fn replace(app: &AppHandle, known: &Known, result: &mut ExportResult) -> Origina
         file_bytes: Some(result.file_bytes),
         created_at_ms: known.result.created_at_ms,
     };
-    let reopened = Known {
-        result: describe(RecordingId::new(), result.path.clone(), read.as_ref(), &before),
-        entry_id: known.entry_id.clone(),
-    };
+    let reopened =
+        Known::new(describe(RecordingId::new(), result.path.clone(), read.as_ref(), &before), known.entry_id.clone());
     if let Some(entry) = &known.entry_id {
         let r = &reopened.result;
         let size = glimpsfy_history::PixelSize { width: r.size.width, height: r.size.height };
@@ -452,10 +501,11 @@ fn replace(app: &AppHandle, known: &Known, result: &mut ExportResult) -> Origina
     super::transcript::forget(app, known);
     let lib = library(app);
     lib.forget(&known.result.id.0);
-    lib.remember(reopened.result.clone(), reopened.entry_id.clone());
-    let showing = lib.current().filter(|c| c.result.id == known.result.id);
-    if let Some(showing) = showing {
-        *lock(&lib.current) = Some(info(app, &reopened, showing.start_format));
+    lib.insert(reopened.clone());
+    // Opening another recording must not race the check and the replacement of the current one.
+    let mut current = lock(&lib.current);
+    if let Some(showing) = current.as_ref().filter(|c| c.result.id == known.result.id) {
+        *current = Some(info(app, &reopened, showing.start_format));
     }
     Original::Replaced { reopen_as: reopened.result.id }
 }
@@ -649,4 +699,23 @@ fn file(request: &Request<Vec<u8>>, path: &Path) -> Response<Cow<'static, [u8]>>
         builder
     };
     builder.status(status).body(Cow::Owned(body)).unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reused_name_does_not_authorize_discarding_the_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Take.mp4");
+        std::fs::write(&path, b"original").unwrap();
+        let before = Fallback { size: None, duration_ms: None, file_bytes: None, created_at_ms: 0 };
+        let known = Known::new(describe(RecordingId::new(), path.clone(), None, &before), None);
+        assert!(known.check_source().is_ok());
+        std::fs::rename(&path, dir.path().join("Moved.mp4")).unwrap();
+        assert!(known.check_source().is_err());
+        std::fs::write(path, b"unrelated file").unwrap();
+        assert!(known.check_source().is_err());
+    }
 }

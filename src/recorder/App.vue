@@ -255,6 +255,9 @@ function open(next: RecordingInfo): void {
   Object.assign(choice, initialChoice(next, settings.value));
   problem.value = null;
   note.value = null;
+  upload.value = null;
+  saved.value = null;
+  preparing.value = false;
   asking.value = null;
   confirming.value = false;
   if (job.value && job.value.recordingId !== next.result.id) job.value = null;
@@ -461,7 +464,7 @@ async function runExport(purpose: ExportPurpose): Promise<ExportResult | null> {
       exportOptions(choice, i, range, purpose, cuts.value, textReady.value, replaceOriginal.value),
     );
   } catch (error) {
-    if (info.value?.result.id === i.result.id) fail(error, "export");
+    if (info.value === i) fail(error, "export");
     return null;
   } finally {
     if (job.value?.token === mine) job.value = null;
@@ -499,9 +502,11 @@ async function save(): Promise<void> {
   // The recording went to the Trash and the file took its place: the window shows the new file.
   if (done.original.kind === "replaced") {
     try {
-      open(await record_info(done.original.reopenAs));
+      const replacement = await record_info(done.original.reopenAs);
+      if (info.value?.result.id !== i.result.id) return;
+      open(replacement);
     } catch (error) {
-      fail(error, "export");
+      if (info.value === i) fail(error, "export");
       return;
     }
   }
@@ -545,36 +550,42 @@ function copy(): void {
  * Settings › Upload before anything is encoded, and a host not confirmed yet asks first. */
 async function startUpload(): Promise<void> {
   // ⌘U does nothing while Settings keep uploads off and the button is hidden.
-  if (!uploadsAllowed.value || !info.value || job.value || preparing.value || asking.value) return;
+  const i = info.value;
+  if (!uploadsAllowed.value || !i || job.value || preparing.value || asking.value) return;
   problem.value = null;
   note.value = null;
   preparing.value = true;
   try {
     const ready = await prepareUpload(null);
+    // A new take can open in this window while the provider or the encoder is busy.
+    if (info.value !== i || !uploadsAllowed.value) return;
     if (ready.kind === "noProvider") note.value = t("record.upload.noProvider");
     else if (ready.kind === "blocked") note.value = t("record.upload.blocked", { problem: issueText(ready.issues[0]!) });
     else if (ready.kind === "needsConsent") asking.value = ready.preflight.consent;
     else await sendUpload(ready.preflight.provider, ready.preflight.consent.name);
   } catch (error) {
-    fail(error, "upload");
+    if (info.value === i) fail(error, "upload");
   } finally {
-    preparing.value = false;
+    if (info.value === i) preparing.value = false;
   }
 }
 
 async function sendUpload(provider: ProviderId, name: string): Promise<void> {
-  const exported = await runExport("upload");
   const i = info.value;
-  if (!exported || !i) return;
+  if (!i || !uploadsAllowed.value) return;
+  const exported = await runExport("upload");
+  if (!exported || info.value !== i || !uploadsAllowed.value) return;
   upload.value = { id: null, name, sent: 0, total: exported.fileBytes, text: null };
+  const pending = upload.value;
   try {
     const started = await upload_file(exported.path, provider, i.entryId);
-    if (!upload.value) return;
-    upload.value.id = started.uploadId;
-    upload.value.total = started.totalBytes;
+    if (upload.value !== pending) return;
+    pending.id = started.uploadId;
+    pending.total = started.totalBytes;
     const early = ended.get(started.uploadId);
     if (early) finishUpload(early);
   } catch (error) {
+    if (upload.value !== pending) return;
     upload.value = null;
     fail(error, "upload");
   }
@@ -594,6 +605,7 @@ function rememberEnd(id: UploadId, end: UploadDone | UploadFailed): void {
 }
 
 function consentGiven(consent: ConsentInfo): void {
+  if (asking.value?.consentKey !== consent.consentKey) return;
   asking.value = null;
   void sendUpload(consent.provider, consent.name);
 }
@@ -625,9 +637,11 @@ async function trash(): Promise<void> {
   video.value?.pause();
   try {
     await record_trash(i.result.id);
+    if (info.value !== i) return;
     confirming.value = false;
     await getCurrentWebviewWindow().close();
   } catch (error) {
+    if (info.value !== i) return;
     confirming.value = false;
     fail(error, "trash");
   } finally {

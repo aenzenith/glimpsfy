@@ -134,7 +134,12 @@ async function reveal(id: EntryId, focus = true): Promise<void> {
   el.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
 
-defineExpose({ order, reveal });
+function toTop(): void {
+  if (scroller.value) scroller.value.scrollTop = 0;
+  top.value = 0;
+}
+
+defineExpose({ order, reveal, toTop });
 </script>
 
 <template>
