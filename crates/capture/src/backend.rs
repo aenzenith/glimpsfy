@@ -9,6 +9,7 @@ use crate::error::{CaptureError, Result};
 use crate::frame::Frame;
 use crate::geometry::{selection_to_frame, LogicalRect};
 use crate::stream::{CaptureStream, StreamConfig, StreamSink};
+use crate::window::FrozenBody;
 
 /// The state of a system permission as the app can observe it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +65,10 @@ pub struct WindowCaptureOptions {
     /// Draws a thin line along the window's edge and its rounded corners, inside the window.
     #[serde(default)]
     pub border: bool,
+    /// The window's body on the frozen screen, set only by the overlay's window pick: the window
+    /// is captured at the click, and its body's pixels come from the moment the screen froze.
+    #[serde(skip)]
+    pub frozen: Option<FrozenBody>,
 }
 
 impl Default for WindowCaptureOptions {
@@ -75,6 +80,7 @@ impl Default for WindowCaptureOptions {
             background: None,
             opaque_body: false,
             border: false,
+            frozen: None,
         }
     }
 }

@@ -55,4 +55,4 @@ pub use stream::{
 #[cfg(target_os = "macos")]
 pub use stream::MacPixelBuffer;
 pub use stream::{cpu_frame, host_now, open_microphone, FilterPlan, StreamPixelFormat};
-pub use window::{finish_window, BodyHint};
+pub use window::{finish_window, BodyHint, FrozenBody};

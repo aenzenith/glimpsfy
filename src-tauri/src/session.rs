@@ -30,8 +30,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use glimpsfy_capture::{
-    selection_to_frame, CaptureError, CaptureOptions, ColorInfo, Display, DisplayId, Frame, LogicalPoint, LogicalRect,
-    PermissionState, PhysicalSize, PixelFormat, ScaleFactor, WindowCaptureOptions, WindowId, WindowInfo,
+    selection_to_frame, CaptureError, CaptureOptions, ColorInfo, Display, DisplayId, Frame, FrozenBody, LogicalPoint,
+    LogicalRect, PermissionState, PhysicalSize, PixelFormat, ScaleFactor, WindowCaptureOptions, WindowId, WindowInfo,
     WindowListOptions,
 };
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
@@ -1042,6 +1042,7 @@ pub fn window_options(settings: &settings::Settings) -> WindowCaptureOptions {
         background: None,
         opaque_body: settings.output.window_backing,
         border: settings.output.window_border,
+        frozen: None,
     }
 }
 
@@ -1077,7 +1078,10 @@ pub fn pick_window(
         entry.frame.crop(pixels)?
     } else {
         // The fill waits for the output (`fill`), which knows whether the window is beautified.
-        let options = window_options(&state.settings.get());
+        let options = WindowCaptureOptions {
+            frozen: frozen_body(&session, entry, &info),
+            ..window_options(&state.settings.get())
+        };
         let started = Instant::now();
         let taken = state.backend.capture_window(window, &options);
         let report = state.backend.take_report();
@@ -1100,6 +1104,42 @@ pub fn pick_window(
         title: info.title,
     }));
     Ok(picked)
+}
+
+/// How far beyond its bounds a window's shadow may darken the windows behind it, in points.
+const SHADOW_REACH: f64 = 48.0;
+
+/// `window`'s body in the frozen frame of `entry`, when that frame shows all of it as the window
+/// alone: the window lies wholly on the display, and no other window or its shadow lay over it
+/// when the screen froze. A window partly off screen or under another one is taken whole as it
+/// is at the click instead, as the window capture promises.
+fn frozen_body(session: &CaptureSession, entry: &SessionDisplay, window: &WindowInfo) -> Option<FrozenBody> {
+    let size = entry.display.frame.size();
+    let rect = window.bounds.relative_to(entry.display.frame.origin());
+    if rect.x < 0.0 || rect.y < 0.0 || rect.right() > size.width || rect.bottom() > size.height {
+        return None;
+    }
+    // The list runs from the frontmost window back, so the ones before `window` stood over it.
+    let covered = session.all_windows.iter().take_while(|w| w.id != window.id).any(|w| {
+        let reach = LogicalRect::new(
+            w.bounds.x - SHADOW_REACH,
+            w.bounds.y - SHADOW_REACH,
+            w.bounds.width + 2.0 * SHADOW_REACH,
+            w.bounds.height + 2.0 * SHADOW_REACH,
+        );
+        // The same windows the overlay can snap to (`snap_targets`): a sliver under 8 pt casts no
+        // shadow that matters and would send a window near it back to the live image.
+        PICKABLE_LAYERS.contains(&w.layer)
+            && w.alpha > 0.0
+            && w.bounds.width >= 8.0
+            && w.bounds.height >= 8.0
+            && reach.intersection(&window.bounds).is_some()
+    });
+    if covered {
+        return None;
+    }
+    let pixels = selection_to_frame(rect, size, entry.frame.size)?;
+    Some(FrozenBody { frame: entry.frame.clone(), rect: pixels })
 }
 
 /// Shows the overlays of capture `id` again after they stepped aside (a cancelled save panel).

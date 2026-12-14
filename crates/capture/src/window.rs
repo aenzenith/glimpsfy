@@ -1,7 +1,11 @@
-//! What a window capture looks like once the system has handed it over: an opaque body, square
-//! corners, a border and a background fill, from Settings › Output › Window captures. Every
-//! backend calls [`finish_window`] on its raw window image with what it knows of the window's
-//! body ([`BodyHint`]), so the options mean the same on every platform.
+//! What a window capture looks like once the system has handed it over: the body as the frozen
+//! screen showed it, an opaque body, square corners, a border and a background fill, from
+//! Settings › Output › Window captures. Every backend calls [`finish_window`] on its raw window
+//! image with what it knows of the window's body ([`BodyHint`]), so the options mean the same on
+//! every platform.
+
+use std::fmt;
+use std::sync::Arc;
 
 use crate::backend::WindowCaptureOptions;
 use crate::frame::{Frame, PixelFormat};
@@ -38,6 +42,29 @@ pub struct BodyHint {
     pub fill: Option<[u8; 3]>,
 }
 
+/// Where a window's body lies in a frame of the frozen screen, in that frame's pixels. A window
+/// picked in the overlay is captured on its own at the click, which may be well after the screen
+/// froze; its body's pixels are taken from here, so the capture shows the moment the overlay
+/// showed (`take_frozen_body`).
+#[derive(Clone)]
+pub struct FrozenBody {
+    pub frame: Arc<Frame>,
+    pub rect: PhysicalRect,
+}
+
+impl PartialEq for FrozenBody {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.frame, &other.frame) && self.rect == other.rect
+    }
+}
+
+impl fmt::Debug for FrozenBody {
+    // The frame's pixels would fill the log.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FrozenBody").field("frame", &self.frame.size).field("rect", &self.rect).finish()
+    }
+}
+
 /// The window's body in its image: a rectangle and the radius of each corner in pixels, in the
 /// order top left, top right, bottom left, bottom right.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,13 +73,16 @@ pub struct BodyMask {
     pub radii: [f64; 4],
 }
 
-/// Applies the options a platform cannot apply itself, in this order: the body's translucent
-/// parts filled, the corners filled when they are not kept, the border, and last the
-/// transparent pixels composited over the background when one is set. Each step after the fill
-/// sees the body as the fill left it, so a border over a translucent body takes the fill's colour
-/// into account.
+/// Applies the options a platform cannot apply itself, in this order: the body's opaque pixels
+/// taken from the frozen screen when there is one, the body's translucent parts filled, the
+/// corners filled when they are not kept, the border, and last the transparent pixels composited
+/// over the background when one is set. Each step after the fill sees the body as the fill left
+/// it, so a border over a translucent body takes the fill's colour into account.
 pub fn finish_window(frame: Frame, hint: BodyHint, options: &WindowCaptureOptions) -> Frame {
     let mut frame = frame;
+    if let Some(frozen) = &options.frozen {
+        take_frozen_body(&mut frame, hint, frozen);
+    }
     let shapes_body = options.opaque_body || options.border || !options.keep_rounded_corners;
     if let Some(mask) = shapes_body.then(|| body_mask(&frame, hint)).flatten() {
         let shaped = is_shaped(&frame, &mask);
@@ -71,6 +101,49 @@ pub fn finish_window(frame: Frame, hint: BodyHint, options: &WindowCaptureOption
         Some(background) if !frame.is_opaque() => frame.over(background),
         _ => frame,
     }
+}
+
+/// Puts the frozen screen's pixels into the opaque inside of the window's body, so the window
+/// comes out as the overlay showed it and not as it looked at the click. The live image keeps
+/// its alpha and every pixel that is not fully opaque and fully inside the body (the rounded
+/// edge, the shadow, a translucent sidebar): the frozen screen holds those only blended with what
+/// lay behind the window. Returns whether the body was taken; it is not when the body found in
+/// the image differs in size from the frozen one (the window was resized, or the platform's
+/// image is not the body) or the two frames differ in scale or colour space, and the live image
+/// stays whole then.
+fn take_frozen_body(frame: &mut Frame, hint: BodyHint, frozen: &FrozenBody) -> bool {
+    let source = &*frozen.frame;
+    let Some(mask) = body_mask(frame, hint) else {
+        return false;
+    };
+    let (body, at) = (mask.rect, frozen.rect);
+    let fits = at.x >= 0
+        && at.y >= 0
+        && at.x as u64 + at.width as u64 <= source.size.width as u64
+        && at.y as u64 + at.height as u64 <= source.size.height as u64;
+    if !fits
+        || (body.width, body.height) != (at.width, at.height)
+        || (frame.scale.0 - source.scale.0).abs() > 1e-6
+        || frame.color.space != source.color.space
+    {
+        return false;
+    }
+    let swap = frame.format != source.format;
+    for y in 0..body.height {
+        let (to_y, from_y) = (body.y as u32 + y, at.y as u32 + y);
+        for x in 0..body.width {
+            let to_x = body.x as u32 + x;
+            let to = to_y as usize * frame.bytes_per_row + to_x as usize * 4;
+            if frame.data[to + 3] != 255 || mask.coverage(to_x, to_y) < 1.0 {
+                continue;
+            }
+            let from = from_y as usize * source.bytes_per_row + (at.x as u32 + x) as usize * 4;
+            let p = &source.data[from..from + 3];
+            let rgb = if swap { [p[2], p[1], p[0]] } else { [p[0], p[1], p[2]] };
+            frame.data[to..to + 3].copy_from_slice(&rgb);
+        }
+    }
+    true
 }
 
 /// Where the window's body lies in its image, and how round its corners are; `None` when the
@@ -403,5 +476,70 @@ fn square_corners(frame: &mut Frame, mask: &BodyMask, fill: [u8; 3]) {
                 p[3] = 255;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::ColorInfo;
+    use crate::geometry::ScaleFactor;
+
+    /// A 40 × 30 window image in BGRA: a 20 × 10 opaque body at (10, 10) in a faint shadow, with
+    /// one translucent pixel in the body.
+    fn live_window() -> Frame {
+        let (w, h) = (40u32, 30u32);
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let body = (10..30).contains(&x) && (10..20).contains(&y);
+                let alpha = match (body, (x, y) == (14, 12)) {
+                    (true, true) => 128,
+                    (true, false) => 255,
+                    (false, _) => 40,
+                };
+                data.extend_from_slice(&[200, 200, 200, alpha]);
+            }
+        }
+        Frame::new(
+            PhysicalSize::new(w, h),
+            (w * 4) as usize,
+            PixelFormat::Bgra8,
+            ColorInfo::srgb(),
+            ScaleFactor(2.0),
+            data,
+        )
+        .unwrap()
+    }
+
+    /// A 100 × 80 frozen screen in RGBA, one colour throughout.
+    fn frozen_screen() -> Arc<Frame> {
+        let data = [10u8, 20, 30, 255].repeat(100 * 80);
+        Arc::new(
+            Frame::new(PhysicalSize::new(100, 80), 400, PixelFormat::Rgba8, ColorInfo::srgb(), ScaleFactor(2.0), data)
+                .unwrap(),
+        )
+    }
+
+    fn finish(width: u32) -> Frame {
+        let frozen = FrozenBody { frame: frozen_screen(), rect: PhysicalRect { x: 30, y: 20, width, height: 10 } };
+        let options = WindowCaptureOptions { frozen: Some(frozen), ..WindowCaptureOptions::default() };
+        let hint = BodyHint { size: Some(PhysicalSize::new(20, 10)), radius: None, fill: None };
+        finish_window(live_window(), hint, &options)
+    }
+
+    #[test]
+    fn a_picked_window_shows_the_frozen_moment_in_its_opaque_body_only() {
+        let taken = finish(20);
+        // The opaque body is the frozen screen's, in the window image's own byte order.
+        assert_eq!(taken.rgba_at(10, 10), Some([10, 20, 30, 255]));
+        assert_eq!(taken.rgba_at(29, 19), Some([10, 20, 30, 255]));
+        // The shadow and the translucent pixel keep the live image's colour and alpha.
+        assert_eq!(taken.rgba_at(9, 10), Some([200, 200, 200, 40]));
+        assert_eq!(taken.rgba_at(14, 12), Some([200, 200, 200, 128]));
+
+        // A body whose size no longer matches the frozen one stays live as a whole.
+        let resized = finish(21);
+        assert_eq!(resized.rgba_at(10, 10), Some([200, 200, 200, 255]));
     }
 }
