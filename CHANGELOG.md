@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.1](https://github.com/aenzenith/glimpsfy/compare/v0.7.0...v0.7.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **capture:** a picked window kept the moment the screen froze ([89811ec](https://github.com/aenzenith/glimpsfy/commit/89811ec4a7eeba4dd351ca9128de6b46c0f724f5))
+* **record:** kept uploads and exports tied to the intended recording ([269562f](https://github.com/aenzenith/glimpsfy/commit/269562f697b3d6b61841c00175db68d9c8b264cc))
+
 ## [0.7.0](https://github.com/aenzenith/glimpsfy/compare/v0.6.2...v0.7.0) (2026-12-13)
 
 
