@@ -667,16 +667,18 @@ export class AnnotationEngine {
     }
   }
 
-  /** Changes a choice: the tool remembers it, and the selected object of that tool takes it. A
-   * magnifier takes only the choice that changed, so a new ink keeps the factor it has; a new
-   * factor grows or shrinks its loupe around the loupe's centre. */
+  /** Changes a choice: the tool remembers it, and the selected object of that tool takes it. The
+   * object takes only the choice that changed, so a new ink keeps the width it has; a magnifier's
+   * new factor grows or shrinks its loupe around the loupe's centre. */
   choose(tool: ToolId, change: Partial<ToolOptions>): void {
     const shown = this.current(tool);
     this.prefs = { ...this.prefs, tools: { ...this.prefs.tools, [tool]: { ...this.prefs.tools[tool], ...change } } };
     this.onPrefs(this.prefs);
     const object = this.selected();
     if (object && TOOL_OF[object.kind] === tool) {
-      const next = this.styled(object, object.kind === "magnify" ? { ...shown, ...change } : this.prefs.tools[tool]);
+      // The strip shows the nearest preset of a size in between, so the object is compared as
+      // the strip shows it before and after, and keeps everything that comes out the same.
+      const next = carry(object, this.styled(object, shown), this.styled(object, { ...shown, ...change }));
       // While a text is being typed, its style belongs to the same undo step as its words.
       if (object.id === this.editingId) this.set(this.replace(object.id, next));
       else if (next !== object) this.apply(() => this.replace(object.id, next));
