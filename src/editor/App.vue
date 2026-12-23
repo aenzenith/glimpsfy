@@ -49,6 +49,7 @@ import { useSensitive } from "../ocr/sensitive";
 import { CURRENT_VERSION, parseDocument, serializeDocument, writeBeautify, type AnnotationDocument, type BeautifyStyle } from "../lib/annotate";
 import { ApiError, on, onWindow } from "../lib/api/core";
 import {
+  EDITOR_LEAVE_ASKED,
   EDITOR_OPENED,
   editor_close,
   editor_image,
@@ -57,17 +58,20 @@ import {
   editor_painted,
   editor_pending,
   editor_set_document,
+  editor_set_unsaved,
   output_copy_rendered,
   output_save_as_rendered,
   output_save_rendered,
   output_stage_rendered,
   upload_capture_rendered,
   type EditorImage,
+  type EditorLeave,
   type RenderedImage,
 } from "../lib/api/render";
 import { settings_get, settings_set } from "../lib/api/settings";
 import { subject_cancel, subject_cut, subject_find } from "../lib/api/subject";
-import { app_choose_file, pin_open, window_open_settings } from "../lib/api/windows";
+import { update_install } from "../lib/api/update";
+import { app_choose_file, app_restart, pin_open, window_open_settings } from "../lib/api/windows";
 import { SETTINGS_CHANGED } from "../lib/events";
 import { language, t, tp, type Key } from "../lib/i18n";
 import { commandHeld, commandKeyName } from "../lib/keys";
@@ -178,6 +182,8 @@ const zoomValue = computed(() => {
 const count = computed(() => (rev.value, engine.drawings().length));
 const countText = computed(() => (count.value === 1 ? t("editor.count.one") : t("editor.count.other", { n: count.value })));
 const dirty = computed(() => (rev.value, source.value !== null && engine.dirty()));
+// The core asks before a restart only while this is on (`editor://leave-asked`).
+watch(dirty, (now) => void editor_set_unsaved(now).catch(() => {}), { immediate: true });
 const subtitle = computed(() => {
   if (!image.value) return t("editor.noImage");
   if (unsavedNew.value) return count.value ? `${t("editor.combined.subtitle")} · ${countText.value}` : t("editor.combined.subtitle");
@@ -1512,6 +1518,22 @@ onMounted(async () => {
       // A window that failed to hide still loads its page again, or it could never close.
       await win.hide().catch(() => {});
       location.reload();
+    }),
+  );
+  // The core never restarts over unsaved drawings: it brings this window forward and asks here,
+  // and the restart goes on from here once the user saved them or let them go.
+  stops.push(
+    await onWindow<EditorLeave>(EDITOR_LEAVE_ASKED, async ({ then }) => {
+      if (closing || receiving) return;
+      if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
+      try {
+        await editor_set_unsaved(false);
+        await (then === "update" ? update_install() : app_restart());
+      } catch (error) {
+        say(errorText(error));
+      }
+      // Only a restart that did not happen comes back here.
+      await editor_set_unsaved(dirty.value).catch(() => {});
     }),
   );
   // A page that loads after `editor://opened` was sent picks the images up in the order they

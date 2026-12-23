@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Error, UpdaterExt};
 
 use crate::network::{self, Blocked, Traffic};
-use crate::{trace, AppState};
+use crate::{recording, trace, AppState};
 
 /// To every window: the update's state changed. Payload: [`UpdateView`].
 pub const UPDATE_CHANGED: &str = "update://changed";
@@ -227,7 +227,7 @@ impl Update {
         if let Some(blocked) = network::gate(app, Traffic::UpdateCheck) {
             return Err(blocked);
         }
-        if lock(&self.view).status == "off" || self.busy.swap(true, Ordering::SeqCst) {
+        if matches!(lock(&self.view).status, "off" | "installing") || self.busy.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
         // An update that waits stays in sight while a newer one is asked for.
@@ -367,16 +367,22 @@ impl Update {
         }
     }
 
-    /// The user restarts for the update: it is installed and the app started again. Returns only
-    /// when that failed; the update then still waits.
+    /// The user restarts for the update: a running take ends first, then the update is installed
+    /// and the app started again. Returns only when that failed; the update then still waits.
+    /// Blocks for as long as the take needs to finish, so it never runs on the main thread.
     pub fn install(&self, app: &AppHandle) -> Result<(), String> {
         let Some((update, bytes)) = lock(&self.ready).take() else {
             return Err("no update is downloaded".into());
         };
         self.set(app, |view| view.status = "installing");
+        // Windows' installer ends the process inside `install`, without any exit event, so the
+        // take and a transcription end here and not in `lib.rs`.
+        recording::end_for_restart(app);
+        recording::transcript::end_for_exit(app);
         match update.install(&bytes) {
             Ok(()) => app.restart(),
             Err(error) => {
+                recording::restart_failed(app);
                 trace::log(format!("[glimpsfy] update: {error}"));
                 let message = error.to_string();
                 *lock(&self.ready) = Some((update, bytes));

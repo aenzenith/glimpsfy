@@ -44,6 +44,7 @@ const EVENTS: &[&str] = &[
     "settings://section-requested",
     "settings://changed",
     "editor://opened",
+    "editor://leave-asked",
     "permissions://changed",
     "displays://changed",
     "shortcut://failed",

@@ -20,6 +20,7 @@
 //! that keeps its drawings editable.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use glimpsfy_annotate::BeautifyStyle;
@@ -46,6 +47,9 @@ pub mod events {
     /// To the editor window: a new image is open; read its bytes with `editor_image`. Payload:
     /// `EditorImage`.
     pub const EDITOR_OPENED: &str = "editor://opened";
+    /// To the editor window: Glimpsfy is about to restart and the editor holds unsaved drawings.
+    /// Payload: `EditorLeave`.
+    pub const EDITOR_LEAVE_ASKED: &str = "editor://leave-asked";
 }
 
 /// The header that describes the raw pixels of a rendered call.
@@ -1284,6 +1288,47 @@ pub async fn editor_image(token: String) -> CommandResult<Response> {
         }))
     })
     .await
+}
+
+/// Whether the editor's page holds drawings that are not saved.
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+
+/// The editor's page says whether it holds unsaved drawings, so a restart asks about them first.
+#[tauri::command]
+pub fn editor_set_unsaved(unsaved: bool) {
+    UNSAVED.store(unsaved, Ordering::SeqCst);
+}
+
+/// What the editor's page calls once its unsaved drawings are saved or let go.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Leave {
+    /// `update_install`.
+    Update,
+    /// `app_restart`.
+    Restart,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorLeave {
+    then: Leave,
+}
+
+/// Before a restart: while the editor holds unsaved drawings, brings it forward with its question
+/// and returns true. The restart then stops here, and the page starts it again (`then`) when the
+/// user saved the drawings or let them go, so nothing waits for an answer that never comes.
+pub fn editor_asks_first(app: &AppHandle, then: Leave) -> bool {
+    if !UNSAVED.load(Ordering::SeqCst) || app.get_webview_window(WindowKind::Editor.label()).is_none() {
+        return false;
+    }
+    crate::windows::open(app, WindowKind::Editor);
+    let _ = app.emit_to(
+        EventTarget::webview_window(WindowKind::Editor.label()),
+        events::EDITOR_LEAVE_ASKED,
+        EditorLeave { then },
+    );
+    true
 }
 
 /// Forgets one of the editor's images: the old one once the page moved on, every one when the

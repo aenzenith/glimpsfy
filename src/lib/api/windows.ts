@@ -219,7 +219,8 @@ export type Platform = {
 /** The system, the Linux session and what the platform can do. It does not change while the app
  * runs, so a page reads it once. */
 export const app_platform = () => call<Platform>("app_platform");
-/** Quits and starts Glimpsfy again (after the screen recording permission changed). */
+/** Ends a running recording and starts Glimpsfy again (after the screen recording permission
+ * changed). It resolves only when the editor asks about unsaved drawings first. */
 export const app_restart = () => call<void>("app_restart");
 
 export type FileFilter = { name: string; extensions: string[] };

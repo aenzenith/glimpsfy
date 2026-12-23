@@ -421,10 +421,20 @@ pub fn app_platform() -> Platform {
     crate::desktop::describe()
 }
 
-/// Quits and starts Glimpsfy again, as macOS asks after the screen recording permission changes.
+/// Ends a running take and starts Glimpsfy again, as macOS asks after the screen recording
+/// permission changes. It returns only when the editor asks about unsaved drawings first; the
+/// editor then calls it again.
 #[tauri::command]
-pub fn app_restart(app: AppHandle) {
-    app.restart();
+pub async fn app_restart(app: AppHandle) -> CommandResult<()> {
+    if super::render::editor_asks_first(&app, super::render::Leave::Restart) {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::recording::end_for_restart(&app);
+        app.restart()
+    })
+    .await
+    .map_err(|e| CommandError::internal(e.to_string()))
 }
 
 /// A file type the file picker offers.

@@ -209,7 +209,8 @@ pub fn run() {
         .run(|app, event| {
             // Every quit (the menu, Settings, the dev driver) comes through here. A take still
             // running would be cut at its last fragment and miss the history, so it ends first.
-            // A restart cannot be held; Tauri ignores `prevent_exit` for it.
+            // A restart cannot be held, because Tauri ignores `prevent_exit` for it; the commands
+            // that restart end the take themselves first (`recording::end_for_restart`).
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
                 // A transcription is cancelled first, a restart included: its model has to leave
                 // the GPU before the process ends.

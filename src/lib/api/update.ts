@@ -39,7 +39,8 @@ export function update_check(): Promise<void> {
   return call("update_check");
 }
 
-/** Installs the downloaded update and restarts; it resolves only when the install failed. */
+/** Ends a running recording, installs the downloaded update and restarts. It resolves only when
+ * the editor asks about unsaved drawings first, and it fails when the install did. */
 export function update_install(): Promise<void> {
   return call("update_install");
 }

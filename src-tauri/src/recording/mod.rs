@@ -2015,9 +2015,38 @@ fn take_running(recording: &RecordingApp) -> bool {
     recording.recorder.state() != RecordingState::Idle || recording.ending.load(Ordering::SeqCst) > 0
 }
 
-/// The quit thread: stops the take and exits once it has ended. A countdown that went live while
-/// it was being cancelled is stopped by the next round.
+/// The quit thread: stops the take and exits once it has ended.
 fn end_for_quit(app: &AppHandle, deadline: Instant) {
+    end_take(app, deadline);
+    // This exit goes through whatever started meanwhile.
+    *lock(&state(app).quitting) = Some(Instant::now());
+    app.exit(0);
+}
+
+/// Ends a running take before a restart, as a quit does, and returns once its file is complete
+/// and in the history, or after [`QUIT_WAIT`]. A restart cannot be held the way [`hold_exit`]
+/// holds a quit, so whoever restarts calls this first, off the main thread, which finishing a
+/// take needs.
+pub fn end_for_restart(app: &AppHandle) {
+    let Some(recording) = app.try_state::<RecordingApp>() else { return };
+    let deadline = {
+        let mut quitting = lock(&recording.quitting);
+        *quitting.get_or_insert_with(|| Instant::now() + QUIT_WAIT)
+    };
+    end_take(app, deadline);
+}
+
+/// The restart [`end_for_restart`] prepared did not happen: takes end with their toast and trim
+/// window again.
+pub fn restart_failed(app: &AppHandle) {
+    if let Some(recording) = app.try_state::<RecordingApp>() {
+        *lock(&recording.quitting) = None;
+    }
+}
+
+/// Stops the take and waits until it has ended. A countdown that went live while it was being
+/// cancelled is stopped by the next round.
+fn end_take(app: &AppHandle, deadline: Instant) {
     let mut step: Option<std::thread::JoinHandle<()>> = None;
     while take_running(state(app)) && Instant::now() < deadline {
         let now = state(app).recorder.state();
@@ -2041,9 +2070,6 @@ fn end_for_quit(app: &AppHandle, deadline: Instant) {
     if take_running(state(app)) {
         trace::log("[glimpsfy] quit: the recording did not finish in time");
     }
-    // This exit goes through whatever started meanwhile.
-    *lock(&state(app).quitting) = Some(Instant::now());
-    app.exit(0);
 }
 
 /// Whether the recording actions have their keys: always, now that recording works, and drawing

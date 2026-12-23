@@ -84,6 +84,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         render::editor_close,
         render::editor_painted,
         render::editor_set_document,
+        render::editor_set_unsaved,
         // ocr
         ocr::ocr_recognize,
         ocr::ocr_recognize_pixels,
