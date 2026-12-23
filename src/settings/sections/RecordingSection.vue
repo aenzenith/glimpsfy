@@ -360,7 +360,7 @@ function swatchKey(event: KeyboardEvent): void {
       <SegmentedControl :labelledby="ids.shape" :model-value="r.webcamShape" :options="shapes" @update:model-value="(v) => update((s) => (s.recording.webcamShape = v))" />
     </FormRow>
     <FormRow :label="t('settings.recording.webcamSize')" :label-id="ids.camSize">
-      <SegmentedControl :labelledby="ids.camSize" :model-value="r.webcamSize" :options="sizes3" @update:model-value="(v) => update((s) => (s.recording.webcamSize = v))" />
+      <SegmentedControl :labelledby="ids.camSize" :model-value="r.webcamSize === 'large' ? 'large' : 'small'" :options="sizes2" @update:model-value="(v) => update((s) => (s.recording.webcamSize = v))" />
     </FormRow>
     <FormRow :label="t('settings.recording.corner')" :for="ids.corner" :help="t('settings.recording.cornerHint')">
       <SelectControl :id="ids.corner" :model-value="r.webcamCorner" :options="corners" @update:model-value="(v) => update((s) => (s.recording.webcamCorner = v))" />

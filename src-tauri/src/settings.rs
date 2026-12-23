@@ -809,6 +809,7 @@ pub struct Recording {
     pub keys_only_shortcuts: bool,
     pub webcam_device: Option<String>,
     pub webcam_shape: WebcamShape,
+    /// The bubble has two sizes; `medium`, which earlier versions offered, is read as small.
     pub webcam_size: Size3,
     pub webcam_corner: Corner,
     pub recordings_folder: PathBuf,
@@ -857,7 +858,7 @@ impl Default for Recording {
             keys_only_shortcuts: true,
             webcam_device: None,
             webcam_shape: WebcamShape::Circle,
-            webcam_size: Size3::Medium,
+            webcam_size: Size3::Small,
             webcam_corner: Corner::BottomRight,
             recordings_folder: crate::paths::default_movies(),
             gif_fps: 15,
