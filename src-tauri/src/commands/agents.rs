@@ -119,6 +119,8 @@ pub enum AgentOutcome {
     Allowed,
     /// A timed permission sent it.
     Timed,
+    /// The permanent permission sent it.
+    Always,
     Denied,
     TimedOut,
     Locked,
@@ -139,7 +141,7 @@ pub struct AgentLogEntry {
     pub outcome: AgentOutcome,
 }
 
-/// What an agent's toast tells: `agentSent` (a timed permission sent a capture), `agentTimedOut`
+/// What an agent's toast tells: `agentSent` (a timed or the permanent permission sent a capture), `agentTimedOut`
 /// (a request nobody answered) and `agentLocked` (requests refused while the screen was locked,
 /// told once after it unlocked).
 #[derive(Clone, Debug, Serialize)]
@@ -151,6 +153,8 @@ pub struct AgentToast {
     pub kind: AgentAskKind,
     /// The minutes the timed permission has left, rounded up.
     pub minutes_left: Option<u32>,
+    /// The permanent permission sent it, so the toast leads to Settings and has nothing to revoke.
+    pub always: bool,
     /// How many requests the screen lock refused.
     pub count: u32,
     /// The names of the agents whose requests it refused, each once.

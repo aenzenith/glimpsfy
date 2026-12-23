@@ -314,7 +314,8 @@ impl Host for AppHost {
             (card.or(last), agent)
         };
         let outcome_name = match outcome {
-            Outcome::Sent { granted: true, .. } => AgentOutcome::Timed,
+            Outcome::Sent { granted: true, timed: true } => AgentOutcome::Timed,
+            Outcome::Sent { granted: true, timed: false } => AgentOutcome::Always,
             Outcome::Sent { .. } => AgentOutcome::Allowed,
             Outcome::Denied => AgentOutcome::Denied,
             Outcome::TimedOut => AgentOutcome::TimedOut,
@@ -333,10 +334,13 @@ impl Host for AppHost {
         log::append(app, &entry);
 
         match outcome {
-            Outcome::Sent { granted, .. } => {
+            Outcome::Sent { granted, timed } => {
                 if *granted {
                     let state = agents(app);
-                    let minutes = state.gate.grant_left(connection).map(|left| left.as_secs().div_ceil(60) as u32);
+                    let minutes = timed
+                        .then(|| state.gate.grant_left(connection))
+                        .flatten()
+                        .map(|left| left.as_secs().div_ceil(60) as u32);
                     let mut toast = windows::Toast::new(windows::ToastKind::AgentSent);
                     toast.thumbnail = card.as_ref().and_then(|c| c.thumbnail.clone());
                     toast.agent = Some(AgentToast {
@@ -344,6 +348,7 @@ impl Host for AppHost {
                         connection,
                         kind: kind_of(ask),
                         minutes_left: minutes,
+                        always: !timed,
                         count: 1,
                         agents: Vec::new(),
                     });
@@ -359,6 +364,7 @@ impl Host for AppHost {
                     connection,
                     kind: kind_of(ask),
                     minutes_left: None,
+                    always: false,
                     count: 1,
                     agents: Vec::new(),
                 });

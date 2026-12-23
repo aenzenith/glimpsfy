@@ -139,6 +139,9 @@ fn apply(
     if saved.general.show_menu_bar_icon != previous.general.show_menu_bar_icon {
         crate::tray::set_visible(app, saved.general.show_menu_bar_icon);
     }
+    if saved.agents.without_asking != previous.agents.without_asking {
+        crate::agents::set_without_asking(app, saved.agents.without_asking);
+    }
     if saved.agents.enabled != previous.agents.enabled {
         crate::agents::apply(app, saved.agents.enabled);
     }

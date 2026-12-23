@@ -252,8 +252,10 @@ export type Upload = Extra & {
 
 /** Settings › Agents: the local MCP server (macOS only), off until the user turns it on. */
 export type Agents = Extra & {
-  /** Agents may connect and send requests, each of which the user approves. */
+  /** Agents may connect and send requests, each of which the user approves unless `withoutAsking` is on. */
   enabled: boolean;
+  /** Every connected agent's requests go without the approval card. */
+  withoutAsking: boolean;
 };
 
 export type Settings = Extra & {

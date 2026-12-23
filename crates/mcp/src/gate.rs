@@ -1,5 +1,6 @@
 //! The approval gate: every request waits here for the user's answer, and nothing but an answer
-//! the user gave, a timed permission the user gave, or nothing at all lets one through.
+//! the user gave, a timed permission the user gave, or the permanent permission the user turned on
+//! in Settings lets one through.
 //!
 //! The gate knows connections and requests by number only. A timed permission belongs to the
 //! connection it was given on, never to the name an agent calls itself, so another process that
@@ -101,6 +102,9 @@ impl Decision {
 pub enum Admission {
     /// The connection's timed permission covers it: it goes without a card.
     Granted,
+    /// The permanent permission covers it: it goes without a card. The number is the request's own,
+    /// which a selection the user is asked for is known by.
+    Always(RequestId),
     /// It holds a place in the queue; the card shows it once [`Gate::open`] is called.
     Queued(RequestId),
     Locked,
@@ -150,6 +154,8 @@ struct State {
     visible_since: Option<Instant>,
     grants: HashMap<ConnectionId, Grant>,
     locked: bool,
+    /// The permanent permission ([`Gate::set_always`]).
+    always: bool,
     /// The connections whose requests were refused while the screen was locked, one entry per
     /// request, for the note after the unlock.
     missed: Vec<ConnectionId>,
@@ -271,14 +277,22 @@ impl Gate {
         value
     }
 
+    /// Turns the permanent permission on or off: while it is on, every connection's requests go
+    /// without a card, at any rate, those whose area the user selects too. A locked screen still
+    /// refuses them, and the command line's ([`Gate::admit_once`]) still wait on the card. Requests
+    /// that already wait go on waiting for their answer.
+    pub fn set_always(&self, always: bool) {
+        self.state().always = always;
+    }
+
     /// Takes a new request of `connection`. `pick` is a request whose area the user selects,
     /// which a timed permission never covers.
     pub fn admit(&self, connection: ConnectionId, pick: bool) -> Admission {
         self.enqueue(connection, pick, false)
     }
 
-    /// Takes a request that neither takes nor gives a timed permission: it always waits on the
-    /// card, and Allow for 10 minutes is refused. The command line's requests are such, because
+    /// Takes a request that neither takes nor gives a timed permission, and that the permanent one
+    /// does not cover: it always waits on the card, and Allow for 10 minutes is refused. The command line's requests are such, because
     /// every process of the user shares its connection, so a permission given to one script would
     /// go to any other process, and would outlast the script.
     pub fn admit_once(&self, connection: ConnectionId) -> Admission {
@@ -290,6 +304,11 @@ impl Gate {
             if state.locked {
                 state.missed.push(connection);
                 return (Admission::Locked, false);
+            }
+            if state.always && !once {
+                let id = state.next;
+                state.next += 1;
+                return (Admission::Always(id), false);
             }
             if !pick && !once {
                 if let Some(grant) = state.grants.get_mut(&connection) {
@@ -785,6 +804,23 @@ mod tests {
             assert_eq!(gate.grant_left(1), None, "{name}");
             assert!(matches!(gate.admit(1, false), Admission::Queued(_)), "{name}: asked again");
         }
+    }
+
+    #[test]
+    fn the_permanent_permission_covers_agents_only_and_never_a_locked_screen() {
+        let (gate, _) = gate();
+        gate.set_always(true);
+        for _ in 0..=GRANT_RATE {
+            assert!(matches!(gate.admit(1, false), Admission::Always(_)), "no rate limit asks again");
+        }
+        assert!(matches!(gate.admit(2, true), Admission::Always(_)), "a selection opens without the card");
+        assert!(matches!(gate.admit_once(0), Admission::Queued(_)), "the command line is still asked");
+        gate.lock_screen();
+        assert_eq!(gate.admit(1, false), Admission::Locked);
+        gate.unlock_screen();
+        assert!(matches!(gate.admit(1, false), Admission::Always(_)), "it outlasts the lock");
+        gate.set_always(false);
+        assert!(matches!(gate.admit(1, false), Admission::Queued(_)), "turned off, it asks again");
     }
 
     #[test]

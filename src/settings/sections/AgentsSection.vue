@@ -2,8 +2,8 @@
 // Settings › Agents (D34): the local MCP server's switch and the command an agent's settings
 // take, the agents that connected since the app started with their timed permissions, and the
 // log of the last 7 days' requests. The server is off until the user turns it on here; the page
-// follows `agents://changed` and `agents://log-changed`, and every request it lists was answered
-// on the approval card, never here.
+// follows `agents://changed` and `agents://log-changed`. A request is answered on the approval card,
+// never here, unless Allow without asking lets every one through.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import FormRow from "../../components/FormRow.vue";
@@ -32,8 +32,9 @@ import { describeError, uid } from "../text";
 
 const props = defineProps<{ settings: Settings }>();
 
-const ids = { enable: uid("agents-on") };
+const ids = { enable: uid("agents-on"), always: uid("agents-always") };
 const on = computed(() => props.settings.agents?.enabled ?? false);
+const always = computed(() => props.settings.agents?.withoutAsking ?? false);
 
 const state = ref<AgentsState | null>(null);
 /** When `state` arrived, so the timed permissions count down between the core's reports. */
@@ -45,6 +46,12 @@ const logError = ref<string | null>(null);
 function setEnabled(value: boolean): void {
   void update((s) => {
     s.agents = { ...(s.agents ?? {}), enabled: value };
+  });
+}
+
+function setAlways(value: boolean): void {
+  void update((s) => {
+    s.agents = { ...(s.agents ?? {}), withoutAsking: value };
   });
 }
 
@@ -127,6 +134,7 @@ function disconnect(c: AgentConnection): void {
 const OUTCOME: Record<AgentOutcome, { icon: string; tone?: "ok" | "warn"; label: Key }> = {
   allowed: { icon: "check", tone: "ok", label: "settings.agents.outcome.allowed" },
   timed: { icon: "check", tone: "ok", label: "settings.agents.outcome.timed" },
+  always: { icon: "check", tone: "ok", label: "settings.agents.outcome.always" },
   denied: { icon: "close", label: "settings.agents.outcome.denied" },
   timedOut: { icon: "timer", tone: "warn", label: "settings.agents.outcome.timedOut" },
   locked: { icon: "lock", label: "settings.agents.outcome.locked" },
@@ -196,6 +204,16 @@ onBeforeUnmount(() => {
       :tone="failed ? 'warn' : null"
     >
       <SwitchControl :id="ids.enable" :model-value="on" @update:model-value="setEnabled" />
+    </FormRow>
+    <FormRow
+      :label="t('settings.agents.always')"
+      :for="ids.always"
+      :help="always ? t('settings.agents.alwaysOnHelp') : t('settings.agents.alwaysOffHelp')"
+      :tone="on && always ? 'warn' : null"
+      :disabled="!on"
+      sub
+    >
+      <SwitchControl :id="ids.always" :model-value="always" :disabled="!on" @update:model-value="setAlways" />
     </FormRow>
     <FormRow :label="t('settings.agents.command')" :help="t('settings.agents.commandHelp')" :disabled="!on" stacked>
       <div class="a-cmd">

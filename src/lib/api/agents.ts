@@ -2,7 +2,7 @@
 // connected, their timed permissions and the log of requests. Mirrors
 // src-tauri/src/commands/agents.rs (D34).
 //
-// Nothing reaches an agent without the user: a request waits on the card in the toast window, and
+// Unless Settings › Agents › Allow without asking is on, a request waits on the card in the toast window, and
 // only that window may answer it (`agents_answer`), once the card has shown the request whole for
 // 0.6 s and with a click the hardware made. The card never holds what would be sent; its thumbnail
 // is a small picture of it.
@@ -88,9 +88,10 @@ export type AgentsState = {
   queue: AgentQueue;
 };
 
-/** How a request ended: `allowed` on the card, `timed` by a timed permission, `cancelled` by the
+/** How a request ended: `allowed` on the card, `timed` by a timed permission, `always` by the
+ * permanent one, `cancelled` by the
  * agent (or the agent went away). */
-export type AgentOutcome = "allowed" | "timed" | "denied" | "timedOut" | "locked" | "queueFull" | "cancelled" | "failed";
+export type AgentOutcome = "allowed" | "timed" | "always" | "denied" | "timedOut" | "locked" | "queueFull" | "cancelled" | "failed";
 
 export type AgentLogEntry = {
   atMs: EpochMs;
@@ -108,6 +109,8 @@ export type AgentToast = {
   kind: AgentAskKind;
   /** The minutes the timed permission has left, rounded up. */
   minutesLeft: number | null;
+  /** The permanent permission sent it: the toast leads to Settings and has nothing to revoke. */
+  always: boolean;
   /** How many requests the screen lock refused. */
   count: number;
   /** The names of the agents whose requests the lock refused, each once. */

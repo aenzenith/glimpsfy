@@ -956,8 +956,11 @@ impl Default for Upload {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Agents {
-    /// Agents may connect and send requests, each of which the user approves.
+    /// Agents may connect and send requests, each of which the user approves unless
+    /// `without_asking` is on.
     pub enabled: bool,
+    /// Every connected agent's requests go without the approval card. Off until the user turns it on.
+    pub without_asking: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

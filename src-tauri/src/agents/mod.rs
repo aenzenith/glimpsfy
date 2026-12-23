@@ -136,8 +136,14 @@ pub fn setup(app: &AppHandle) {
             move |mtm| crate::macos::approval::watch_session(&app, session_changed, mtm)
         });
     }
-    let enabled = app.state::<AppState>().settings.get().agents.enabled;
-    apply(app, enabled);
+    let settings = app.state::<AppState>().settings.get().agents;
+    set_without_asking(app, settings.without_asking);
+    apply(app, settings.enabled);
+}
+
+/// Turns the permanent permission on or off after Settings › Agents › Allow without asking changed.
+pub fn set_without_asking(app: &AppHandle, on: bool) {
+    agents(app).gate.set_always(on);
 }
 
 /// Opens or closes the socket after Settings › Agents changed.
@@ -297,6 +303,7 @@ fn session_changed(app: &AppHandle, change: crate::macos::approval::SessionChang
                 connection: 0,
                 kind: crate::commands::agents::AgentAskKind::Display,
                 minutes_left: None,
+                always: false,
                 count: missed.len() as u32,
                 agents: names,
             });
@@ -478,7 +485,7 @@ fn command_line_request(
     };
     let outcome = match state.gate.admit_once(COMMAND_LINE) {
         // `admit_once` never grants; nothing runs without the card.
-        Admission::Granted => AgentOutcome::Failed,
+        Admission::Granted | Admission::Always(_) => AgentOutcome::Failed,
         Admission::Locked => AgentOutcome::Locked,
         Admission::QueueFull => AgentOutcome::QueueFull,
         Admission::Queued(id) => {
@@ -510,6 +517,7 @@ fn command_line_request(
                 connection: COMMAND_LINE,
                 kind,
                 minutes_left: None,
+                always: false,
                 count: 1,
                 agents: Vec::new(),
             });

@@ -29,7 +29,8 @@ pub struct ClientInfo {
 /// What became of a request, for the log, the history and the toasts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Sent to the agent; `granted` when a timed permission sent it without a card.
+    /// Sent to the agent; `granted` when it went without a card, by a timed permission (`timed`) or
+    /// by the permanent one.
     Sent {
         granted: bool,
         timed: bool,
@@ -265,6 +266,20 @@ fn call<H: Host>(
         Admission::Granted => {
             return match host.prepare(connection, ask) {
                 Ok((content, _)) => end(None, Outcome::Sent { granted: true, timed: true }, &content),
+                Err(error) => end(None, Outcome::Failed(error), &[]),
+            };
+        }
+        Admission::Always(id) => {
+            // Preparing comes first for a selection too: it finds a missing permission before the
+            // overlay opens.
+            let content = match host.prepare(connection, ask) {
+                Ok(_) if ask.is_pick() => host.select(id, connection, ask),
+                Ok((content, _)) => Ok(content),
+                Err(error) => Err(error),
+            };
+            return match content {
+                Ok(content) => end(None, Outcome::Sent { granted: true, timed: false }, &content),
+                Err(ToolError::UserDenied) => end(None, Outcome::Denied, &[]),
                 Err(error) => end(None, Outcome::Failed(error), &[]),
             };
         }

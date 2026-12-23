@@ -1,9 +1,10 @@
 <script setup lang="ts">
-// The agents' toasts (D34, Y1): `agentSent`, the row a timed permission's capture brings, with
-// the lock that takes the permission back; `agentTimedOut`, the quiet card of a request nobody
-// answered, which leaves by itself; and `agentLocked`, the quiet card that tells once, after the
-// unlock, which requests the screen lock refused. The quiet cards share the approval card's
-// width and picture (AgentCard.vue) and open the log in Settings › Agents.
+// The agents' toasts (D34, Y1): `agentSent`, the row a timed or the permanent permission's
+// capture brings, with the lock that takes the timed one back or the gear that opens Settings;
+// `agentTimedOut`, the quiet card of a request nobody answered, which leaves by itself; and
+// `agentLocked`, the quiet card that tells once, after the unlock, which requests the screen lock
+// refused. The quiet cards share the approval card's width and picture (AgentCard.vue) and open
+// the log in Settings › Agents.
 import { computed } from "vue";
 
 import GIcon from "../components/GIcon.vue";
@@ -25,7 +26,8 @@ const sentMeta = computed(() => {
   const a = agent.value;
   if (!a) return "";
   const parts = [kindName(a.kind)];
-  if (a.minutesLeft != null) parts.push(t("toast.agent.grantLeft", { n: a.minutesLeft }));
+  if (a.always) parts.push(t("toast.agent.always"));
+  else if (a.minutesLeft != null) parts.push(t("toast.agent.grantLeft", { n: a.minutesLeft }));
   return parts.join(" · ");
 });
 
@@ -46,14 +48,14 @@ function revoke(): void {
   if (connection != null) agents_revoke(connection).catch((error) => console.warn("agents_revoke", error));
 }
 
-function openLog(): void {
+function openSettings(): void {
   emit("dismiss");
   window_open_settings("agents").catch((error) => console.warn("window_open_settings", error));
 }
 </script>
 
 <template>
-  <!-- A capture a timed permission sent: an ordinary toast row. -->
+  <!-- A capture a timed or the permanent permission sent: an ordinary toast row. -->
   <div v-if="toast.kind === 'agentSent'" class="g-toast" role="status">
     <div class="g-toast-thumb">
       <img v-if="toast.thumbnail" :src="toast.thumbnail" alt="" draggable="false" />
@@ -66,7 +68,12 @@ function openLog(): void {
     </div>
     <div class="g-toast-actions">
       <!-- The tips open to the left: the window leaves no room above or below the stack. -->
-      <TipWrap :tip="t('agent.revoke')" side="left">
+      <TipWrap v-if="agent?.always" :tip="t('toast.agent.openSettings')" side="left">
+        <button type="button" class="g-btn" data-size="small" :aria-label="t('toast.agent.openSettings')" @click="openSettings">
+          <GIcon name="settings" :size="16" />
+        </button>
+      </TipWrap>
+      <TipWrap v-else :tip="t('agent.revoke')" side="left">
         <button type="button" class="g-btn" data-size="small" :aria-label="t('agent.revoke')" @click="revoke">
           <GIcon name="lock" :size="16" />
         </button>
@@ -104,7 +111,7 @@ function openLog(): void {
       </div>
     </div>
     <div class="ag-acts2">
-      <button type="button" class="g-button" data-variant="plain" @click="openLog"><GIcon name="history" :size="16" />{{ t("toast.agent.openLog") }}</button>
+      <button type="button" class="g-button" data-variant="plain" @click="openSettings"><GIcon name="history" :size="16" />{{ t("toast.agent.openLog") }}</button>
       <span class="g-spacer"></span>
       <TipWrap :tip="t('toast.dismiss')" side="left">
         <button type="button" class="g-btn" data-size="small" :aria-label="t('toast.dismiss')" @click="emit('dismiss')">
