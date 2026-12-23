@@ -89,6 +89,10 @@ export type Toast = {
 
 export const window_open = (kind: WindowKind) => call<void>("window_open", { kind });
 
+/** This ordinary window's page is mounted, so the core can show the window; it stays hidden until
+ * then (two seconds at most), or it would come up white. */
+export const window_page_ready = () => call<void>("window_page_ready");
+
 export type SettingsSection = "general" | "shortcuts" | "output" | "beautify" | "recording" | "ocr" | "upload" | "agents" | "about";
 /** Opens Settings at `section` (Upload, when no upload host is chosen yet) instead of the section
  * shown last. */

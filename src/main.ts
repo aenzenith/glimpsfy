@@ -6,7 +6,7 @@ import { createApp, type Component } from "vue";
 
 import { on } from "./lib/api/core";
 import { settings_get } from "./lib/api/settings";
-import { app_log } from "./lib/api/windows";
+import { app_log, window_page_ready } from "./lib/api/windows";
 import { SETTINGS_CHANGED } from "./lib/events";
 import { setLanguage } from "./lib/i18n";
 import { followNetwork } from "./lib/network";
@@ -146,6 +146,8 @@ async function start(): Promise<void> {
 
   const { default: root } = await page.load();
   createApp(root).mount("#app");
+  // The core shows an ordinary window only now; the other windows have their own way to appear.
+  if (!page.floating && !page.transparent) void window_page_ready().catch(() => {});
 }
 
 void start();

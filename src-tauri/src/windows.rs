@@ -5,8 +5,9 @@
 //! window's label (`overlay-<display id>`, `toast`, `settings`…). Windows are made in code, never
 //! in `tauri.conf.json`, because the overlays depend on the displays connected at run time.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use glimpsfy_capture::DisplayId;
@@ -494,23 +495,118 @@ pub fn toast_pointer(app: &AppHandle) -> Option<glimpsfy_capture::LogicalPoint> 
 // -------------------------------------------------------------------------- ordinary windows
 
 /// Opens (or brings forward) one of the app's ordinary windows on the active screen
-/// (`active_point`). A new window is made hidden and shown once it is in place, so it never
-/// flashes on the main screen first; an open window moves only when it sits on another screen,
-/// and a hidden one (the editor waits hidden, see [`prewarm_editor`]) is placed as a new one.
+/// (`active_point`). A new window is made hidden and shown once it is in place and its page is
+/// drawn ([`show_once_drawn`]), so it never flashes on the main screen or comes up as an empty
+/// white web view first; an open window moves only when it sits on another screen, and a hidden
+/// one (the editor waits hidden, see [`prewarm_editor`]) is placed as a new one.
 pub fn open(app: &AppHandle, kind: WindowKind) {
     let label = kind.label();
     // Read before the window is made or shown, so it never counts itself as the active one.
     let at = active_point(app);
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.unminimize();
-        let shown = window.is_visible().unwrap_or(true);
-        bring_forward(app, window, at, shown);
+        if window.is_visible().unwrap_or(true) {
+            bring_forward(app, window, at, true);
+        } else {
+            show_once_drawn(app, window, at);
+        }
         return;
     }
     match build(app, kind) {
-        Ok(window) => bring_forward(app, window, at, false),
+        Ok(window) => show_once_drawn(app, window, at),
         Err(error) => trace::log(format!("[glimpsfy] window {label}: {error}")),
     }
+}
+
+/// How long a window waits for its page before it is shown anyway: a page that failed to load must
+/// not leave the user with a window that never comes.
+const PAGE_DEADLINE: Duration = Duration::from_secs(2);
+
+/// What the ordinary windows' pages have drawn, by window label.
+#[derive(Default)]
+struct Pages {
+    /// The windows whose page is mounted in the user's theme and language.
+    drawn: HashSet<String>,
+    /// The windows asked for before their page was drawn, and where each goes.
+    waiting: HashMap<String, Waiting>,
+    asked: u64,
+}
+
+struct Waiting {
+    /// Tells this request from a later one for the same label when its deadline passes.
+    asked: u64,
+    at: Option<glimpsfy_capture::LogicalPoint>,
+}
+
+static PAGES: LazyLock<Mutex<Pages>> = LazyLock::new(Mutex::default);
+
+fn pages() -> std::sync::MutexGuard<'static, Pages> {
+    PAGES.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Shows a hidden ordinary window now when its page is drawn, else once the page says so
+/// ([`page_ready`]) or [`PAGE_DEADLINE`] passes. A web view shown earlier is a white rectangle
+/// until its page has loaded: 130 to 180 ms, measured in a development build.
+fn show_once_drawn(app: &AppHandle, window: WebviewWindow, at: Option<glimpsfy_capture::LogicalPoint>) {
+    let label = window.label().to_string();
+    let asked = {
+        let mut pages = pages();
+        if pages.drawn.contains(&label) {
+            None
+        } else {
+            pages.asked += 1;
+            let asked = pages.asked;
+            pages.waiting.insert(label.clone(), Waiting { asked, at });
+            Some(asked)
+        }
+    };
+    let Some(asked) = asked else {
+        bring_forward(app, window, at, false);
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PAGE_DEADLINE);
+        {
+            let mut pages = pages();
+            if pages.waiting.get(&label).is_none_or(|w| w.asked != asked) {
+                return;
+            }
+            pages.waiting.remove(&label);
+        }
+        trace::log(format!("[glimpsfy] window {label}: shown before its page was ready"));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || bring_forward(&handle, window, at, false));
+    });
+}
+
+/// An ordinary window's page is mounted: the window shows if it was asked for.
+pub fn page_ready(app: &AppHandle, window: WebviewWindow) {
+    let waiting = {
+        let mut pages = pages();
+        pages.drawn.insert(window.label().to_string());
+        pages.waiting.remove(window.label())
+    };
+    if let Some(waiting) = waiting {
+        bring_forward(app, window, waiting.at, false);
+    }
+}
+
+/// Gives the web view the colour of its page (`--win-content` in `src/styles/tokens.css`) in
+/// place of white, for the moments the page does not cover it: the first frame after the window
+/// shows, and a page that is late.
+fn paint_ground(app: &AppHandle, window: &WebviewWindow) {
+    use crate::settings::Appearance;
+    let dark = match app.state::<AppState>().settings.get().general.appearance {
+        Appearance::Dark => true,
+        Appearance::Light => false,
+        Appearance::System => window.theme().is_ok_and(|theme| theme == tauri::Theme::Dark),
+    };
+    let color = if dark { tauri::window::Color(28, 28, 33, 255) } else { tauri::window::Color(255, 255, 255, 255) };
+    // Only the web view: the window's own colour would reach the title bar, which follows the
+    // system's appearance and not the one chosen in Settings.
+    let webview: &tauri::Webview = window.as_ref();
+    let _ = webview.set_background_color(Some(color));
 }
 
 /// Makes one of the app's ordinary windows, hidden.
@@ -523,13 +619,22 @@ fn build(app: &AppHandle, kind: WindowKind) -> tauri::Result<WebviewWindow> {
         .min_inner_size(min_width, min_height)
         // Where the window stays when no screen can be read.
         .center()
-        .visible(false);
+        .visible(false)
+        // The editor loads its page again after each close, and is not drawn until it is back.
+        .on_page_load(|window, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Started {
+                pages().drawn.remove(window.label());
+            }
+        });
+    // A closed window of this kind left its page's mark behind.
+    pages().drawn.remove(kind.label());
     if kind == WindowKind::Editor {
         // The hidden editor's page loads again after each close and must finish while hidden;
         // macOS would suspend a page whose window is not on screen.
         builder = builder.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
     }
     let window = builder.build()?;
+    paint_ground(app, &window);
     // Linux has no app menu whose Close Window answers Ctrl+W, as ⌘W does on macOS.
     #[cfg(target_os = "linux")]
     crate::desktop::close_on_ctrl_w(&window);
@@ -603,6 +708,8 @@ fn bring_forward(
     at: Option<glimpsfy_capture::LogicalPoint>,
     only_if_elsewhere: bool,
 ) {
+    // The appearance may have changed since the window was made.
+    paint_ground(app, &window);
     #[cfg(target_os = "macos")]
     crate::macos::on_main(app, move |mtm| {
         crate::macos::center_on_screen(&window, at, only_if_elsewhere, mtm);

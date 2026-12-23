@@ -206,6 +206,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         update::update_install,
         // windows
         windows::window_open,
+        windows::window_page_ready,
         windows::window_open_settings,
         windows::window_take_settings_section,
         windows::toast_fit,

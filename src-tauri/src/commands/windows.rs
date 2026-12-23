@@ -83,6 +83,13 @@ pub fn window_open(app: AppHandle, kind: WindowKind) -> CommandResult<()> {
     Ok(())
 }
 
+/// An ordinary window's page is mounted in the user's theme and language, so its window can show
+/// without a white flash. `main.ts` calls it once per page load.
+#[tauri::command]
+pub fn window_page_ready(app: AppHandle, window: WebviewWindow) {
+    crate::windows::page_ready(&app, window);
+}
+
 /// A section of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
