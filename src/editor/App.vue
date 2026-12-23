@@ -739,13 +739,18 @@ async function output(kind: "copy" | "save" | "saveAs", format: ImageFormat | nu
     await baseChain;
     const r = rendered();
     if (!r) return false;
+    // The canvas stays open while the file is written: only what was rendered counts as saved.
+    const token = image.value?.token;
+    const written = engine.snapshot();
     // The history keeps the document with the entry this output makes or updates.
     if (r.source.kind === "editor") await editor_set_document(r.source.token, JSON.stringify(serializeDocument(engine.doc)));
     if (kind === "copy") await output_copy_rendered(r);
     else {
       await (kind === "save" ? output_save_rendered(r) : output_save_as_rendered(format ? { ...r, format } : r));
-      engine.markSaved();
-      unsavedNew.value = false;
+      if (image.value?.token === token) {
+        engine.markSaved(written);
+        unsavedNew.value = false;
+      }
     }
     return true;
   } catch (error) {

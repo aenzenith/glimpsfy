@@ -158,6 +158,25 @@ export type EngineOptions = {
   cropDrawsInside?: boolean;
 };
 
+/** The parts of the engine an output writes, as `markSaved` remembers them. */
+export type SavedState = { objects: AnnotationDocument["objects"]; base: string | null; beautify: BeautifyStyle | null };
+
+/** `object` with the fields that differ between `before` and `after`; a stroke's colour and width
+ * count on their own. The same object comes back when nothing differs. */
+function carry(object: AnnotationObject, before: AnnotationObject, after: AnnotationObject): AnnotationObject {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  if (same(before, after)) return object;
+  const changed = Object.fromEntries(Object.entries(after).filter(([key, value]) => !same(value, before[key as keyof AnnotationObject])));
+  if ("stroke" in object && "stroke" in before && "stroke" in after) {
+    changed.stroke = {
+      ...object.stroke,
+      ...(same(before.stroke.color, after.stroke.color) ? {} : { color: after.stroke.color }),
+      ...(before.stroke.width === after.stroke.width ? {} : { width: after.stroke.width }),
+    };
+  }
+  return { ...object, ...changed } as AnnotationObject;
+}
+
 export class AnnotationEngine {
   /** Counts every change the surfaces show; read it to subscribe. */
   readonly rev = ref(0);
@@ -274,10 +293,17 @@ export class AnnotationEngine {
     return this.doc.objects === this.saved && this.doc.beautify === this.savedBeautify && this.base !== this.savedBase;
   }
 
-  markSaved(): void {
-    this.saved = this.doc.objects;
-    this.savedBase = this.base;
-    this.savedBeautify = this.doc.beautify;
+  /** What an output is about to write, for `markSaved` once it has been written. */
+  snapshot(): SavedState {
+    return { objects: this.doc.objects, base: this.base, beautify: this.doc.beautify };
+  }
+
+  /** Marks `state` as saved. Writing a file takes a moment, so a caller that waited for it passes
+   * the snapshot it took before: what was drawn meanwhile is not in the file and stays unsaved. */
+  markSaved(state: SavedState = this.snapshot()): void {
+    this.saved = state.objects;
+    this.savedBase = state.base;
+    this.savedBeautify = state.beautify;
     this.bump();
   }
 
