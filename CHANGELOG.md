@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/aenzenith/glimpsfy/compare/v0.7.3...v0.8.0) (2026-12-23)
+
+
+### Features
+
+* **agents:** agents could be allowed to capture without asking ([c499b29](https://github.com/aenzenith/glimpsfy/commit/c499b29453e9c1213993237bce73d4ca1edf0fa8))
+
 ## [0.7.3](https://github.com/aenzenith/glimpsfy/compare/v0.7.2...v0.7.3) (2026-12-23)
 
 
