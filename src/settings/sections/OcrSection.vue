@@ -1,3 +1,21 @@
+<script lang="ts">
+// The models and their downloads outlive the section: a download runs on in the core when the
+// user looks at another section, and shows here again when they come back.
+import { reactive, ref } from "vue";
+
+import type { ModelInfo } from "../../lib/api/ocr";
+
+const models = ref<ModelInfo[] | null>(null);
+const modelsError = ref<string | null>(null);
+/** Downloads under way, by model: the job that can cancel it and the bytes so far. */
+const downloads = reactive(new Map<string, { job: string; received: number; total: number }>());
+const modelProblem = ref<string | null>(null);
+/** The downloads this page started, which report their own end. */
+const own = new Set<string>();
+/** When they ended: progress still on its way then is not a new download. */
+const ended = new Map<string, number>();
+</script>
+
 <script setup lang="ts">
 // Settings › Text recognition: the engine, the PP-OCR models, the languages the engine reads and
 // how the text comes out. Every state says what this build can really do: where the PP-OCR engine
@@ -5,7 +23,7 @@
 // with their sizes and nothing offers a download; a model that is on disk can still be removed.
 // The system's own engine (Vision, Windows' text recognition) is offered where `ocr_engines`
 // lists one; Linux has none, and PP-OCR is its only engine.
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted } from "vue";
 
 import FormRow from "../../components/FormRow.vue";
 import GIcon from "../../components/GIcon.vue";
@@ -20,7 +38,6 @@ import {
   ocr_engines,
   ocr_models,
   type LanguageInfo,
-  type ModelInfo,
   type ModelProgress,
   type OcrEngineId,
   type OcrEngines,
@@ -62,11 +79,6 @@ function pickEngine(engine: OcrEngineChoice): void {
 }
 
 // ------------------------------------------------------------------------------------- models
-const models = ref<ModelInfo[] | null>(null);
-const modelsError = ref<string | null>(null);
-/** Downloads under way, by model: the job that can cancel it and the bytes so far. */
-const downloads = reactive(new Map<string, { job: string; received: number; total: number }>());
-const modelProblem = ref<string | null>(null);
 let stopProgress: (() => void) | null = null;
 
 async function loadModels(): Promise<void> {
@@ -81,9 +93,13 @@ async function loadModels(): Promise<void> {
 /** Work offline keeps every download off; a model on disk still works and can be removed. */
 const offline = computed(() => props.settings.general.offline === true);
 
+/** One name per model, so a Settings window opened again can cancel a download it did not start. */
+const jobOf = (id: string) => `model-${id}`;
+
 async function download(model: ModelInfo): Promise<void> {
   if (offline.value || !ppOcrReady.value || downloads.has(model.id)) return;
-  const job = `model-${model.id}-${Date.now()}`;
+  const job = jobOf(model.id);
+  own.add(model.id);
   downloads.set(model.id, { job, received: 0, total: model.bytes });
   modelProblem.value = null;
   try {
@@ -91,9 +107,27 @@ async function download(model: ModelInfo): Promise<void> {
   } catch (error) {
     if (!(error instanceof ApiError && error.code === "cancelled")) modelProblem.value = describeError(error);
   } finally {
+    own.delete(model.id);
+    ended.set(model.id, performance.now());
     downloads.delete(model.id);
     await loadModels();
   }
+}
+
+/** A download that an earlier Settings window started shows here as well; once it ends or stops
+ * reporting, the models are read again. */
+const foreignTimers = new Map<string, number>();
+function progress(p: ModelProgress): void {
+  if (!own.has(p.model) && performance.now() - (ended.get(p.model) ?? -Infinity) < 1000) return;
+  downloads.set(p.model, { job: jobOf(p.model), received: p.received, total: p.total });
+  if (own.has(p.model)) return;
+  window.clearTimeout(foreignTimers.get(p.model));
+  const over = () => {
+    if (own.has(p.model)) return;
+    downloads.delete(p.model);
+    void loadModels();
+  };
+  foreignTimers.set(p.model, window.setTimeout(over, p.total > 0 && p.received >= p.total ? 800 : 10000));
 }
 
 async function remove(model: ModelInfo): Promise<void> {
@@ -123,15 +157,9 @@ onMounted(async () => {
     () => (ppOcrReady.value = false),
   );
   void loadModels();
-  stopProgress = await on<ModelProgress>(OCR_MODEL_PROGRESS, (p) => {
-    const d = downloads.get(p.model);
-    if (d) Object.assign(d, { received: p.received, total: p.total });
-  });
+  stopProgress = await on<ModelProgress>(OCR_MODEL_PROGRESS, progress);
 });
-onBeforeUnmount(() => {
-  stopProgress?.();
-  for (const d of downloads.values()) void ocr_cancel(d.job).catch(() => undefined);
-});
+onBeforeUnmount(() => stopProgress?.());
 
 // ---------------------------------------------------------------------------------- languages
 const list = ref<LanguageInfo[] | null>(null);
