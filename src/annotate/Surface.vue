@@ -275,7 +275,9 @@ function onBlur(): void {
     @input="onInput"
     @keydown="onKeyDown"
     @blur="onBlur"
+    @pointerdown.stop
     @mousedown.stop
+    @dblclick.stop
   />
 </template>
 

@@ -1213,6 +1213,12 @@ function onPointerDown(e: PointerEvent): void {
   if (result !== "text") e.preventDefault();
 }
 
+/** The mouse event that follows a press would move the focus to the canvas, away from the text
+ * field the press just opened, and an empty text that loses the focus is removed. */
+function onMouseDown(e: MouseEvent): void {
+  if (e.button === 0 && engine.editingId) e.preventDefault();
+}
+
 function onPointerMove(e: PointerEvent): void {
   if (pan && framed.value) {
     view.value = clampPan({ k: pan.view.k, ox: pan.view.ox + e.clientX - pan.x, oy: pan.view.oy + e.clientY - pan.y }, framed.value, room);
@@ -1617,6 +1623,7 @@ onUnmounted(() => {
         :aria-label="t('editor.canvas')"
         :style="{ cursor, '--e-image-radius': imageRadius }"
         @pointerdown="onPointerDown"
+        @mousedown="onMouseDown"
         @pointermove="onPointerMove"
         @pointerup="onPointerUp"
         @pointercancel="onPointerUp"
