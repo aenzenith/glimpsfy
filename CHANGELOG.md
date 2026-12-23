@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.2](https://github.com/aenzenith/glimpsfy/compare/v0.7.1...v0.7.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **annotate:** changing one option of an object reset its other options ([309bcbb](https://github.com/aenzenith/glimpsfy/commit/309bcbba487bbf3f1653c5f25b3cbc3595e74ef8))
+* **editor:** drawings made while a file was being saved counted as saved ([db413a4](https://github.com/aenzenith/glimpsfy/commit/db413a4592a0d4199cfa9b74ef763952667c1d1e))
+* **editor:** the Text tool closed its field on the click that opened it ([2482f19](https://github.com/aenzenith/glimpsfy/commit/2482f19141825b12561eb12c9ca96994d53b575f))
+* **history:** uploads to a host that was not confirmed yet always failed ([206fc1d](https://github.com/aenzenith/glimpsfy/commit/206fc1d2e2de50e8579487ebc5409bb592332dfb))
+* **overlay:** a stray click beside the selection threw its drawings away ([37196ea](https://github.com/aenzenith/glimpsfy/commit/37196ea052cc3f247c1863a543300f561b8ca477))
+* **settings:** leaving Text recognition cancelled a model download ([09f607f](https://github.com/aenzenith/glimpsfy/commit/09f607f0312e18eade41cf375bdc576c8db67af9))
+* **settings:** the camera bubble offered a Medium size that looked like Small ([0a61a56](https://github.com/aenzenith/glimpsfy/commit/0a61a56be8674d012f78fb435025f1d82964fe0b))
+* **update:** restarting for an update cut a running recording ([4a70280](https://github.com/aenzenith/glimpsfy/commit/4a70280695f856675441c732477aca71136167e5))
+
 ## [0.7.1](https://github.com/aenzenith/glimpsfy/compare/v0.7.0...v0.7.1) (2026-12-14)
 
 
