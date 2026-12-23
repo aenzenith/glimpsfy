@@ -101,7 +101,8 @@
 .o-live-bar { transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-spring); }
 .o-live-bar[data-shown="false"] { opacity: 0; transform: scale(0.96); pointer-events: none; }
 .o-live-bar[data-moving] { transition: left var(--dur-move) var(--ease-out), top var(--dur-move) var(--ease-out), opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-spring); }
-.o-hint-fade { opacity: 0; transition: opacity var(--dur-toast) var(--ease-out); }
+/* The faded hint still stands there, and must not take the presses meant for the screen. */
+.o-hint-fade { opacity: 0; pointer-events: none; transition: opacity var(--dur-toast) var(--ease-out); }
 @media (prefers-reduced-motion: reduce) {
   .o-live-bar, .o-live-bar[data-moving], .o-hint-fade { transition-duration: 0ms; }
 }

@@ -117,6 +117,8 @@ type Point = { x: number; y: number };
 
 /** The smallest selection; a smaller drag is a click. */
 const MIN_SELECTION = 6;
+/** How far a press beside a selection with drawings has to travel to start a new one. */
+const REPLACE_DRAG = 6;
 /** A handle's hit radius (its 28 px hit area). */
 const HANDLE_HIT = 14;
 const LENS_CELLS = 17;
@@ -245,6 +247,8 @@ let pendingMove: MouseEvent | null = null;
 let moveFrame = 0;
 let movedAt = 0;
 let start: Point | null = null;
+/** A press beside a selection that holds drawings, until it is a drag or let go. */
+let replacing: Point | null = null;
 let grab: { offset: Point; origin: Rect; handle: [number, number] | null } | null = null;
 let busy = false;
 /** The window a click took, while the selection is still that window (for Record). */
@@ -677,6 +681,7 @@ function resetSelection(): void {
   barsShown.value = false;
   placement.value = null;
   start = null;
+  replacing = null;
   grab = null;
   pickedWindow = null;
   pickedSize.value = null;
@@ -1667,6 +1672,13 @@ function onMouseDown(e: MouseEvent): void {
       barsShown.value = false;
       return;
     }
+    // A press beside a text being typed ends the typing, and a press beside the selection throws
+    // drawings away only once it becomes a drag: a stray click cannot be undone.
+    if (engine.editingId) return engine.finishText();
+    if (engine.hasDrawings()) {
+      replacing = p;
+      return;
+    }
   }
 
   // While another display holds the selection, no window shows as hovered here, so a press
@@ -1676,6 +1688,11 @@ function onMouseDown(e: MouseEvent): void {
     if (w) finishSelection(fromCorners({ x: w.rect.x, y: w.rect.y }, { x: w.rect.x + w.rect.width, y: w.rect.y + w.rect.height }), w.id);
     return;
   }
+  startDrag(p);
+}
+
+/** Starts a new selection at `p` in place of the one that is there. */
+function startDrag(p: Point): void {
   heldElsewhere.value = null;
   resetSelection();
   annotations.clear();
@@ -1759,6 +1776,14 @@ function handleMove(e: MouseEvent): void {
       }
       break;
     case "sel":
+      if (replacing) {
+        const from = replacing;
+        if (Math.hypot(p.x - from.x, p.y - from.y) < REPLACE_DRAG) break;
+        startDrag(from);
+        sel.value = dragged(from, p);
+        updateLoupe(p);
+        break;
+      }
       if (annotations.busy()) {
         annotations.move(toFrame(p), { shift: e.shiftKey, alt: e.altKey });
         break;
@@ -1814,6 +1839,7 @@ function onMouseUp(e: MouseEvent): void {
   flushMove();
   if (e.button !== 0) return;
   const p = point(e);
+  replacing = null;
   if (rulerOn.value) return rulerEl.value?.release(p, e);
   if (annotations.busy()) {
     annotations.end();
