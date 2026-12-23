@@ -12,6 +12,7 @@ import { keyLetter } from "../lib/key-letter";
 import { capture_start } from "../lib/api/capture";
 import { ApiError, on } from "../lib/api/core";
 import {
+  entryName,
   history_clear,
   history_copy,
   history_delete,
@@ -28,6 +29,7 @@ import {
   history_set_pinned,
   history_usage,
   onHistoryChanged,
+  thumbUrl,
   type DeleteOptions,
   type Entry,
   type EntryId,
@@ -43,12 +45,16 @@ import { record_open_trim } from "../lib/api/record";
 import { editor_combine, type CombineRequest } from "../lib/api/render";
 import { send_copy_path, send_list_targets, send_to_app, type SendTargets } from "../lib/api/send";
 import { settings_get, settings_set } from "../lib/api/settings";
-import { onUploadDone, onUploadFailed, onUploadProgress, upload_cancel, upload_file, upload_providers } from "../lib/api/upload";
+import { onUploadDone, onUploadFailed, onUploadProgress, upload_cancel, upload_file, upload_providers, type ConsentInfo } from "../lib/api/upload";
 import { app_copy_text, app_open_url, pin_open, popover_drag_out, window_open, window_open_settings } from "../lib/api/windows";
 import { SETTINGS_CHANGED } from "../lib/events";
 import { language, t, tp } from "../lib/i18n";
 import { ariaKeys, capsText, chord, commandHeld } from "../lib/keys";
 import { uploadsAllowed } from "../lib/network";
+import { codeOf, reasonText } from "../toast/reason";
+import { prepareUpload } from "../upload/flow";
+import FirstUploadDialog, { type DialogFile } from "../upload/FirstUploadDialog.vue";
+import { failureText } from "../upload/text";
 import { can, isMac } from "../lib/platform";
 import type { Settings } from "../lib/settings";
 import AppIcon from "./AppIcon.vue";
@@ -489,10 +495,49 @@ async function uploadOne(id: EntryId, provider: string | null): Promise<void> {
       setUpload(id, null);
       failed(error, t("history.action.upload"));
     } else {
-      setUpload(id, { state: "failed", reason: error instanceof Error ? error.message : String(error) });
+      setUpload(id, { state: "failed", reason: reasonText(codeOf(error)) });
     }
   }
 }
+
+/** The first-upload question and the entries it is for. */
+const asking = ref<{ consent: ConsentInfo; ids: EntryId[] } | null>(null);
+let checkingUpload = false;
+
+/** Checks the default host first, as every Upload does: a destination the user has not confirmed
+ * yet gets the first-upload dialog, and a host whose settings stop it sends the user to Settings. */
+async function uploadAll(ids: EntryId[]): Promise<void> {
+  if (!ids.length || checkingUpload) return;
+  checkingUpload = true;
+  const provider = settings.value?.upload.defaultProvider ?? null;
+  try {
+    const ready = await prepareUpload(provider);
+    asking.value = ready.kind === "needsConsent" ? { consent: ready.preflight.consent, ids } : null;
+    // Settings › Upload marks what is missing, which is where the fix happens.
+    if (ready.kind === "noProvider" || ready.kind === "blocked") await window_open_settings("upload");
+    else if (ready.kind === "ready") for (const id of ids) void uploadOne(id, provider);
+  } catch (error) {
+    asking.value = null;
+    failed(error, t("history.action.upload"));
+  } finally {
+    checkingUpload = false;
+  }
+}
+
+/** What the dialog shows of the capture; several at once show the first one. */
+const askingFile = computed<DialogFile | null>(() => {
+  const entry = asking.value ? entryOf(asking.value.ids[0]) : null;
+  if (!entry) return null;
+  const format = mediaPath(entry)?.split(".").pop()?.toUpperCase() ?? null;
+  return {
+    name: entryName(entry),
+    thumbnail: thumbUrl(entry),
+    width: entry.size?.width ?? null,
+    height: entry.size?.height ?? null,
+    format: format === "JPG" ? "JPEG" : format === "WEBP" ? "WebP" : format,
+    bytes: entry.fileBytes,
+  };
+});
 
 /** The targets of Settings › Output for the Send menus, read again when the settings change. */
 const sendTargets = shallowRef<SendTargets | null>(null);
@@ -581,11 +626,11 @@ const act: Actions = {
   upload(ids) {
     // ⌘U does nothing while Settings keep uploads off and every Upload is hidden.
     if (!uploadsAllowed.value) return;
-    const provider = settings.value?.upload.defaultProvider ?? null;
-    for (const id of ids) {
+    const wanted = ids.filter((id) => {
       const entry = entryOf(id);
-      if (entry && entry.kind !== "textCopy" && entry.kind !== "series" && uploads.value.get(id)?.state !== "uploading") void uploadOne(id, provider);
-    }
+      return entry && entry.kind !== "textCopy" && entry.kind !== "series" && uploads.value.get(id)?.state !== "uploading";
+    });
+    void uploadAll(wanted);
   },
   cancelUpload(id) {
     const u = uploads.value.get(id);
@@ -908,7 +953,7 @@ function move(key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown", extend:
 }
 
 function key(event: KeyboardEvent): void {
-  if (sheet.value || combining.value || confirming.value || menu.value) return;
+  if (sheet.value || combining.value || confirming.value || asking.value || menu.value) return;
   const target = event.target as HTMLElement;
   const typing = target.matches("input:not([type=range]):not([type=checkbox]), textarea, select");
   const k = keyLetter(event);
@@ -1063,7 +1108,8 @@ onMounted(async () => {
         const id = uploadEntry(f.uploadId);
         if (!id) return;
         if (f.kind === "cancelled") setUpload(id, null);
-        else setUpload(id, { state: "failed", reason: f.error.message });
+        // The host's own reason fits the card's one line; every other failure has a sentence.
+        else setUpload(id, { state: "failed", reason: f.kind === "provider" ? f.error.message : failureText(f, hostName(f.provider)) });
       }),
     ),
   ]);
@@ -1415,6 +1461,16 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
 
     <DeleteSheet v-if="sheet && sheetEntries.length" :entries="sheetEntries" :busy="busy" @confirm="confirmDelete" @cancel="sheet = null" />
     <CombineSheet v-if="combining && combineEntries.length" :entries="combineEntries" :busy="busy" @open="confirmCombine" @cancel="combining = null" />
+    <FirstUploadDialog
+      v-if="asking"
+      :consent="asking.consent"
+      :file="askingFile"
+      :can-choose-host="false"
+      @confirmed="uploadAll(asking.ids)"
+      @cancel="asking = null"
+      @stale="uploadAll(asking.ids)"
+      @keydown.esc.stop
+    />
     <ConfirmDialog
       v-if="confirming"
       :title="confirmText.title"

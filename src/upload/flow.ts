@@ -8,7 +8,7 @@
 //   if (ready.kind === "ready") await upload_capture(selection, ready.preflight.provider);
 //
 // The core enforces the same order on its own: an upload to an unconfirmed destination fails with
-// `permission_denied` and sends nothing.
+// `not_confirmed` and sends nothing.
 
 import { reactive } from "vue";
 
