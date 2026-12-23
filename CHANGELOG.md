@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3](https://github.com/aenzenith/glimpsfy/compare/v0.7.2...v0.7.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **windows:** the app's windows came up white before their page was drawn ([c33e736](https://github.com/aenzenith/glimpsfy/commit/c33e7361d67ba0b9c662cce70020105557689d1e))
+
 ## [0.7.2](https://github.com/aenzenith/glimpsfy/compare/v0.7.1...v0.7.2) (2026-12-23)
 
 
