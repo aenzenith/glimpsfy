@@ -546,6 +546,66 @@ fn a_retake_leaves_the_older_version_alone() {
     assert_eq!((fs::read(&own).unwrap(), fs::read(&saved).unwrap()), before);
 }
 
+/// What is said in a recording.
+fn said() -> Vec<Segment> {
+    [
+        (1_000, "Bir konuya daha karar verelim."),
+        (4_000, "İADE kuralını on dört güne çıkarıyoruz."),
+        (9_000, "Işık açık kalsın, iade metnini de ekleyelim."),
+    ]
+    .into_iter()
+    .map(|(start_ms, text)| Segment { start_ms, end_ms: start_ms + 2_500, text: text.into() })
+    .collect()
+}
+
+/// What was said in a recording leaves the search with the recording, with its text and with its
+/// file, and no sentence of it stays in the database.
+#[test]
+fn speech_is_found_by_its_moments_and_leaves_nothing_behind() {
+    let f = fixture(false);
+    let add = |name: &str| {
+        let mut new = screenshot(name, NOW);
+        new.kind = Some(EntryKind::Recording);
+        new.saved_path = Some(format!("/nowhere/{name}.mp4").into());
+        let entry = f.store.add(new, OwnFile::None).unwrap();
+        f.store.set_speech(&entry.id, Some(&said())).unwrap()
+    };
+    let find = |text: &str| f.store.search(text, &HistoryQuery::default()).unwrap();
+    let rows = || -> i64 {
+        let conn = Connection::open(f.store.paths().database()).unwrap();
+        conn.query_row("SELECT count(*) FROM segments", [], |r| r.get(0)).unwrap()
+    };
+    let deleted = add("Silinen");
+    assert_eq!(deleted.speech_count, Some(3));
+    // The words of a search may be said in different sentences.
+    let page = find("iade isik karar");
+    let found = page.items[0].text_match.as_ref().unwrap();
+    assert_eq!(
+        found.moments.iter().map(|m| (m.start_ms, m.words)).collect::<Vec<_>>(),
+        [(1_000, 1), (4_000, 1), (9_000, 2)]
+    );
+    assert_eq!(found.snippet, said()[2].text);
+    assert_eq!(find("iade fatura").total, 0);
+
+    f.store
+        .delete(&[deleted.id], &DeleteOptions::default(), &Hosts { host: Host::Deletes, calls: Mutex::new(Vec::new()) })
+        .unwrap();
+    assert_eq!((rows(), find("iade").total), (0, 0));
+
+    let forgotten = add("Unutulan");
+    f.store.set_speech(&forgotten.id, None).unwrap();
+    let replaced = add("Kırpılan");
+    let size = PixelSize { width: 10, height: 10 };
+    let replaced = f.store.set_recording_file(&replaced.id, Path::new("/nowhere/new.mp4"), 900, size, 5).unwrap();
+    assert_eq!((rows(), find("iade").total, replaced.speech_count), (0, 0, None));
+    assert_eq!(f.store.unread_speech().unwrap().len(), 2);
+
+    add("Eski");
+    let cleared = f.store.clear(&[]).unwrap();
+    assert!(!cleared.removed().is_empty());
+    assert_eq!((rows(), find("iade").total), (0, 0));
+}
+
 /// Writes the fixture of the current schema. Run once when a schema version is added:
 /// `cargo test -p glimpsfy-history -- --ignored write_schema_fixture`.
 #[test]
@@ -593,7 +653,8 @@ fn write_schema_fixture() {
     recording.kind = Some(EntryKind::Recording);
     recording.duration_ms = Some(42_000);
     recording.saved_path = Some("/Users/someone/Movies/Glimpsfy/checkout.mp4".into());
-    store.add(recording, OwnFile::None).unwrap();
+    let recording = store.add(recording, OwnFile::None).unwrap();
+    store.set_speech(&recording.id, Some(&said())).unwrap();
 
     let mut text = screenshot("Text from INV-2026-0412.pdf", NOW - 2 * DAY);
     text.kind = Some(EntryKind::TextCopy);

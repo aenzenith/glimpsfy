@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // One capture in the grid: the thumbnail (zoomed onto the match during a search), the marks,
 // the meta line, the quoted line of a search result, the upload state and the quick actions.
-import { computed, inject, onBeforeUnmount, onMounted } from "vue";
+import { computed, inject, onMounted } from "vue";
 
 import GIcon from "../components/GIcon.vue";
 import { entryName, fileUrl, thumbUrl, type HistoryItem } from "../lib/api/history";
@@ -11,6 +11,7 @@ import { uploadsAllowed } from "../lib/network";
 import { HISTORY, type HistoryContext } from "./context";
 import Marked from "./Marked.vue";
 import { copyable, formatBytes, formatDuration, formatTime, GRID } from "./model";
+import { uploadLine, useDragOut } from "./rows";
 import { seriesSub, skippedMark } from "./series";
 import Shot from "./Shot.vue";
 
@@ -47,12 +48,7 @@ const sub = computed(() => {
   return [time, dims, formatBytes(e.fileBytes, lang.value)].filter(Boolean).join(" · ");
 });
 
-const uploadText = computed(() => {
-  const u = upload.value;
-  if (!u) return "";
-  if (u.state === "failed") return t("history.upload.failedLine", { reason: u.reason });
-  return t("history.upload.progressLine", { host: u.host, sent: formatBytes(u.sent, lang.value), total: formatBytes(u.total, lang.value) });
-});
+const uploadText = computed(() => (upload.value ? uploadLine(upload.value, lang.value) : ""));
 const percent = computed(() => {
   const u = upload.value;
   return u && u.state === "uploading" && u.total > 0 ? Math.round((u.sent / u.total) * 100) : 0;
@@ -63,28 +59,7 @@ onMounted(() => {
   if (entry.value.kind === "textCopy") ctx.act.wantPreview(id.value);
 });
 
-// The drag of the file starts once the pointer moves 4 px with the button down.
-let start: { x: number; y: number } | null = null;
-function down(event: MouseEvent): void {
-  if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
-  // ⇧ would otherwise extend the page's text selection across the cards.
-  if (event.shiftKey) event.preventDefault();
-  start = { x: event.clientX, y: event.clientY };
-  window.addEventListener("mousemove", move);
-  window.addEventListener("mouseup", up, { once: true });
-}
-function move(event: MouseEvent): void {
-  if (!start || event.buttons !== 1) return up();
-  if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) return;
-  up();
-  // A series is a folder of frames, which its own menu shows in the file manager instead.
-  if (entry.value.kind !== "textCopy" && entry.value.kind !== "series") ctx.act.dragOut(id.value);
-}
-function up(): void {
-  start = null;
-  window.removeEventListener("mousemove", move);
-}
-onBeforeUnmount(up);
+const down = useDragOut(ctx, () => entry.value);
 
 function click(event: MouseEvent): void {
   if ((event.target as HTMLElement).closest("button")) return;

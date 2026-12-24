@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
 use crate::network::Traffic;
-use crate::recording::transcript::{self as work, TranscriptState};
+use crate::recording::transcript::{self as work, TranscriptState, Unread};
 
 /// Events this area owns. The TypeScript copy is in `src/lib/api/transcript.ts`.
 pub mod transcript_events {
@@ -25,6 +25,9 @@ pub mod transcript_events {
     /// A transcription made progress, with the words read since the last event. Payload:
     /// `recording::transcript::TranscriptProgress`.
     pub const PROGRESS: &str = "transcript://progress";
+    /// The reading of the recordings without a text went on, began or ended. Payload:
+    /// `recording::transcript::Unread`.
+    pub const UNREAD: &str = "transcript://unread";
 }
 
 /// How often a model download reports its progress at most.
@@ -124,7 +127,31 @@ pub async fn transcript_start(
     work::start(app, recording_id, language).await
 }
 
-/// Stops the model download started under `job`, or the transcription when `job` is null.
+/// How many recordings of the history have no text yet, so the search cannot look into them, and
+/// whether they are being read.
+#[tauri::command]
+pub async fn transcript_unread(app: AppHandle) -> CommandResult<Unread> {
+    off_main(move || work::unread(&app)).await
+}
+
+/// Reads the speech of those recordings one after another, or of the one named; `transcript://unread`
+/// reports it and `transcript_stop_unread` stops it. `not_found` when the speech model is not there.
+#[tauri::command]
+pub async fn transcript_read_unread(
+    app: AppHandle,
+    entry_id: Option<glimpsfy_history::EntryId>,
+) -> CommandResult<Unread> {
+    off_main(move || work::read_unread(&app, entry_id.as_ref())).await
+}
+
+/// Stops that reading; a transcription the user started in the trim window goes on.
+#[tauri::command]
+pub fn transcript_stop_unread(app: AppHandle) {
+    work::stop_unread(&app);
+}
+
+/// Stops the model download started under `job`, or the transcription (and the reading of the
+/// recordings without a text it belongs to) when `job` is null.
 #[tauri::command]
 pub fn transcript_cancel(app: AppHandle, job: Option<String>) {
     match job {

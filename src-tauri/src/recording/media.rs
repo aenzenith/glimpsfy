@@ -114,6 +114,19 @@ pub struct RecordingInfo {
     pub audio: AudioPresence,
     pub entry_id: Option<String>,
     pub start_format: StartFormat,
+    /// Where the window opens, when a search result opened it.
+    pub open_at: Option<OpenAt>,
+}
+
+/// The place a search result opens a recording at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenAt {
+    /// Milliseconds of the recording.
+    pub at_ms: u64,
+    /// The moments the search found, which the timeline marks.
+    #[serde(default)]
+    pub marks: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +218,7 @@ fn info(app: &AppHandle, known: &Known, format: StartFormat) -> RecordingInfo {
         audio: presence(&known.result.tracks),
         entry_id: known.entry_id.clone(),
         start_format: format,
+        open_at: None,
         result: known.result.clone(),
     }
 }
@@ -225,7 +239,7 @@ fn entry_recording_id(entry_id: &str, path: &Path) -> RecordingId {
 
 /// A history entry of kind recording, described from its file (or from the entry when the file
 /// cannot be read yet).
-fn from_entry(app: &AppHandle, entry_id: &str) -> CommandResult<Known> {
+pub(super) fn from_entry(app: &AppHandle, entry_id: &str) -> CommandResult<Known> {
     use glimpsfy_history::{EntryId, EntryKind};
     let store = crate::commands::history::store(app)?;
     let entry = store.get(&EntryId(entry_id.to_string())).map_err(|e| CommandError::not_found(e.to_string()))?;
@@ -283,7 +297,12 @@ fn describe(id: RecordingId, path: PathBuf, info: Option<&MediaInfo>, known: &Fa
 }
 
 /// Opens the trim window on a finished take or a history entry and tells it which.
-pub fn open_trim(app: &AppHandle, source: TrimSource, format: StartFormat) -> CommandResult<RecordingInfo> {
+pub fn open_trim(
+    app: &AppHandle,
+    source: TrimSource,
+    format: StartFormat,
+    open_at: Option<OpenAt>,
+) -> CommandResult<RecordingInfo> {
     let lib = library(app);
     let known = match source {
         TrimSource::Recording { recording_id } => {
@@ -295,7 +314,7 @@ pub fn open_trim(app: &AppHandle, source: TrimSource, format: StartFormat) -> Co
             known
         }
     };
-    let info = info(app, &known, format);
+    let info = RecordingInfo { open_at, ..info(app, &known, format) };
     *lock(&lib.current) = Some(info.clone());
     crate::windows::open(app, crate::commands::windows::WindowKind::Recorder);
     let _ = app.emit_to(tauri::EventTarget::webview_window("recorder"), events::TRIM, info.clone());

@@ -361,6 +361,8 @@ pub struct Entry {
     pub taken_from: Option<TakenFrom>,
     /// The entry this one is a retake of. The older entry may be deleted meanwhile.
     pub previous: Option<EntryId>,
+    /// How many sentences of a recording the search knows; `None` until its speech was read.
+    pub speech_count: Option<u32>,
 }
 
 impl Entry {
@@ -482,6 +484,38 @@ pub struct TextMatch {
     /// The index in `boxes` of the first match in the quoted line, which a card zooms onto.
     pub best: Option<u32>,
     pub image_size: Option<PixelSize>,
+    /// The sentences of a recording that hold a searched word, in the order they are said, at
+    /// most [`TextMatch::MAX_MOMENTS`].
+    pub moments: Vec<Moment>,
+    /// How many such sentences there are.
+    pub moment_count: u32,
+}
+
+impl TextMatch {
+    /// More moments than a user steps through; past them, those with the most words stay.
+    pub const MAX_MOMENTS: usize = 200;
+}
+
+/// A sentence said in a recording, in milliseconds of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Segment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+/// A sentence a search found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// The sentence, cut around its first match.
+    pub text: String,
+    pub highlights: Vec<TextRange>,
+    /// How many of the search's words it holds.
+    pub words: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

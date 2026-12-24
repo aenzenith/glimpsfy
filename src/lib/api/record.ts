@@ -360,7 +360,13 @@ export type RecordingInfo = {
   entryId: string | null;
   /** The format the export panel starts with ("Export as GIF" in the history asks for `gif`). */
   startFormat: "mp4" | "gif";
+  /** Where the window opens, when a search result opened it. */
+  openAt: OpenAt | null;
 };
+
+/** The place a search result opens a recording at, in milliseconds of it, and the search's
+ * moments, which the timeline marks. */
+export type OpenAt = { atMs: number; marks: number[] };
 
 export const RECORD_TICK = "record://tick";
 export const RECORD_STATE = "record://state";
@@ -523,9 +529,13 @@ export function record_rail_fit(size: { width: number; height: number; radius: n
 // ------------------------------------------------------------------- trim and export
 
 /** Opens the trim window for a finished take or a history entry (the history's "Trim and export"
- * and, with `gif`, "Export as GIF"). */
-export function record_open_trim(source: { recordingId: RecordingId } | { entryId: string }, format: "mp4" | "gif" = "mp4"): Promise<RecordingInfo> {
-  return call("record_open_trim", { source, format });
+ * and, with `gif`, "Export as GIF"), at a moment of it with `openAt`. */
+export function record_open_trim(
+  source: { recordingId: RecordingId } | { entryId: string },
+  format: "mp4" | "gif" = "mp4",
+  openAt: OpenAt | null = null,
+): Promise<RecordingInfo> {
+  return call("record_open_trim", { source, format, openAt });
 }
 
 export function record_trim_current(): Promise<RecordingInfo | null> {

@@ -1,8 +1,8 @@
 //! What a search result shows: the quoted line with its marks, and the boxes of every match in
 //! the recognised text, so a card can zoom onto one and the inspector can outline them all.
 
-use crate::fold::{match_ranges, Query};
-use crate::{RecognizedText, TextBox, TextMatch, TextRange};
+use crate::fold::{match_ranges, matches, Query};
+use crate::{Moment, RecognizedText, Segment, TextBox, TextMatch, TextRange};
 
 /// How many UTF-16 units of context the snippet keeps before and after the first match.
 const BEFORE: u32 = 34;
@@ -62,6 +62,8 @@ pub(crate) fn text_match(
                 best: lines.map(|_| first_box as u32),
                 boxes,
                 image_size: lines.map(|l| l.image_size),
+                moments: Vec::new(),
+                moment_count: 0,
             }
         }
         None => TextMatch {
@@ -72,8 +74,36 @@ pub(crate) fn text_match(
             boxes: Vec::new(),
             best: None,
             image_size: lines.map(|l| l.image_size),
+            moments: Vec::new(),
+            moment_count: 0,
         },
     }
+}
+
+/// Adds the sentences of a recording that hold a word of the query, each with the number of all
+/// that do. When nothing else gave a snippet, the sentence with the most words is it.
+pub(crate) fn add_moments(found: &mut TextMatch, query: &Query, said: Vec<(Segment, u32)>) {
+    let groups: Vec<Query> = query.groups.iter().map(|g| Query { groups: vec![g.clone()] }).collect();
+    found.moment_count = said.first().map_or(0, |(_, every)| *every);
+    let mut moments: Vec<Moment> = said
+        .into_iter()
+        .filter_map(|(segment, _)| {
+            let ranges = match_ranges(&segment.text, query);
+            if ranges.is_empty() {
+                return None;
+            }
+            let words = groups.iter().filter(|g| matches(&segment.text, g)).count() as u32;
+            let (text, highlights) = cut(&segment.text, &ranges);
+            Some(Moment { start_ms: segment.start_ms, end_ms: segment.end_ms, text, highlights, words })
+        })
+        .collect();
+    moments.sort_by_key(|m| m.start_ms);
+    let best = moments.iter().max_by(|a, b| a.words.cmp(&b.words).then(b.start_ms.cmp(&a.start_ms)));
+    if let (0, Some(best)) = (found.count, best) {
+        found.snippet = best.text.clone();
+        found.highlights = best.highlights.clone();
+    }
+    found.moments = moments;
 }
 
 /// The box of the match at `range` (UTF-16 units of the line's text): the union of the words it

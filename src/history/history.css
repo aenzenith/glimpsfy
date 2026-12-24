@@ -70,6 +70,39 @@
 .hv-textcard > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hv-placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--win-text-3); }
 
+/* a recording among the results, with the moments that hold the searched words */
+.hv-recrow { padding: 0 16px; }
+.hv-window .hv-rec { flex-direction: row; align-items: flex-start; gap: 18px; padding: 14px; background: var(--win-group); box-shadow: inset 0 0 0 0.5px var(--win-group-edge); overflow: visible; }
+.hv-window .hv-rec:hover { background: var(--win-hover); }
+.hv-window .hv-rec[aria-selected="true"] { background: var(--win-group); box-shadow: inset 0 0 0 2px var(--iris); }
+.hv-window .hv-rec[aria-selected="true"] .g-card-media { box-shadow: inset 0 0 0 0.5px var(--win-line); }
+.hv-rec-side { flex: none; }
+.hv-rec-text { flex: 1; min-width: 0; padding-top: 2px; }
+.hv-rec-name { font: var(--type-title); color: var(--win-text); overflow-wrap: anywhere; }
+.hv-rec-sub { margin-top: 1px; font: var(--type-caption); color: var(--win-text-3); font-variant-numeric: tabular-nums; }
+.hv-rec[aria-selected="true"] .hv-rec-sub { color: var(--win-text-2); }
+.hv-rec-snip { margin-top: 8px; font: var(--type-body); color: var(--win-text-2); overflow-wrap: anywhere; }
+.hv-moments { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 0 -8px; }
+.hv-moment { display: grid; grid-template-columns: minmax(40px, auto) 14px minmax(0, 1fr); gap: 10px; align-items: start; margin: 0; padding: 6px 8px; border: 0; border-radius: var(--radius-field); background: none; color: var(--win-text); font: var(--type-body); line-height: 18px; text-align: left; cursor: default; -webkit-appearance: none; appearance: none; }
+.hv-moment:hover { background: var(--win-hover); }
+.hv-moment[aria-pressed="true"] { background: var(--win-selection-soft); }
+.hv-moment:focus-visible { outline: 2px solid var(--win-focus); outline-offset: -2px; }
+.hv-moment > g-icon { margin-top: 2px; color: var(--win-text-2); }
+.hv-moment-time { font: var(--type-num); line-height: 18px; font-variant-numeric: tabular-nums; color: var(--win-iris-text); }
+.hv-moment-text { overflow-wrap: anywhere; }
+.hv-window .hv-moments-more { align-self: flex-start; margin: 2px 0 0; }
+p.hv-moments-more { padding: 0 8px; }
+.hv-strip { position: relative; height: 14px; margin-top: 7px; }
+.hv-strip::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 6px; border-radius: 3px; background: var(--win-line-strong); }
+.hv-strip-played { position: absolute; left: 0; top: 4px; height: 6px; border-radius: 3px; background: var(--win-selection-soft); }
+.hv-strip-mark { position: absolute; top: 1px; width: 3px; height: 12px; margin-left: -1.5px; border-radius: 1.5px; background: var(--iris); }
+.hv-strip-mark[data-on] { top: 0; width: 5px; height: 14px; margin-left: -2.5px; border-radius: 2.5px; background: #fff; box-shadow: inset 0 0 0 1.5px var(--iris); }
+
+/* no room beside the picture: the sentences take the row's whole width under it */
+.hv-window .hv-rec[data-narrow] { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; }
+.hv-rec[data-narrow] > .hv-rec-text { display: contents; }
+.hv-rec[data-narrow] :is(.hv-moments, .hv-rec-snip) { grid-column: 1 / -1; margin-inline: -6px; }
+
 /* a capture inside a box, placed by model.place(), with the outlines of its matches */
 .hv-shot { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; }
 .hv-shot > img { position: absolute; max-width: none; transform-origin: 0 0; -webkit-user-drag: none; user-select: none; }
@@ -99,7 +132,7 @@
 .hv-name:focus-visible, .hv-name:focus { background: var(--win-field); box-shadow: inset 0 0 0 1px var(--win-focus), 0 0 0 3px color-mix(in srgb, var(--win-focus) 35%, transparent); }
 .hv-file { margin-top: 1px; font: var(--type-caption); color: var(--win-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .hv-file > bdi { direction: ltr; unicode-bidi: isolate; }
-.hv-actions { display: flex; gap: 8px; margin-top: 14px; }
+.hv-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .hv-actions > .g-button { flex: 1; }
 .hv-iconrow { display: flex; justify-content: space-between; margin-top: 10px; padding: 0 6px; }
 .hv-props { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px 12px; margin: 0; font: var(--type-body); }
@@ -128,11 +161,27 @@
 
 /* the inline player: the recording plays under a glass bar */
 .hv-player { position: relative; height: 192px; border-radius: var(--radius-thumb); overflow: hidden; background: var(--win-sunken); }
-.hv-player > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .hv-player-bar { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 3; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 4px; border-radius: var(--radius-strip); }
 .hv-player-bar > .g-slider { flex: 1; min-width: 0; }
 .hv-time { font: var(--type-num-small); color: var(--text); white-space: nowrap; }
 .hv-time[data-muted] { color: var(--text-muted); }
+/* During a search the bar gives way to the strip of moments under the video. */
+.hv-player-video { position: absolute; inset: 0; }
+.hv-player-video > video { width: 100%; height: 100%; object-fit: contain; }
+.hv-player[data-moments] { height: auto; overflow: visible; background: none; }
+.hv-player[data-moments]:focus-visible { outline: 2px solid var(--win-focus); outline-offset: 4px; }
+.hv-player[data-moments] > .hv-player-video { position: relative; height: 192px; border-radius: var(--radius-thumb); overflow: hidden; background: var(--win-sunken); }
+.hv-seek { position: relative; }
+.hv-seek > input { position: absolute; inset: -4px 0; width: 100%; height: auto; margin: 0; opacity: 0; cursor: pointer; }
+.hv-seek:focus-within > .hv-strip { border-radius: 4px; outline: 2px solid var(--win-focus); outline-offset: 2px; }
+.hv-momentnav { display: flex; align-items: center; gap: 2px; margin: 6px 0 0 -6px; }
+.hv-momentnav-at { flex: 1; margin-left: 8px; font: var(--type-body); color: var(--win-text-2); }
+.hv-momentnav-at > b { margin-right: 4px; font: var(--type-num); color: var(--win-text); }
+.hv-passage { margin: 10px 0 0; font: var(--type-text); line-height: 20px; color: var(--win-text-2); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; cursor: text; }
+.hv-passage > [data-on] { color: var(--win-text); }
+.hv-speech-actions { margin-top: 10px; }
+.g-statusbar.hv-momentbar { height: 52px; gap: 8px; padding: 0 16px; }
+.hv-momentbar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------------------------------------------------------------- list view */
 .hv-tablewrap { padding: 6px 12px 0; }

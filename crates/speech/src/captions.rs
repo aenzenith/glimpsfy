@@ -79,6 +79,49 @@ pub fn cues(words: &[Word], language: &str, kept: &[Span]) -> Vec<Cue> {
     out
 }
 
+/// A sentence longer than this is parted, so a search answers a place and not a minute of speech.
+const SENTENCE_CHARS: usize = 180;
+const SENTENCE_MS: u64 = 20_000;
+
+/// One sentence of a transcript, in milliseconds of the recording.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sentence {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+/// The sentences of a transcript, for the history's search: as corrected, without the words the
+/// user hid and the hesitation sounds. A pause ends a sentence as a full stop does.
+pub fn sentences(words: &[Word], language: &str) -> Vec<Sentence> {
+    let whole = [Span { start_ms: 0, end_ms: u64::MAX }];
+    let mut out: Vec<Sentence> = Vec::new();
+    let mut open: Vec<Placed> = Vec::new();
+    let close = |open: &mut Vec<Placed>, out: &mut Vec<Sentence>| {
+        if let (Some(first), Some(last)) = (open.first(), open.last()) {
+            out.push(Sentence { start_ms: first.start, end_ms: last.end, text: joined(open) });
+        }
+        open.clear();
+    };
+    let mut length = 0;
+    for word in place(words, &whole, engine::unspaced(language)) {
+        if let (Some(first), Some(last)) = (open.first(), open.last()) {
+            if ends_sentence(&last.piece)
+                || word.start.saturating_sub(last.end) >= PAUSE_MS
+                || length + chars(&word.piece) > SENTENCE_CHARS
+                || word.end.saturating_sub(first.start) > SENTENCE_MS
+            {
+                close(&mut open, &mut out);
+                length = 0;
+            }
+        }
+        length += chars(&word.piece);
+        open.push(word);
+    }
+    close(&mut open, &mut out);
+    out
+}
+
 /// The words of `words` that stay in the file, timed in it.
 fn place(words: &[Word], kept: &[Span], unspaced: bool) -> Vec<Placed> {
     let mut bases = Vec::with_capacity(kept.len());

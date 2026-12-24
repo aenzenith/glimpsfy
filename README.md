@@ -31,7 +31,8 @@ the result is on your clipboard, on your disk or behind a link within seconds.
   as a GIF.
 - **Share** copies, saves, pins or uploads a capture to a free image host, an S3 bucket or any
   ShareX endpoint.
-- **History** keeps every capture and makes the text inside them searchable.
+- **History** keeps every capture and makes the text inside them searchable, and what is said in a
+  recording too: a result opens the recording at the second the words are spoken.
 
 Glimpsfy has no account and no analytics, and nothing leaves your machine unless you upload it.
 

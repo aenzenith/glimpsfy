@@ -28,6 +28,7 @@ import { keyLetter } from "../lib/key-letter";
 import {
   onRecordExportProgress,
   onRecordTrim,
+  type OpenAt,
   record_export,
   record_export_cancel,
   record_info,
@@ -237,7 +238,33 @@ const dialogFile = computed<DialogFile | null>(() => {
 
 // ------------------------------------------------------------------------------ the take
 
+/** Where a search result opened the recording, until the video can go there. */
+let goTo: number | null = null;
+const marks = ref<number[]>([]);
+
+/** The window stands a second before the words, so that they are heard from their start. */
+function goToMoment(at: OpenAt): void {
+  marks.value = at.marks;
+  goTo = clamp(at.atMs - 1000, 0, totalMs.value);
+  // The trimmed part keeps its edges: a moment outside of it is shown from the nearest one.
+  playMs.value = goTo = clamp(goTo, range.startMs, range.endMs);
+  void nextTick(arrive);
+}
+function arrive(): void {
+  const v = video.value;
+  if (goTo === null || !v || v.readyState < 1) return;
+  v.currentTime = goTo / 1000;
+  goTo = null;
+}
+
 function open(next: RecordingInfo): void {
+  const now = info.value?.result;
+  // Another moment of the recording that is open: its cuts and its export stay as they are.
+  if (next.openAt && now && now.id === next.result.id && now.fileBytes === next.result.fileBytes && now.durationMs === next.result.durationMs) {
+    video.value?.pause();
+    goToMoment(next.openAt);
+    return;
+  }
   video.value?.pause();
   flushSave();
   cuts.value = [];
@@ -261,11 +288,15 @@ function open(next: RecordingInfo): void {
   asking.value = null;
   confirming.value = false;
   if (job.value && job.value.recordingId !== next.result.id) job.value = null;
+  goTo = null;
+  marks.value = [];
+  if (next.openAt) goToMoment(next.openAt);
 }
 
 // ---------------------------------------------------------------------------- playback
 
 function seekTo(ms: number): void {
+  goTo = null;
   playMs.value = ms;
   const v = video.value;
   if (v) v.currentTime = ms / 1000;
@@ -841,6 +872,7 @@ onUnmounted(() => {
               preload="auto"
               playsinline
               :muted="muted"
+              @loadedmetadata="arrive"
               @play="onPlay"
               @pause="onPause"
               @ended="onEnded"
@@ -891,6 +923,7 @@ onUnmounted(() => {
           :cuts="cuts"
           :transcribed-ms="transcribedMs"
           :picked="pickedCut"
+          :marks="marks"
           @range="setRange"
           @seek="seekTo"
           @cutmenu="(cut, x, y) => textPanel?.cutMenu(cut, x, y)"

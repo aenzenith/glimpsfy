@@ -13,7 +13,7 @@ use glimpsfy_record::{
 use tauri::AppHandle;
 
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
-use crate::recording::media::{self, RecordingInfo, StartFormat, TrimSource};
+use crate::recording::media::{self, OpenAt, RecordingInfo, StartFormat, TrimSource};
 use crate::recording::present::{self, PresentChange, PresentState, RailSize};
 use crate::recording::setup::{BarGlass, BarLayout, RecordSetup, SetupRequest, SetupUpdate, Size};
 use crate::recording::{self, BubbleChange, BubbleState, CanvasConfig};
@@ -250,15 +250,16 @@ pub fn record_rail_fit(app: AppHandle, size: RailSize) -> CommandResult<()> {
 
 // ------------------------------------------------------------------- trim and export
 
-/// Opens the trim window for a finished take or a history entry.
+/// Opens the trim window for a finished take or a history entry, at a moment of it with `open_at`.
 #[tauri::command]
 pub async fn record_open_trim(
     app: AppHandle,
     source: TrimSource,
     format: Option<StartFormat>,
+    open_at: Option<OpenAt>,
 ) -> CommandResult<RecordingInfo> {
     // A history entry is read from disk first.
-    tauri::async_runtime::spawn_blocking(move || media::open_trim(&app, source, format.unwrap_or_default()))
+    tauri::async_runtime::spawn_blocking(move || media::open_trim(&app, source, format.unwrap_or_default(), open_at))
         .await
         .map_err(|error| CommandError::internal(error.to_string()))?
 }

@@ -5,12 +5,23 @@
 import type { InjectionKey, Ref } from "vue";
 
 import type { EntryId, SeriesExportFormat } from "../lib/api/history";
+import type { Unread } from "../lib/api/transcript";
 import type { Language } from "../lib/i18n";
 import type { Selection } from "./model";
 
 export type UploadState =
   | { state: "uploading"; uploadId: string | null; sent: number; total: number; host: string }
   | { state: "failed"; reason: string };
+
+/** What the search needs to look into recordings: the speech model, and the recordings whose
+ * speech was not read yet. */
+export type SpeechState = {
+  /** `null` while it is asked, `unavailable` on a system that cannot read speech. */
+  model: "ready" | "missing" | "unavailable" | null;
+  /** The size of the model's download. */
+  modelBytes: number;
+  unread: Unread;
+};
 
 export type Actions = {
   /** A click or a key on an item: one, ⌘ toggle or ⇧ range. */
@@ -45,6 +56,16 @@ export type Actions = {
   rename(id: EntryId, name: string): void;
   /** Opens a recording in the trim window, set to export an MP4 (⌘T) or a GIF (⇧⌘E). */
   trim(id: EntryId, format: "mp4" | "gif"): void;
+  /** Chooses the `i`th moment a search found in a recording, or opens the recording at it. */
+  pickMoment(id: EntryId, i: number): void;
+  openMoment(id: EntryId, i: number): void;
+  /** Shows every moment of a recording in its row, not the first three only. */
+  showMoments(id: EntryId): void;
+  /** Reads the speech of the recordings that have no text yet, or of this one. */
+  readSpeech(id: EntryId | null): void;
+  stopSpeech(): void;
+  /** Opens Settings › Recording, where the speech model is downloaded. */
+  speechSettings(): void;
   /** Opens a series' frame band under its card, or closes it when it is open. */
   toggleSeries(id: EntryId): void;
   /** The export menu of a series: its folder, a timelapse MP4 or GIF, and deleting it. */
@@ -65,6 +86,11 @@ export type HistoryContext = {
   previews: Ref<ReadonlyMap<EntryId, string>>;
   now: Ref<number>;
   act: Actions;
+  /** The chosen moment of the selected recording during a search. */
+  moment: Ref<number>;
+  /** The recordings whose rows show every moment. */
+  openMoments: Ref<ReadonlySet<EntryId>>;
+  speech: Ref<SpeechState>;
   /** The series whose frame band is open in the grid. */
   openSeries: Ref<EntryId | null>;
   /** A host's product name ("ImgBB") for its provider id, or the id while the names load. */

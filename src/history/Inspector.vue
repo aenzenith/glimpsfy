@@ -5,7 +5,7 @@
 import { computed, inject, ref, watch } from "vue";
 
 import GIcon from "../components/GIcon.vue";
-import { entryName, fileUrl, history_get, thumbUrl, videoUrl, type Entry, type HistoryItem } from "../lib/api/history";
+import { entryName, fileUrl, history_get, history_speech, thumbUrl, videoUrl, type Entry, type HistoryItem, type Segment } from "../lib/api/history";
 import type { HistoryRetention } from "../lib/settings";
 import { t, tp } from "../lib/i18n";
 import { uploadsAllowed } from "../lib/network";
@@ -126,6 +126,42 @@ const matchText = computed(() => {
   return n ? t("history.match", { n }).split("{i}") : [];
 });
 
+// ---------------------------------------------------------------- speech
+/** The moments a search found in the recording, and the one the player stands at. */
+const moments = computed(() => (searching.value ? (match.value?.moments ?? []) : []));
+const moment = computed(() => moments.value[props.current] ?? null);
+const said = ref<Segment[]>([]);
+watch(
+  moments,
+  async (found) => {
+    if (!found.length) return;
+    const all = await history_speech(id.value).catch(() => []);
+    if (moments.value === found) said.value = all;
+  },
+  { immediate: true },
+);
+/** The chosen sentence between the one before and the one after it. */
+const passage = computed(() => {
+  const m = moment.value;
+  if (!m) return [];
+  const at = said.value.findIndex((s) => s.startMs === m.startMs);
+  if (at < 0) return [{ text: m.text, ranges: m.highlights, chosen: true }];
+  return said.value.slice(Math.max(0, at - 1), at + 2).map((s) => ({ text: s.text, ranges: matchRanges(s.text, ctx.query.value), chosen: s.startMs === m.startMs }));
+});
+
+/** Japanese and Chinese write their sentences without a space between them. */
+const gap = computed(() => (lang.value === "ja" || lang.value === "zh-Hans" ? "" : " "));
+const speech = ctx.speech;
+/** What the search knows of the recording's speech, and what the user can do about it. */
+const speechNote = computed(() => {
+  const n = entry.value.speechCount;
+  if (n != null) return n === 0 ? t("history.speech.silent") : `${n === 1 ? t("history.speech.known.one") : t("history.speech.known.other", { n })}${gap.value}${t("history.speech.track")}`;
+  if (speech.value.model === "unavailable") return t("history.speech.unavailable");
+  if (speech.value.unread.reading) return speech.value.unread.left === 1 ? t("history.speech.reading.one") : t("history.speech.reading.other", { n: speech.value.unread.left });
+  if (speech.value.model === "missing") return `${t("history.speech.unread")}${gap.value}${t("history.speech.model", { size: formatBytes(speech.value.modelBytes, lang.value) })}`;
+  return `${t("history.speech.unread")}${gap.value}${t("history.speech.track")}`;
+});
+
 // ---------------------------------------------------------------- link
 const hosted = computed(() => entry.value.hosted);
 const uploadedLine = computed(() => {
@@ -153,7 +189,7 @@ const preview = computed(() => (linkOnly.value ? null : (thumbUrl(entry.value) ?
     </div>
 
     <div class="hv-psec hv-psec-top">
-      <Player v-if="kind === 'recording' && !linkOnly" :src="videoUrl(id)" :poster="thumbUrl(entry)" />
+      <Player v-if="kind === 'recording' && !linkOnly" :src="videoUrl(id)" :poster="thumbUrl(entry)" :duration-ms="entry.durationMs" :moments="moments" :current="current" @step="(by) => emit('step', by)" />
       <div v-else-if="kind === 'screenshot' || kind === 'series' || linkOnly" class="hv-preview">
         <Shot :src="preview" :size="match?.imageSize ?? entry.size" mode="contain" :boxes="boxes" :current="boxes.length ? current : null" all>
           <template #missing>
@@ -170,6 +206,9 @@ const preview = computed(() => (linkOnly.value ? null : (thumbUrl(entry.value) ?
           <GIcon name="chevron-down" :size="16" />
         </button>
       </div>
+      <p v-if="passage.length" class="hv-passage">
+        <template v-for="(s, i) in passage" :key="i"><span :data-on="s.chosen ? '' : undefined"><Marked :text="s.text" :ranges="s.ranges" /></span>{{ " " }}</template>
+      </p>
       <input v-model="name" class="hv-name" :aria-label="t('history.inspector.name')" spellcheck="false" maxlength="500" @keydown="nameKey" @blur="commit" />
       <div class="hv-file">
         <bdi v-if="kind === 'textCopy'">{{ t("history.inspector.copiedFrom", { app: entry.source.appName ?? "—" }) }}</bdi>
@@ -411,7 +450,12 @@ const preview = computed(() => (linkOnly.value ? null : (thumbUrl(entry.value) ?
 
       <!-- a recording's note -->
       <div v-else-if="section === 'text' && kind === 'recording'" class="hv-psec">
-        <p class="g-help" style="margin: 0">{{ t("history.text.recordingNote") }}</p>
+        <p class="g-help" style="margin: 0">{{ speechNote }}</p>
+        <div v-if="entry.speechCount == null && !linkOnly && speech.model !== 'unavailable'" class="hv-speech-actions">
+          <button v-if="speech.unread.reading" type="button" class="g-button" @click="ctx.act.stopSpeech()">{{ t("history.speech.stop") }}</button>
+          <button v-else-if="speech.model === 'missing'" type="button" class="g-button" @click="ctx.act.speechSettings()">{{ t("history.speech.settings") }}</button>
+          <button v-else-if="speech.model === 'ready'" type="button" class="g-button" @click="ctx.act.readSpeech(id)">{{ t("history.speech.read.one") }}</button>
+        </div>
       </div>
     </template>
   </aside>

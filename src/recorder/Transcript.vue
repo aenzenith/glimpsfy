@@ -14,6 +14,7 @@ import FormRow from "../components/FormRow.vue";
 import GIcon from "../components/GIcon.vue";
 import SelectControl from "../components/SelectControl.vue";
 import { ApiError, on } from "../lib/api/core";
+import { history_get } from "../lib/api/history";
 import type { RecordingInfo, TrimRange } from "../lib/api/record";
 import { settings_get, settings_set } from "../lib/api/settings";
 import {
@@ -1191,6 +1192,19 @@ watch(() => props.settings, readSettings, { immediate: true });
 watch(() => phase.value.kind === "ready" && words.value.length > 0, (ready) => emit("ready", ready), { immediate: true });
 watch(() => props.info.result.id, () => void load(), { immediate: true });
 
+/** How many sentences of the recording the history's search knows, once its text is there. */
+const searchable = ref<number | null>(null);
+watch(
+  () => [props.info.entryId, phase.value.kind === "ready"] as const,
+  async ([entryId, ready]) => {
+    searchable.value = null;
+    if (!entryId || !ready) return;
+    const entry = await history_get(entryId).catch(() => null);
+    if (props.info.entryId === entryId) searchable.value = entry?.speechCount ?? null;
+  },
+  { immediate: true },
+);
+
 onMounted(async () => {
   try {
     stops.push(await on<TranscriptProgress>(TRANSCRIPT_PROGRESS, onProgress));
@@ -1468,7 +1482,10 @@ defineExpose({
       </div>
 
       <div v-if="phase.kind === 'ready' && (!unsure || cuts.length)" class="r-tp-foot">
-        <span>{{ cuts.length ? t("record.transcript.lasts", { time: tenths(keptMs) }) : t("record.transcript.nothingCut") }}</span>
+        <span
+          >{{ cuts.length ? t("record.transcript.lasts", { time: tenths(keptMs) }) : t("record.transcript.nothingCut") }}
+          <template v-if="searchable && !cuts.length">{{ searchable === 1 ? t("record.transcript.searchable.one") : t("record.transcript.searchable.other", { n: searchable }) }}</template></span
+        >
         <button v-if="cuts.length" type="button" class="g-button" data-variant="plain" :disabled="locked" @click="edit([])">
           {{ t("record.transcript.restoreAll") }}
         </button>

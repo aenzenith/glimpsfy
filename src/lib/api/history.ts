@@ -98,6 +98,8 @@ export type Entry = {
   takenFrom: TakenFrom | null;
   /** The older entry this one is a new version of. */
   previous: EntryId | null;
+  /** How many sentences of a recording the search knows; `null` until its speech was read. */
+  speechCount: number | null;
 };
 
 /** The name an entry shows. The core stores no made-up words ("Text from Safari", "Capture"), so
@@ -149,7 +151,18 @@ export type TextMatch = {
   /** The box in the quoted line, which a card zooms onto. */
   best: number | null;
   imageSize: PixelSize | null;
+  /** The sentences of a recording that hold a searched word, in the order they are said; past 200
+   * those with the most words stay. */
+  moments: Moment[];
+  /** How many such sentences there are. */
+  momentCount: number;
 };
+
+/** A sentence said in a recording, in milliseconds of it. */
+export type Segment = { startMs: number; endMs: number; text: string };
+
+/** A sentence a search found, cut around its first match; `words` counts the search's words in it. */
+export type Moment = Segment & { highlights: TextRange[]; words: number };
 
 export type HistoryItem = {
   entry: Entry;
@@ -269,6 +282,11 @@ export function history_list(query: HistoryQuery): Promise<HistoryPage> {
 
 export function history_get(entryId: EntryId): Promise<Entry> {
   return call("history_get", { entryId });
+}
+
+/** What is said in a recording, sentence by sentence; empty until its speech was read. */
+export function history_speech(entryId: EntryId): Promise<Segment[]> {
+  return call("history_speech", { entryId });
 }
 
 export function history_search(text: string, query: HistoryQuery): Promise<HistoryPage> {

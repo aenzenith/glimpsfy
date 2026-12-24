@@ -10,15 +10,15 @@ use std::time::SystemTime;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
-use crate::fold::Query;
+use crate::fold::{fold_words, Query};
 use crate::paths::HistoryPaths;
 use crate::thumbnail::{Thumbnail, ThumbnailFormat};
 use crate::trash::Trash;
 use crate::{
     schema, search, AppCount, DeleteOptions, DeleteOutcome, DeleteReport, Entry, EntryDisplay, EntryId, EntryKind,
     EntrySource, Facets, HistoryError, HistoryItem, HistoryPage, HistoryQuery, HistoryUsage, HostDeletion,
-    HostedCopies, HostedCopy, NewEntry, PixelSize, RecognizedText, Result, Retention, SeriesFrame, SeriesInfo,
-    SortOrder, StepOutcome, SweepOptions, TakenFrom, TextState,
+    HostedCopies, HostedCopy, NewEntry, PixelSize, RecognizedText, Result, Retention, Segment, SeriesFrame, SeriesInfo,
+    SortOrder, StepOutcome, SweepOptions, TakenFrom, TextMatch, TextState,
 };
 
 /// Milliseconds since the Unix epoch.
@@ -127,7 +127,7 @@ const COLUMNS: &str = "e.id, e.kind, e.name, e.created_at_ms, e.file, e.thumbnai
     e.width, e.height, e.scale, e.duration_ms, e.file_bytes, e.app_name, e.bundle_id, e.window_title, e.display_id, \
     e.display_name, e.text_line_count, e.text_state, e.hosted_provider, e.hosted_url, e.hosted_deletion, \
     e.hosted_uploaded_at_ms, e.hosted_expires_at_ms, e.pinned, e.series_interval_ms, e.series_count, \
-    e.series_skipped, e.taken_from, e.previous_id";
+    e.series_skipped, e.taken_from, e.previous_id, e.speech_count";
 
 impl HistoryStore {
     /// Opens (or makes) the history in `paths`, migrating an older database. A database from a
@@ -466,9 +466,9 @@ impl HistoryStore {
         })
     }
 
-    /// Searches the names, window titles, apps and recognised text, folded for case, accents and
+    /// Searches the names, window titles, apps, recognised text and speech, folded for case, accents and
     /// the Turkish i's (`fold.rs`), with the last word of each group matching as a prefix. Each
-    /// item carries its snippet and the boxes of its matches.
+    /// item carries its snippet and the boxes of its matches, or a recording's moments.
     pub fn search(&self, text: &str, query: &HistoryQuery) -> Result<HistoryPage> {
         let parsed = Query::parse(text);
         if parsed.is_empty() {
@@ -494,10 +494,10 @@ impl HistoryStore {
             values.push(Value::Integer(limit as i64));
             values.push(Value::Integer(query.offset as i64));
             let mut statement = conn.prepare(&format!(
-                "SELECT {COLUMNS}, e.text, e.text_lines, bm25(entries_fts, 10.0, 6.0, 3.0, 1.0) AS rank
+                "SELECT {COLUMNS}, e.text, e.text_lines, bm25(entries_fts, 10.0, 6.0, 3.0, 1.0, 1.0) AS rank
                  FROM {from} WHERE entries_fts MATCH ? AND {filter} ORDER BY {order} LIMIT ? OFFSET ?"
             ))?;
-            let items = statement
+            let mut items = statement
                 .query_map(params_from_iter(&values), |row| {
                     let mut entry = self.entry(row, true)?;
                     let text = entry.text.take();
@@ -510,6 +510,27 @@ impl HistoryStore {
                     Ok(HistoryItem { entry, text_match: Some(found) })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            // SQLite takes no expression deeper than 1,000, and a pasted page has more words.
+            const MAX_NEEDLES: usize = 64;
+            // The database looks through the folded copies and answers the sentences with the most
+            // words, so a word said a thousand times costs no thousand marked sentences.
+            let needles: Vec<String> = parsed.needles().iter().take(MAX_NEEDLES).map(|n| fold_words(n)).collect();
+            let hits = |join| vec!["(instr(folded, ?) > 0)"; needles.len()].join(join);
+            let mut sentences = conn.prepare(&format!(
+                "SELECT start_ms, end_ms, text, count(*) OVER () AS every FROM segments
+                 WHERE entry_id = ? AND ({}) ORDER BY {} DESC, idx LIMIT {}",
+                hits(" OR "),
+                hits(" + "),
+                TextMatch::MAX_MOMENTS
+            ))?;
+            for item in &mut items {
+                let (Some(found), Some(1..)) = (&mut item.text_match, item.entry.speech_count) else { continue };
+                let values = std::iter::once(&item.entry.id.0).chain(&needles).chain(&needles);
+                let said = sentences
+                    .query_map(params_from_iter(values), |row| Ok((segment(row)?, row.get("every")?)))?
+                    .collect::<rusqlite::Result<Vec<(Segment, u32)>>>()?;
+                search::add_moments(found, &parsed, said);
+            }
             let facets = if query.offset == 0 { Some(facets(conn, Some(&expression))?) } else { None };
             Ok(HistoryPage { items, total, offset: query.offset, facets })
         })
@@ -773,7 +794,7 @@ impl HistoryStore {
 
     /// Points a recording's entry at the file that took the recording's place (a saved export
     /// that replaced it), with that file's length, size and bytes. The old file is the user's and
-    /// is not touched here; the thumbnail stays until a new one is set.
+    /// is not touched here; the thumbnail stays until a new one is set, and the speech is unread.
     pub fn set_recording_file(
         &self,
         id: &EntryId,
@@ -782,6 +803,8 @@ impl HistoryStore {
         size: PixelSize,
         file_bytes: u64,
     ) -> Result<Entry> {
+        // The sentences were said in the old file, at its times.
+        self.set_speech(id, None)?;
         self.update(
             id,
             "UPDATE entries SET saved_path = ?2, duration_ms = ?3, width = ?4, height = ?5, file_bytes = ?6
@@ -794,6 +817,51 @@ impl HistoryStore {
                 &(file_bytes as i64),
             ],
         )
+    }
+
+    /// Writes what is said in a recording, in place of what was there: its sentences in order, or
+    /// `None` to forget it, because its text was removed or the file is another one now. An empty
+    /// list says that the recording was read and nothing is said in it.
+    pub fn set_speech(&self, id: &EntryId, said: Option<&[Segment]>) -> Result<Entry> {
+        {
+            let mut conn = self.write();
+            let tx = conn.transaction()?;
+            let spoken = said.map(|s| s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("\n"));
+            let changed = tx.execute(
+                "UPDATE entries SET spoken = ?2, speech_count = ?3 WHERE id = ?1 AND kind = 'recording'",
+                params![id.0, spoken.filter(|s| !s.is_empty()), said.map(|s| s.len() as i64)],
+            )?;
+            if changed == 0 {
+                return Err(HistoryError::NotFound(id.clone()));
+            }
+            tx.execute("DELETE FROM segments WHERE entry_id = ?1", [&id.0])?;
+            {
+                let mut insert = tx.prepare(
+                    "INSERT INTO segments (entry_id, idx, start_ms, end_ms, text, folded)
+                     VALUES (?1, ?2, ?3, ?4, ?5, history_words(?5))",
+                )?;
+                for (index, s) in said.unwrap_or_default().iter().enumerate() {
+                    insert.execute(params![id.0, index as i64, s.start_ms as i64, s.end_ms as i64, s.text])?;
+                }
+            }
+            tx.commit()?;
+        }
+        self.get(id)
+    }
+
+    /// The sentences of a recording, in order.
+    pub fn speech(&self, id: &EntryId) -> Result<Vec<Segment>> {
+        self.read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT start_ms, end_ms, text FROM segments WHERE entry_id = ?1 ORDER BY idx")?;
+            let said = statement.query_map([&id.0], segment)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(said)
+        })
+    }
+
+    /// The recordings whose speech was never read, the newest first.
+    pub fn unread_speech(&self) -> Result<Vec<Entry>> {
+        self.select("e.kind = 'recording' AND e.speech_count IS NULL ORDER BY e.created_at_ms DESC, e.seq DESC", &[])
     }
 
     /// Adds the next frame of a series: a file that is already on disk in the series' folder
@@ -1200,8 +1268,14 @@ impl HistoryStore {
             },
             taken_from: row.get::<_, Option<String>>("taken_from")?.and_then(|json| serde_json::from_str(&json).ok()),
             previous: row.get::<_, Option<String>>("previous_id")?.map(EntryId),
+            speech_count: row.get("speech_count")?,
         })
     }
+}
+
+fn segment(row: &Row<'_>) -> rusqlite::Result<Segment> {
+    let ms = |column| row.get::<_, i64>(column).map(|v| v.max(0) as u64);
+    Ok(Segment { start_ms: ms("start_ms")?, end_ms: ms("end_ms")?, text: row.get("text")? })
 }
 
 /// Whether a stored kind shows an image of its own, whose thumbnail the app makes.

@@ -1,7 +1,7 @@
 // The history window's logic without Vue: filters and queries, formatting, the virtual grid's
 // layout, Finder-like selection and the zoom of a thumbnail onto a match.
 
-import type { Entry, EntryId, EntryKind, HistoryItem, HistoryQuery, SortOrder, TextBox } from "../lib/api/history";
+import type { Entry, EntryId, EntryKind, HistoryItem, HistoryQuery, Moment, SortOrder, TextBox } from "../lib/api/history";
 import type { Language } from "../lib/i18n";
 import { can, platform } from "../lib/platform";
 
@@ -56,6 +56,16 @@ export function formatDuration(ms: number | null | undefined): string {
   const m = Math.floor((total % 3600) / 60);
   const s = String(total % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+/** "4:18'den" and "9:33'ten": the Turkish ending follows how the last number is said. */
+export function fromTime(time: string): string {
+  const said = Number(time.slice(-2));
+  const digit = said % 10;
+  // After üç, dört, beş and kırk the consonant hardens; altı, dokuz, on, otuz and sıfır take "a".
+  const hard = [3, 4, 5].includes(digit) || said === 40;
+  const back = [6, 9].includes(digit) || [0, 10, 30, 40].includes(said);
+  return `${time}'${hard ? "t" : "d"}${back ? "a" : "e"}n`;
 }
 
 export function formatTime(ms: number, lang: Language): string {
@@ -198,6 +208,8 @@ export type Row =
   | { kind: "head"; key: string; y: number; h: number; dayMs: number; count: number; series: number }
   | { kind: "results"; key: string; y: number; h: number }
   | { kind: "cards"; key: string; y: number; h: number; items: HistoryItem[]; start: number }
+  /** A recording among the results of a search, with the moments it holds. */
+  | { kind: "recording"; key: string; y: number; h: number; item: HistoryItem; start: number }
   /** The frames of the open series, under the row of its card; `col` is the card's column. */
   | { kind: "band"; key: string; y: number; h: number; item: HistoryItem; col: number };
 
@@ -210,6 +222,10 @@ export type GridLayout = {
   media: { w: number; h: number };
   /** A card's width, which places the notch of a series' band under its card. */
   cardW: number;
+  /** The picture of a recording's row. */
+  shot: { w: number; h: number };
+  /** Its sentences stand under the picture instead of beside it. */
+  narrow: boolean;
   /** For each entry in view order: its row index and column. */
   where: Map<EntryId, { row: number; col: number; index: number }>;
   order: EntryId[];
@@ -217,13 +233,16 @@ export type GridLayout = {
 
 export function gridLayout(
   items: readonly HistoryItem[],
-  o: { width: number; zoom: number; grouped: boolean; results: boolean; extraBottom: number; open?: EntryId | null },
+  o: { width: number; zoom: number; grouped: boolean; results: boolean; extraBottom: number; open?: EntryId | null; heights?: ReadonlyMap<EntryId, number> },
 ): GridLayout {
   const avail = Math.max(1, o.width - 2 * GRID.padX);
   const cols = Math.max(1, Math.floor((avail + GRID.gap) / (o.zoom + GRID.gap)));
   const cardW = (avail - GRID.gap * (cols - 1)) / cols;
   const mediaH = ((cardW - 8) * 10) / 16;
   const cardH = Math.round(mediaH + GRID.chromeH + (o.results ? GRID.snippetH : 0));
+  const narrow = avail < 520;
+  const shotW = narrow ? 128 : Math.round(Math.min(230, avail * 0.34));
+  const shot = { w: shotW, h: Math.round((shotW * 132) / 230) };
   const rows: Row[] = [];
   const where = new Map<EntryId, { row: number; col: number; index: number }>();
   const order: EntryId[] = [];
@@ -263,10 +282,38 @@ export function gridLayout(
       pushCards(items.slice(i, j) as HistoryItem[], key);
       i = j;
     }
+  } else if (o.results) {
+    // A recording takes a whole row for its sentences; the cards between two of them keep the order.
+    let from = 0;
+    for (let i = 0; i <= items.length; i++) {
+      const item = items[i];
+      if (item && item.entry.kind !== "recording") continue;
+      if (i > from) pushCards(items.slice(from, i) as HistoryItem[], items[from].entry.id);
+      from = i + 1;
+      if (!item) break;
+      // The row says its height once it is drawn; until then it is guessed from its sentences.
+      const lines = Math.min(3, item.textMatch?.moments.length ?? 0);
+      const guess = narrow ? shot.h + 56 + lines * 48 : Math.max(shot.h + 48, 72 + lines * 34);
+      const h = (o.heights?.get(item.entry.id) ?? guess) + GRID.gap;
+      where.set(item.entry.id, { row: rows.length, col: 0, index: order.length });
+      rows.push({ kind: "recording", key: `rec:${item.entry.id}`, y, h, item, start: order.length });
+      order.push(item.entry.id);
+      y += h;
+    }
   } else {
     pushCards(items as HistoryItem[], "all");
   }
-  return { rows, height: y + GRID.bottom + o.extraBottom, cols, cardH, media: { w: cardW - 8, h: mediaH }, cardW, where, order };
+  return { rows, height: y + GRID.bottom + o.extraBottom, cols, cardH, media: { w: cardW - 8, h: mediaH }, cardW, shot, narrow, where, order };
+}
+
+/** The moments a recording's row shows at first: the three with the most searched words, in the
+ * order they are said. */
+export function firstMoments(moments: readonly Moment[]): number[] {
+  const all = moments.map((_, i) => i);
+  return all
+    .sort((a, b) => moments[b].words - moments[a].words || a - b)
+    .slice(0, 3)
+    .sort((a, b) => a - b);
 }
 
 /** The first row whose bottom is below `y` (rows are sorted by `y`). */
@@ -292,6 +339,7 @@ export function neighbour(layout: GridLayout, id: EntryId, key: "ArrowLeft" | "A
   for (let r = at.row + step; r >= 0 && r < layout.rows.length; r += step) {
     const row = layout.rows[r];
     if (row.kind === "cards") return row.items[Math.min(at.col, row.items.length - 1)].entry.id;
+    if (row.kind === "recording") return row.item.entry.id;
   }
   return id;
 }

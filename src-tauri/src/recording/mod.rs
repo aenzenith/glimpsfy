@@ -1837,7 +1837,7 @@ fn keep_take(
             toast(app, display, saved);
             // The trim window follows every take; the history already holds the full one.
             let source = media::TrimSource::Recording { recording_id: result.id.clone() };
-            if let Err(error) = media::open_trim(app, source, media::StartFormat::Mp4) {
+            if let Err(error) = media::open_trim(app, source, media::StartFormat::Mp4, None) {
                 trace::log(format!("[glimpsfy] trim window: {error}"));
             }
         }

@@ -12,7 +12,7 @@
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use crate::fold::{fold, fold_for_sorting, FOLD_VERSION};
+use crate::fold::{fold, fold_for_sorting, fold_words, FOLD_VERSION};
 use crate::{HistoryError, Result};
 
 /// One SQL batch per version; `MIGRATIONS[0]` makes version 1 from an empty database.
@@ -173,10 +173,63 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE entries ADD COLUMN taken_from TEXT;
     ALTER TABLE entries ADD COLUMN previous_id TEXT;
     "#,
+    // ----------------------------------------------------------------------------------- 4
+    // What is said in a recording. `spoken` holds all of it and joins the search index, so the
+    // words of a search may fall into different sentences and still find the recording.
+    // `segments` holds the sentences with their times, which say where in it. `speech_count` is
+    // NULL until a recording's speech was read, and 0 when nothing is said in it. FTS5 cannot add
+    // a column, so the index is made again from `entries`.
+    r#"
+    ALTER TABLE entries ADD COLUMN spoken TEXT;
+    ALTER TABLE entries ADD COLUMN speech_count INTEGER;
+    CREATE TABLE segments (
+        entry_id TEXT NOT NULL,
+        idx INTEGER NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        -- its folded words (`fold_words`), which the search looks through
+        folded TEXT NOT NULL,
+        PRIMARY KEY (entry_id, idx)
+    ) WITHOUT ROWID;
+    DROP TRIGGER entries_fts_insert;
+    DROP TRIGGER entries_fts_update;
+    DROP TRIGGER entries_fts_delete;
+    DROP TABLE entries_fts;
+    CREATE VIRTUAL TABLE entries_fts USING fts5 (
+        name, window_title, app_name, text, spoken,
+        tokenize = 'unicode61 remove_diacritics 0',
+        prefix = '2 3'
+    );
+    INSERT INTO entries_fts (rowid, name, window_title, app_name, text, spoken)
+    SELECT seq, history_fold(name), history_fold(window_title), history_fold(app_name), history_fold(text), NULL
+    FROM entries;
+    CREATE TRIGGER entries_fts_insert AFTER INSERT ON entries BEGIN
+        INSERT INTO entries_fts (rowid, name, window_title, app_name, text, spoken)
+        VALUES (new.seq, history_fold(new.name), history_fold(new.window_title),
+                history_fold(new.app_name), history_fold(new.text), history_fold(new.spoken));
+    END;
+    CREATE TRIGGER entries_fts_update AFTER UPDATE OF name, window_title, app_name, text, spoken ON entries BEGIN
+        UPDATE entries_fts SET name = history_fold(new.name), window_title = history_fold(new.window_title),
+            app_name = history_fold(new.app_name), text = history_fold(new.text), spoken = history_fold(new.spoken)
+        WHERE rowid = new.seq;
+    END;
+    -- Whatever deletes an entry deletes its sentences in the same transaction.
+    CREATE TRIGGER entries_fts_delete AFTER DELETE ON entries BEGIN
+        DELETE FROM entries_fts WHERE rowid = old.seq;
+        DELETE FROM segments WHERE entry_id = old.id;
+    END;
+    "#,
 ];
 
 /// The version this build writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+/// A text as it is stored. A damaged one must not fail the statement that folds it: a migration
+/// would then never end, and the history never open.
+fn text_of(value: rusqlite::types::ValueRef<'_>) -> Option<std::borrow::Cow<'_, str>> {
+    value.as_bytes_or_null().ok().flatten().map(String::from_utf8_lossy)
+}
 
 /// Sets up a connection the way every connection of the store is set up.
 pub(crate) fn prepare(conn: &Connection) -> Result<()> {
@@ -185,7 +238,13 @@ pub(crate) fn prepare(conn: &Connection) -> Result<()> {
         "history_fold",
         1,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| Ok(ctx.get::<Option<String>>(0)?.map(|text| fold(&text))),
+        |ctx| Ok(text_of(ctx.get_raw(0)).map(|text| fold(&text))),
+    )?;
+    conn.create_scalar_function(
+        "history_words",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(fold_words(&text_of(ctx.get_raw(0)).unwrap_or_default())),
     )?;
     conn.create_collation("FOLDED", |a, b| fold_for_sorting(a).cmp(&fold_for_sorting(b)))?;
     Ok(())
@@ -212,9 +271,11 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     if folded_with != Some(FOLD_VERSION) {
         tx.execute_batch(
             "DELETE FROM entries_fts;
-             INSERT INTO entries_fts (rowid, name, window_title, app_name, text)
-             SELECT seq, history_fold(name), history_fold(window_title), history_fold(app_name), history_fold(text)
-             FROM entries;",
+             INSERT INTO entries_fts (rowid, name, window_title, app_name, text, spoken)
+             SELECT seq, history_fold(name), history_fold(window_title), history_fold(app_name), history_fold(text),
+                history_fold(spoken)
+             FROM entries;
+             UPDATE segments SET folded = history_words(text);",
         )?;
         tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('fold_version', ?1)", params![FOLD_VERSION])?;
     }

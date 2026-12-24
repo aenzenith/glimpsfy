@@ -44,8 +44,8 @@ use glimpsfy_capture::PngEffort;
 use glimpsfy_history::{
     DeleteOptions, DeleteReport, Entry, EntryDisplay, EntryId, EntryKind, EntrySource, HistoryError, HistoryPage,
     HistoryPaths, HistoryQuery, HistoryStore, HistoryUsage, HostDeletion, HostedCopies, HostedCopy, Media, NewEntry,
-    OwnFile, PixelSize, RecognizedText, Retention, Revision, SweepOptions, SystemTrash, TakenFrom, TextBox, TextLine,
-    TextWord,
+    OwnFile, PixelSize, RecognizedText, Retention, Revision, Segment, SweepOptions, SystemTrash, TakenFrom, TextBox,
+    TextLine, TextWord,
 };
 use glimpsfy_upload::{DeleteOutcome, UploadResult};
 use serde::Deserialize;
@@ -157,6 +157,17 @@ fn changed(app: &AppHandle, change: HistoryChanged) {
         crate::recording::transcript::forget_entries(app, ids);
     }
     let _ = app.emit(events::CHANGED, change);
+}
+
+/// Records what is said in a recording for the search (`None` forgets it), and tells the pages.
+pub fn speech_read(app: &AppHandle, id: &EntryId, said: Option<&[Segment]>) {
+    let Ok(store) = store(app) else { return };
+    match store.set_speech(id, said) {
+        Ok(entry) => changed(app, HistoryChanged::Updated { entry: light(entry) }),
+        // Its entry was deleted meanwhile, and its sentences with it.
+        Err(HistoryError::NotFound(_)) => {}
+        Err(error) => trace::log(format!("[glimpsfy] history: the speech of {id} was not indexed: {error}")),
+    }
 }
 
 /// Starts the history: the `glimpsfy-history` thread opens the database (never the main
@@ -1344,8 +1355,15 @@ pub async fn history_get(app: AppHandle, entry_id: EntryId) -> CommandResult<Ent
     with_store(&app, move |store| store.get(&entry_id)).await
 }
 
-/// Searches names, window titles, apps and recognised text, folded for case, accents and the
-/// Turkish i's; each item carries its snippet and the boxes of its matches.
+/// What is said in a recording, sentence by sentence; empty until its speech was read.
+#[tauri::command]
+pub async fn history_speech(app: AppHandle, entry_id: EntryId) -> CommandResult<Vec<Segment>> {
+    with_store(&app, move |store| store.speech(&entry_id)).await
+}
+
+/// Searches names, window titles, apps, recognised text and speech, folded for case, accents and
+/// the Turkish i's; each item carries its snippet and the boxes of its matches, or the moments of
+/// a recording.
 #[tauri::command]
 pub async fn history_search(app: AppHandle, text: String, query: HistoryQuery) -> CommandResult<HistoryPage> {
     with_store(&app, move |store| store.search(&text, &query)).await

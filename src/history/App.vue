@@ -27,6 +27,7 @@ import {
   history_search,
   history_series_export,
   history_set_pinned,
+  history_speech,
   history_usage,
   onHistoryChanged,
   thumbUrl,
@@ -46,6 +47,7 @@ import { editor_combine, type CombineRequest } from "../lib/api/render";
 import { retake_open } from "../lib/api/retake";
 import { send_copy_path, send_list_targets, send_to_app, type SendTargets } from "../lib/api/send";
 import { settings_get, settings_set } from "../lib/api/settings";
+import { onTranscriptUnread, transcript_model, transcript_read_unread, transcript_stop_unread, transcript_unread } from "../lib/api/transcript";
 import { onUploadDone, onUploadFailed, onUploadProgress, upload_cancel, upload_file, upload_providers, type ConsentInfo } from "../lib/api/upload";
 import { app_copy_text, app_open_url, pin_open, popover_drag_out, window_open, window_open_settings } from "../lib/api/windows";
 import { SETTINGS_CHANGED } from "../lib/events";
@@ -61,7 +63,7 @@ import type { Settings } from "../lib/settings";
 import AppIcon from "./AppIcon.vue";
 import { pieceOf } from "./combine";
 import CombineSheet from "./CombineSheet.vue";
-import { HISTORY, type Actions, type UploadState } from "./context";
+import { HISTORY, type Actions, type SpeechState, type UploadState } from "./context";
 import DeleteSheet from "./DeleteSheet.vue";
 import EmptyState from "./EmptyState.vue";
 import Feed from "./Feed.vue";
@@ -72,7 +74,10 @@ import Menu, { type MenuItem } from "./Menu.vue";
 import { sendMenuItems } from "./send";
 import {
   copyable,
+  firstMoments,
   formatBytes,
+  formatDuration,
+  fromTime,
   keepOnly,
   LIBRARY_FILTERS,
   mediaPath,
@@ -136,6 +141,8 @@ const settings = ref<Settings | null>(null);
 const usage = ref<HistoryUsage | null>(null);
 const full = ref<Entry | null>(null);
 const matchIndex = ref(0);
+const openMoments = shallowRef<ReadonlySet<EntryId>>(new Set());
+const speech = ref<SpeechState>({ model: null, modelBytes: 0, unread: { left: 0, reading: false, failed: 0 } });
 const sheet = ref<{ ids: EntryId[] } | null>(null);
 /** The combine sheet, with the selection it opened on, in selection order. */
 const combining = ref<{ ids: EntryId[] } | null>(null);
@@ -152,7 +159,7 @@ const confirming = ref<
 const menu = ref<{ items: MenuItem[]; at: { x: number; y: number }; label?: string } | null>(null);
 /** The series whose frames are open under its card in the grid. */
 const openSeries = ref<EntryId | null>(null);
-const toasts = ref<{ id: number; title: string; body?: string; tone: "ok" | "warn"; link?: boolean }[]>([]);
+const toasts = ref<{ id: number; title: string; body?: string; tone: "ok" | "warn"; link?: boolean; copy?: string }[]>([]);
 const width = ref(window.innerWidth);
 
 const feed = ref<InstanceType<typeof Feed> | null>(null);
@@ -175,6 +182,21 @@ const historyOff = computed(() => retention.value === "off");
 const mainWidth = computed(() => width.value - (narrow.value ? 0 : 220) - (showPanel.value && !overlay.value ? 340 : 0));
 const compact = computed(() => !narrow.value && mainWidth.value < 860);
 const loaded = computed(() => status.value === "ready");
+/** The moments a search found in the selected recording, and the chosen one. */
+const moments = computed(() => (searching.value ? (single.value?.textMatch?.moments ?? []) : []));
+const moment = computed(() => moments.value[matchIndex.value] ?? null);
+/** "5 moments in 3 recordings", once every result is loaded. */
+const found = computed(() => {
+  if (!searching.value || items.value.length < total.value) return null;
+  const spoken = items.value.filter((i) => i.textMatch?.momentCount);
+  if (!spoken.length) return null;
+  const n = spoken.reduce((sum, i) => sum + (i.textMatch?.momentCount ?? 0), 0);
+  const what = n === 1 ? t("history.moments.one") : t("history.moments.other", { n });
+  const inThem = spoken.length === 1 ? t("history.results.recordings.one", { moments: what }) : t("history.results.recordings.other", { moments: what, n: spoken.length });
+  const rest = total.value - spoken.length;
+  if (!rest) return inThem;
+  return t("history.results.and", { a: inThem, b: rest === 1 ? t("history.results.others.one") : t("history.results.others.other", { n: rest }) });
+});
 
 const filterLabel = (f: Filter): string => {
   switch (f) {
@@ -257,10 +279,13 @@ const footLine = computed(() => {
 
 // ------------------------------------------------------------------------------- toasts
 let toastId = 0;
-function toast(title: string, body?: string, tone: "ok" | "warn" = "ok", link = false): void {
+function toast(title: string, body?: string, tone: "ok" | "warn" = "ok", link = false, copy?: string): void {
   const id = ++toastId;
-  toasts.value = [...toasts.value.slice(-2), { id, title, body, tone, link }];
-  setTimeout(() => (toasts.value = toasts.value.filter((x) => x.id !== id)), tone === "warn" ? 6000 : 2600);
+  toasts.value = [...toasts.value.slice(-2), { id, title, body, tone, link, copy }];
+  setTimeout(() => (toasts.value = toasts.value.filter((x) => x.id !== id)), copy ? 12_000 : tone === "warn" ? 6000 : 2600);
+}
+function closeToast(id: number): void {
+  toasts.value = toasts.value.filter((x) => x.id !== id);
 }
 /** Reports a failed action: one that another area has not shipped yet, one the user cancelled
  * (nothing to say), or a real failure with its reason. */
@@ -354,6 +379,7 @@ function refreshCounts(): void {
       const [page, use] = await Promise.all([history_list(queryFor("all", "newest", 0, 1)), history_usage()]);
       if (page.facets) facets.value = page.facets;
       usage.value = use;
+      void loadSpeech();
     } catch {
       // The next change tries again; the counts stay as they were.
     }
@@ -376,6 +402,7 @@ watch(searchText, (text) => {
     if (!next) searchSort.value = "bestMatch";
     query.value = next;
     matchIndex.value = 0;
+    openMoments.value = new Set();
   }, 50);
 });
 
@@ -468,6 +495,7 @@ function clearSelection(): void {
 const entryOf = (id: EntryId): Entry | null => (full.value?.id === id ? full.value : (byId.value.get(id)?.entry ?? null));
 
 async function textOf(id: EntryId): Promise<string> {
+  if (entryOf(id)?.kind === "recording") return (await history_speech(id)).map((s) => s.text).join("\n");
   const known = full.value?.id === id ? full.value.text : null;
   return known ?? (await history_get(id)).text ?? "";
 }
@@ -582,6 +610,7 @@ const act: Actions = {
       return;
     }
     if (entry.kind === "recording") {
+      if (searching.value && byId.value.get(id)?.textMatch?.moments.length) return act.openMoment(id, single.value?.entry.id === id ? matchIndex.value : 0);
       selection.value = selectOne(id);
       panelOpen.value = true;
       return;
@@ -715,6 +744,44 @@ const act: Actions = {
   trim(id, format) {
     record_open_trim({ entryId: id }, format).catch((e) => failed(e, format === "gif" ? t("history.action.gif") : t("history.action.trim")));
   },
+  pickMoment(id, i) {
+    pick(id, "one");
+    // Another entry's moment starts at its first one, which this choice replaces.
+    void nextTick(() => (matchIndex.value = i));
+  },
+  openMoment(id, i) {
+    const found = byId.value.get(id)?.textMatch?.moments ?? [];
+    const chosen = found[i];
+    if (!chosen) return;
+    record_open_trim({ entryId: id }, "mp4", { atMs: chosen.startMs, marks: found.map((m) => m.startMs) }).catch((e) => {
+      if (!(e instanceof ApiError) || e.code !== "not_found") return failed(e, t("history.action.trim"));
+      void sentence(id, i).then((text) => toast(t("history.moment.missing"), t("history.moment.missingText"), "warn", false, text));
+    });
+  },
+  showMoments(id) {
+    openMoments.value = new Set(openMoments.value).add(id);
+  },
+  readSpeech(id) {
+    transcript_read_unread(id)
+      .then((unread) => {
+        speech.value = { ...speech.value, unread };
+        if (unread.reading) return;
+        void loadSpeech();
+        // Only a recording whose file is there can be read.
+        if (id && !unread.left) toast(t("history.moment.missing"), undefined, "warn");
+      })
+      .catch((e) => {
+        void loadSpeech();
+        // The model went away since the button was drawn, which now offers the settings instead.
+        if (!(e instanceof ApiError) || e.code !== "not_found") failed(e, t("history.speech.reading"));
+      });
+  },
+  stopSpeech() {
+    transcript_stop_unread().catch((e) => failed(e, t("history.speech.stop")));
+  },
+  speechSettings() {
+    window_open_settings("recording").catch((e) => failed(e, t("history.openSettings")));
+  },
   toggleSeries(id) {
     openSeries.value = openSeries.value === id ? null : id;
   },
@@ -731,6 +798,47 @@ const act: Actions = {
     output_reveal(path).catch((e) => failed(e, tp("history.action.reveal")));
   },
 };
+
+/** The whole sentence of a moment, which the result may show cut. */
+async function sentence(id: EntryId, i: number): Promise<string> {
+  const m = byId.value.get(id)?.textMatch?.moments[i];
+  if (!m) return "";
+  const all = await history_speech(id).catch(() => []);
+  return all.find((s) => s.startMs === m.startMs)?.text ?? m.text;
+}
+function copySentence(): void {
+  const id = single.value?.entry.id;
+  if (!id || !moment.value) return;
+  sentence(id, matchIndex.value)
+    .then((text) => copyWords(text))
+    .catch((e) => failed(e, t("history.moment.copy")));
+}
+function copyWords(text: string): void {
+  app_copy_text(text)
+    .then(() => toast(t("history.toast.copied"), text))
+    .catch((e) => failed(e, t("history.moment.copy")));
+}
+
+/** Whether the speech model is there, and how many recordings have no text. */
+let speechTurn = 0;
+async function loadSpeech(): Promise<void> {
+  const turn = ++speechTurn;
+  const [model, unread] = await Promise.all([
+    transcript_model().catch((e) => (e instanceof ApiError && e.code === "not_implemented" ? ("unavailable" as const) : null)),
+    transcript_unread().catch(() => null),
+  ]);
+  if (turn !== speechTurn) return;
+  speech.value = {
+    model: model === "unavailable" ? model : model ? (model.installed ? "ready" : "missing") : speech.value.model,
+    modelBytes: model && model !== "unavailable" ? model.bytes : speech.value.modelBytes,
+    // While they are read, the event counts the ones asked for, which may be a single one.
+    unread: !unread || (unread.reading && speech.value.unread.reading) ? speech.value.unread : unread,
+  };
+}
+function windowFocused(): void {
+  // The model may have been downloaded or removed in Settings meanwhile.
+  void loadSpeech();
+}
 
 /** What a series exports to: its folder, a timelapse MP4 or GIF, and deleting it. */
 function seriesItems(id: EntryId): MenuItem[] {
@@ -945,8 +1053,27 @@ async function turnOn(): Promise<void> {
 
 // ------------------------------------------------------------------------------ keyboard
 function step(by: number): void {
-  const n = single.value?.textMatch?.boxes.length ?? 0;
-  if (n) matchIndex.value = (matchIndex.value + by + n) % n;
+  const item = single.value;
+  const n = moments.value.length || (item?.textMatch?.boxes.length ?? 0);
+  if (!item || !n) return;
+  matchIndex.value = (matchIndex.value + by + n) % n;
+  if (moments.value.length) void showMoment(item.entry.id);
+}
+
+/** Brings the chosen moment into the view of the grid, and opens the row's other moments when it
+ * is one of them. */
+async function showMoment(id: EntryId): Promise<void> {
+  if (view.value !== "grid") return;
+  if (!firstMoments(moments.value).includes(matchIndex.value) && !openMoments.value.has(id)) act.showMoments(id);
+  // The row draws its sentences first, and the grid then makes room for them.
+  await nextTick();
+  await nextTick();
+  const row = () => document.querySelector(`.hv-rec[data-id="${CSS.escape(id)}"] [data-moment="${matchIndex.value}"]`);
+  if (!row()) {
+    await feed.value?.reveal(id, false);
+    await nextTick();
+  }
+  row()?.scrollIntoView({ block: "nearest" });
 }
 
 function move(key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown", extend: boolean): void {
@@ -988,6 +1115,9 @@ function key(event: KeyboardEvent): void {
     if (searchText.value) return run(() => (searchText.value = ""));
     return;
   }
+  // WebKit ends a composition before the ↩ that commits it, which then only has the code 229.
+  // ↩ in the search moves to the chosen recording, and ↩ there opens it at the moment.
+  if (event.key === "Enter" && target === search.value && moment.value && one && !cmd && !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229) return run(() => void revealItem(one).then(() => showMoment(one)));
   if (typing) return;
   if (cmd && k === "a") return run(() => (selection.value = selectAll(order())));
   if (event.key.startsWith("Arrow") && !cmd && !event.altKey) return run(() => move(event.key as "ArrowLeft", event.shiftKey));
@@ -995,6 +1125,9 @@ function key(event: KeyboardEvent): void {
   // another one ("ç"), so the key is read by its code.
   if (cmd && event.key === "Enter" && !event.shiftKey && !event.altKey && one && can("sendToApp")) return run(() => act.sendMenu(one, sendPoint(one)));
   if (cmd && event.altKey && !event.shiftKey && event.code === "KeyC" && one && entryOf(one)?.kind !== "textCopy") return run(() => act.copyPath(one));
+  if (event.key === "Enter" && !cmd && !event.shiftKey && !event.altKey && one && moment.value && (target.dataset.id ?? one) === one && !target.closest("button, a, select")) {
+    return run(() => act.openMoment(one, matchIndex.value));
+  }
   if ((event.key === " " || event.key === "Enter") && target.dataset.id) return run(() => pick(target.dataset.id as EntryId, event.shiftKey ? "range" : cmd ? "toggle" : "one"));
   if (!ids.length) return;
   if (cmd && !event.shiftKey && k === "o" && one) return run(() => act.open(one));
@@ -1002,7 +1135,7 @@ function key(event: KeyboardEvent): void {
     if (window.getSelection()?.toString()) return;
     return run(() => act.copy(one));
   }
-  if (cmd && event.shiftKey && k === "c" && one) return run(() => act.copyText(one));
+  if (cmd && event.shiftKey && k === "c" && one) return run(() => (moment.value ? copySentence() : act.copyText(one)));
   if (cmd && event.shiftKey && k === "l") return run(() => copyLinks(ids));
   if (cmd && !event.shiftKey && k === "u") return run(() => act.upload(ids));
   if (cmd && !event.shiftKey && !event.altKey && k === "p" && one) return run(() => act.pinToScreen(one));
@@ -1074,7 +1207,9 @@ function resized(): void {
 }
 onMounted(async () => {
   loadTargets();
+  void loadSpeech();
   window.addEventListener("resize", resized);
+  window.addEventListener("focus", windowFocused);
   document.addEventListener("keydown", key);
   document.addEventListener("mouseover", over);
   document.addEventListener("focusin", focusIn);
@@ -1092,6 +1227,15 @@ onMounted(async () => {
   };
   await Promise.all([
     listen(onHistoryChanged(applyChange)),
+    listen(
+      onTranscriptUnread((unread) => {
+        const was = speech.value.unread.reading;
+        speech.value = { ...speech.value, unread };
+        if (unread.reading) return;
+        if (was && unread.failed) toast(unread.failed === 1 ? t("history.speech.failed.one") : t("history.speech.failed.other", { n: unread.failed }), undefined, "warn");
+        void loadSpeech();
+      }),
+    ),
     listen(
       on<Settings>(SETTINGS_CHANGED, (s) => {
         settings.value = s;
@@ -1139,6 +1283,7 @@ onBeforeUnmount(() => {
   clearTimeout(reloadTimer);
   clearTimeout(facetsTimer);
   window.removeEventListener("resize", resized);
+  window.removeEventListener("focus", windowFocused);
   document.removeEventListener("keydown", key);
   document.removeEventListener("mouseover", over);
   document.removeEventListener("focusin", focusIn);
@@ -1159,7 +1304,7 @@ const hostNames = ref<ReadonlyMap<string, string>>(new Map());
 function hostName(provider: string): string {
   return hostNames.value.get(provider) ?? provider;
 }
-provide(HISTORY, { lang: language, query, selection, focusId, uploads, previews, now, act, openSeries, hostName });
+provide(HISTORY, { lang: language, query, selection, focusId, uploads, previews, now, act, moment: matchIndex, openMoments, speech, openSeries, hostName });
 
 const emptyKind = computed<"error" | "first" | "off" | "noResults" | "emptyFilter" | null>(() => {
   if (status.value === "error") return "error";
@@ -1167,6 +1312,21 @@ const emptyKind = computed<"error" | "first" | "off" | "noResults" | "emptyFilte
   if (facets.value && facets.value.all === 0 && !searching.value) return historyOff.value ? "off" : "first";
   if (items.value.length) return null;
   return searching.value ? "noResults" : "emptyFilter";
+});
+/** Under an empty search that could reach recordings: those it could not look into. */
+const speechGap = computed(() => {
+  const { model, modelBytes, unread } = speech.value;
+  const reaches = filter.value === "all" || filter.value === "recordings" || filter.value.startsWith("app:");
+  if (!searching.value || !reaches || !unread.left || !model || model === "unavailable") return null;
+  if (unread.reading) return { kind: "reading" as const, text: unread.left === 1 ? t("history.speech.reading.one") : t("history.speech.reading.other", { n: unread.left }) };
+  const text = unread.left === 1 ? t("history.speech.left.one") : t("history.speech.left.other", { n: unread.left });
+  return model === "missing"
+    ? { kind: "missing" as const, text: `${text}${language.value === "ja" || language.value === "zh-Hans" ? "" : " "}${t("history.speech.model", { size: formatBytes(modelBytes, language.value) })}` }
+    : { kind: "ready" as const, text };
+});
+const momentTime = computed(() => {
+  const time = formatDuration(moment.value?.startMs);
+  return language.value === "tr" ? fromTime(time) : time;
 });
 const captureKeys = computed(() => capsText(settings.value?.shortcuts.captureArea ?? null) || null);
 const emptyFilterText = computed(() => {
@@ -1376,9 +1536,14 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
             v-else-if="emptyKind === 'noResults'"
             icon="search"
             :title="filter === 'all' ? t('history.empty.noResults.title', { query }) : t('history.empty.noResults.titleIn', { query, filter: filterLabel(filter) })"
-            :text="t('history.empty.noResults.text')"
+            :text="speechGap?.text ?? t('history.empty.noResults.text')"
           >
-            <button v-if="filter !== 'all'" type="button" class="g-button" data-variant="primary" @click="filter = 'all'">{{ t("history.empty.noResults.widen") }}</button>
+            <button v-if="speechGap?.kind === 'ready'" type="button" class="g-button" data-variant="primary" @click="act.readSpeech(null)">
+              {{ speech.unread.left === 1 ? t("history.speech.read.one") : t("history.speech.read.other") }}
+            </button>
+            <button v-else-if="speechGap?.kind === 'missing'" type="button" class="g-button" data-variant="primary" @click="act.speechSettings()">{{ t("history.speech.settings") }}</button>
+            <button v-else-if="speechGap" type="button" class="g-button" @click="act.stopSpeech()">{{ t("history.speech.stop") }}</button>
+            <button v-if="filter !== 'all'" type="button" class="g-button" :data-variant="speechGap ? undefined : 'primary'" @click="filter = 'all'">{{ t("history.empty.noResults.widen") }}</button>
             <button type="button" class="g-button" @click="searchText = ''">{{ t("history.toolbar.clearSearch") }}</button>
           </EmptyState>
           <EmptyState v-else icon="grid" :title="t('history.empty.filter.title', { filter: filterLabel(filter) })" :text="emptyFilterText">
@@ -1387,7 +1552,7 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
         </div>
 
         <template v-else>
-          <Feed v-if="view === 'grid'" ref="feed" :items="items" :total="total" :zoom="narrow ? Math.min(zoom, 180) : zoom" :grouped="grouped" :results="searching ? query : null" :extra-bottom="multi ? 44 : 0" />
+          <Feed v-if="view === 'grid'" ref="feed" :items="items" :total="total" :zoom="narrow ? Math.min(zoom, 180) : zoom" :grouped="grouped" :results="searching ? query : null" :found="found" :extra-bottom="multi ? 44 : 0" />
           <ListView v-else ref="list" :items="items" :sort="effectiveSort" :extra-bottom="multi ? 44 : 0" @sort="setSort" />
         </template>
 
@@ -1451,13 +1616,29 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
             </div>
             <div class="g-toast-text">
               <div class="g-toast-title">{{ m.title }}</div>
-              <div v-if="m.body" class="g-toast-body" :data-kind="m.link ? 'link' : undefined">{{ m.body }}</div>
+              <div v-if="m.body" class="g-toast-body" :data-kind="m.link ? 'link' : m.copy ? 'wrap' : undefined">{{ m.body }}</div>
+            </div>
+            <div v-if="m.copy" class="g-toast-actions">
+              <button type="button" class="g-btn" data-size="small" :aria-label="t('history.moment.copy')" :data-tip="t('history.moment.copy')" @click="copyWords(m.copy)">
+                <GIcon name="copy" :size="16" />
+              </button>
+              <button type="button" class="g-btn" data-size="small" :aria-label="t('history.toast.close')" :data-tip="t('history.toast.close')" @click="closeToast(m.id)">
+                <GIcon name="close" :size="16" />
+              </button>
             </div>
           </div>
         </div>
       </div>
 
-      <footer v-if="view === 'list' && !emptyKind" class="g-statusbar">
+      <!-- the chosen moment -->
+      <footer v-if="moment && single && !emptyKind" class="g-statusbar hv-momentbar">
+        <span v-if="!narrow">{{ t("history.moment.hint", { next: chord("⌘G"), open: "↩" }) }}</span>
+        <button type="button" class="g-button" :data-tip="t('history.moment.copy')" data-key="⇧⌘C" @click="copySentence">{{ t("history.moment.copy") }}</button>
+        <button type="button" class="g-button" data-variant="primary" :data-tip="t('history.moment.openTip')" data-key="↩" @click="act.openMoment(single.entry.id, matchIndex)">
+          {{ t("history.moment.openAt", { time: momentTime }) }}
+        </button>
+      </footer>
+      <footer v-else-if="view === 'list' && !emptyKind" class="g-statusbar">
         <span>{{
           selection.ids.length
             ? t("history.status.selected", { n: selection.ids.length, total: total, size: formatBytes(selectionBytes, language) })

@@ -133,6 +133,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         // history
         history::history_list,
         history::history_get,
+        history::history_speech,
         history::history_search,
         history::history_delete,
         history::history_set_pinned,
@@ -184,6 +185,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         transcript::transcript_model_remove,
         transcript::transcript_get,
         transcript::transcript_start,
+        transcript::transcript_unread,
+        transcript::transcript_read_unread,
+        transcript::transcript_stop_unread,
         transcript::transcript_cancel,
         transcript::transcript_save_cuts,
         transcript::transcript_save_edits,

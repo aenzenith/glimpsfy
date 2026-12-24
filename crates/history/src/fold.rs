@@ -50,6 +50,18 @@ pub fn fold(text: &str) -> String {
     out
 }
 
+/// The folded words of `text`, each with one space before it and nothing else between them: a
+/// word that starts with `x` is there exactly when `" x"` is a part of it.
+pub fn fold_words(text: &str) -> String {
+    let folded = fold(text);
+    let mut out = String::with_capacity(folded.len() + 1);
+    for word in folded.split(|c: char| !is_token_char(c)).filter(|w| !w.is_empty()) {
+        out.push(' ');
+        out.push_str(word);
+    }
+    out
+}
+
 /// `text` folded as [`fold`] does, without the spaces around CJK characters, for sorting by name:
 /// the spaces would put every name that starts with a CJK character first.
 pub fn fold_for_sorting(text: &str) -> String {

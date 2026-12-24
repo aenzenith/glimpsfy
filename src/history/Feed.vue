@@ -2,13 +2,14 @@
 // The grid of captures, virtualised: the layout (model.gridLayout) places every row, and only
 // the rows near the view are in the page, so ten thousand entries scroll like fifty. Day headers
 // stay at the top while their day scrolls under them, and the next one pushes the last away.
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 
 import type { EntryId, HistoryItem } from "../lib/api/history";
 import { t } from "../lib/i18n";
 import Card from "./Card.vue";
 import { HISTORY, type HistoryContext } from "./context";
 import FrameBand from "./FrameBand.vue";
+import RecordingRow from "./RecordingRow.vue";
 import { dayLabel, GRID, gridLayout, rowAt, type GridLayout, type Row } from "./model";
 
 const props = defineProps<{
@@ -16,6 +17,8 @@ const props = defineProps<{
   total: number;
   zoom: number;
   grouped: boolean;
+  /** "5 moments in 3 recordings", once every result is loaded. */
+  found: string | null;
   /** The search, when the grid shows its results. */
   results: string | null;
   /** Room under the last row for the bulk bar. */
@@ -27,6 +30,7 @@ const scroller = ref<HTMLElement | null>(null);
 const width = ref(0);
 const viewH = ref(0);
 const top = ref(0);
+const heights = shallowRef<ReadonlyMap<EntryId, number>>(new Map());
 let observer: ResizeObserver | null = null;
 
 onMounted(() => {
@@ -54,8 +58,26 @@ const layout = computed<GridLayout>(() =>
     results: !!props.results,
     extraBottom: props.extraBottom,
     open: ctx.openSeries.value,
+    heights: heights.value,
   }),
 );
+
+/** A recording's row was drawn, so its height is known. The rows in the view stay where they are
+ * when one above them turns out taller or shorter. */
+function measured(id: EntryId, px: number): void {
+  if (heights.value.get(id) === px) return;
+  const el = scroller.value;
+  const at = layout.value.where.get(id);
+  const row = at ? layout.value.rows[at.row] : null;
+  const above = !!row && !!el && row.y + row.h <= el.scrollTop;
+  const before = row?.h ?? 0;
+  heights.value = new Map(heights.value).set(id, px);
+  if (!above || !el) return;
+  void nextTick(() => {
+    el.scrollTop += px + GRID.gap - before;
+    top.value = el.scrollTop;
+  });
+}
 
 /** The band's notch, under the middle of its card's column and inside the band's corners. */
 function notch(col: number): number {
@@ -137,7 +159,8 @@ async function reveal(id: EntryId, focus = true): Promise<void> {
   const row = layout.value.rows[at.row];
   const headroom = props.grouped ? GRID.headH : 0;
   if (row.y - headroom < el.scrollTop) el.scrollTop = Math.max(0, row.y - headroom);
-  else if (row.y + row.h > el.scrollTop + el.clientHeight) el.scrollTop = row.y + row.h - el.clientHeight;
+  // A row taller than the view shows its top.
+  else if (row.y + row.h > el.scrollTop + el.clientHeight) el.scrollTop = Math.min(row.y - headroom, row.y + row.h - el.clientHeight);
   top.value = el.scrollTop;
   if (!focus) return;
   await nextTick();
@@ -169,7 +192,11 @@ defineExpose({ layout, reveal, toTop });
           <span class="hv-day-count">{{ dayCount(row) }}</span>
         </div>
         <div v-else-if="row.kind === 'results'" class="hv-row hv-results" role="status" :style="{ top: `${row.y}px` }">
-          <b>{{ total === 1 ? t("history.results.one") : t("history.results.other", { n: total }) }}</b><span>{{ t("history.results.where", { query: results ?? "" }) }}</span>
+          <b v-if="found">{{ found }}</b>
+          <template v-else><b>{{ total === 1 ? t("history.results.one") : t("history.results.other", { n: total }) }}</b><span>{{ t("history.results.where", { query: results ?? "" }) }}</span></template>
+        </div>
+        <div v-else-if="row.kind === 'recording'" class="hv-row hv-recrow" role="presentation" :style="{ top: `${row.y}px` }">
+          <RecordingRow :item="row.item" :box="layout.shot" :narrow="layout.narrow" :index="row.start" :count="total" @height="(px) => measured(row.kind === 'recording' ? row.item.entry.id : '', px)" />
         </div>
         <div v-else-if="row.kind === 'band'" class="hv-row hv-bandrow" role="presentation" :style="{ top: `${row.y}px` }">
           <FrameBand :item="row.item" :notch="notch(row.col)" :width="width - 2 * GRID.padX" />

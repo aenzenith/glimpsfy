@@ -58,6 +58,20 @@ struct Job {
     /// The same cancel for the audio decoder, which takes a plain flag.
     stop: Arc<AtomicBool>,
     progress: TranscriptProgress,
+    /// One of the recordings `read_unread` goes through; the user's own reading takes its turn.
+    queued: bool,
+}
+
+/// `transcript://unread`: how far the reading of the recordings without a text is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unread {
+    /// How many recordings have no text yet.
+    pub left: u32,
+    /// Whether they are being read now.
+    pub reading: bool,
+    /// How many could not be read since the reading began.
+    pub failed: u32,
 }
 
 /// The speech area's state, managed by Tauri.
@@ -66,6 +80,8 @@ pub struct Speech {
     job: Mutex<Option<Job>>,
     /// Model downloads by the job name the page gave, for `transcript_cancel(job)`.
     downloads: Mutex<HashMap<String, CancelToken>>,
+    /// Set while `read_unread` works; the flag inside stops it.
+    queue: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -80,7 +96,16 @@ fn speech(app: &AppHandle) -> &Speech {
 pub fn setup(app: &AppHandle) {
     app.manage(Speech::default());
     let handle = app.clone();
-    let _ = std::thread::Builder::new().name("glimpsfy-speech-sweep".into()).spawn(move || sweep(&handle));
+    let _ = std::thread::Builder::new().name("glimpsfy-speech-sweep".into()).spawn(move || {
+        sweep(&handle);
+        // A large history may take minutes to open after an update that changed its database.
+        for _ in 0..30 {
+            if crate::commands::history::store(&handle).is_ok() {
+                return index_older(&handle);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+    });
 }
 
 fn now_ms() -> u64 {
@@ -165,8 +190,10 @@ fn saved(app: &AppHandle, known: &Known) -> CommandResult<Option<Transcript>> {
     let path = path_of(app, &key(known))?;
     if !path.is_file() && known.entry_id.is_some() {
         let take = path_of(app, &format!("r-{}", clean(&known.result.id.0)))?;
-        if take.is_file() {
-            let _ = std::fs::rename(&take, &path);
+        if take.is_file() && std::fs::rename(&take, &path).is_ok() {
+            if let Some(transcript) = read(&path).filter(|t| belongs(&t.fingerprint, &fingerprint(known))) {
+                index(app, known, &transcript);
+            }
         }
     }
     let now = fingerprint(known);
@@ -177,6 +204,39 @@ pub fn get(app: &AppHandle, id: &RecordingId) -> CommandResult<TranscriptState> 
     let known = known(app, id)?;
     let running = lock(&speech(app).job).as_ref().filter(|j| j.recording_id == *id).map(|j| j.progress.clone());
     Ok(TranscriptState { transcript: saved(app, &known)?, running })
+}
+
+/// Hands what is said to the history's search, in place of what it knew. The index is a copy of the
+/// transcript file, so a failure costs a search result and is only logged.
+fn index(app: &AppHandle, known: &Known, transcript: &Transcript) {
+    let Some(entry) = &known.entry_id else { return };
+    crate::commands::history::speech_read(app, &glimpsfy_history::EntryId(entry.clone()), Some(&said(transcript)));
+}
+
+fn said(transcript: &Transcript) -> Vec<glimpsfy_history::Segment> {
+    glimpsfy_speech::captions::sentences(&transcript.words, &transcript.language)
+        .into_iter()
+        .map(|s| glimpsfy_history::Segment { start_ms: s.start_ms, end_ms: s.end_ms, text: s.text })
+        .collect()
+}
+
+/// Gives the search the transcripts that were written before it knew speech. An entry it knows is
+/// left alone, so this reads each file once.
+fn index_older(app: &AppHandle) {
+    let (Some(dir), Ok(store)) = (folder(app), crate::commands::history::store(app)) else { return };
+    let Ok(unread) = store.unread_speech() else { return };
+    for entry in unread {
+        let Some(transcript) = read(&dir.join(format!("{}.json", clean(&entry.id.0)))) else { continue };
+        // A text of a file that changed since says nothing about the one that is there now.
+        let changed = entry.media_path().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| {
+            let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis());
+            m.len() != transcript.fingerprint.bytes || modified != Some(transcript.fingerprint.modified_ms.into())
+        });
+        if changed {
+            continue;
+        }
+        crate::commands::history::speech_read(app, &entry.id, Some(&said(&transcript)));
+    }
 }
 
 /// The audio track the speech is read from: the microphone's own, else the mix, else the only
@@ -194,6 +254,45 @@ fn speech_track(known: &Known) -> Option<usize> {
 /// at a time; a second one fails with `busy`. Cuts saved for the same file are kept.
 pub async fn start(app: AppHandle, id: RecordingId, language: String) -> CommandResult<Transcript> {
     let known = known(&app, &id)?;
+    // Between two recordings the queue may be quicker than the user's reading, which asks again.
+    for _ in 0..5 {
+        give_way(&app).await;
+        match start_known(app.clone(), known.clone(), language.clone(), false).await {
+            Err(error) if error.code == ErrorCode::Busy && queue_reads(&app) => {}
+            answer => return answer,
+        }
+    }
+    start_known(app, known, language, false).await
+}
+
+fn queue_reads(app: &AppHandle) -> bool {
+    lock(&speech(app).job).as_ref().is_some_and(|j| j.queued)
+}
+
+/// Stops the queue's reading for one the user asked for; the queue takes it up again afterwards.
+async fn give_way(app: &AppHandle) {
+    match lock(&speech(app).job).as_ref().filter(|j| j.queued) {
+        Some(job) => job.halt(),
+        None => return,
+    }
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || wait_for_job(&app, TURN_WAIT)).await;
+}
+
+/// How long a reading waits for a cancelled one: loading the model cannot be cut short, and a slow
+/// disk takes its time over it.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Waits until no transcription runs, for `limit` at most.
+fn wait_for_job(app: &AppHandle, limit: std::time::Duration) {
+    let deadline = Instant::now() + limit;
+    while lock(&speech(app).job).is_some() && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+async fn start_known(app: AppHandle, known: Known, language: String, queued: bool) -> CommandResult<Transcript> {
+    let id = known.result.id.clone();
     let store = model_store(&app)?;
     if !store.info().installed {
         return Err(CommandError::not_found("the speech model is not downloaded"));
@@ -218,13 +317,14 @@ pub async fn start(app: AppHandle, id: RecordingId, language: String) -> Command
                 remaining_ms: None,
                 words: Vec::new(),
             },
+            queued,
         });
     }
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     let handle = app.clone();
     let spawned = std::thread::Builder::new().name("glimpsfy-speech".into()).spawn(move || {
         let started = Instant::now();
-        let outcome = run(&handle, &known, &store, track, &language, &cancel, &stop);
+        let outcome = run(&handle, &known, &store, track, &language, queued, &cancel, &stop);
         *lock(&speech(&handle).job) = None;
         match &outcome {
             Ok(t) => trace::log(format!(
@@ -253,12 +353,14 @@ fn cancelled(error: CommandError, cancel: &CancelToken) -> CommandError {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     app: &AppHandle,
     known: &Known,
     store: &SpeechModelStore,
     track: usize,
     language: &str,
+    queued: bool,
     cancel: &CancelToken,
     stop: &AtomicBool,
 ) -> CommandResult<Transcript> {
@@ -317,8 +419,20 @@ fn run(
 
     let path = path_of(app, &key(known))?;
     let fingerprint = fingerprint(known);
+    // The check and the write hold the job's lock, which `forget` takes to cancel: a transcript is
+    // written either before its recording's text is removed, or not at all.
+    let _job = lock(&speech(app).job);
+    if cancel.is_cancelled() {
+        return Err(CommandError::new(ErrorCode::Cancelled, "the transcription was cancelled"));
+    }
+    let before = read(&path).filter(|t| belongs(&t.fingerprint, &fingerprint));
+    if let Some(before) = before.as_ref().filter(|_| queued) {
+        // The queue only fills gaps: a text that is there may hold the user's corrections.
+        index(app, known, before);
+        return Ok(before.clone());
+    }
     // A new reading of the same file (another language) keeps the cuts the user made.
-    let cuts = read(&path).filter(|t| belongs(&t.fingerprint, &fingerprint)).map(|t| t.cuts).unwrap_or_default();
+    let cuts = before.map(|t| t.cuts).unwrap_or_default();
     let transcript = Transcript {
         version: glimpsfy_speech::TRANSCRIPT_VERSION,
         fingerprint,
@@ -332,21 +446,150 @@ fn run(
         cuts,
         created_at_ms: now_ms(),
     };
-    // The check and the write hold the job's lock, which `forget` takes to cancel: a transcript is
-    // written either before its recording's text is removed, or not at all.
-    let _job = lock(&speech(app).job);
-    if cancel.is_cancelled() {
-        return Err(CommandError::new(ErrorCode::Cancelled, "the transcription was cancelled"));
-    }
     write(&path, &transcript)?;
+    index(app, known, &transcript);
     Ok(transcript)
 }
 
-/// Stops the running transcription.
+impl Job {
+    fn halt(&self) {
+        self.cancel.cancel();
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Stops the running transcription, and the queue when it is one of its own.
 pub fn cancel(app: &AppHandle) {
-    if let Some(job) = lock(&speech(app).job).as_ref() {
-        job.cancel.cancel();
-        job.stop.store(true, Ordering::SeqCst);
+    let job = lock(&speech(app).job);
+    if job.as_ref().is_none_or(|j| j.queued) {
+        stop_queue(app);
+    }
+    if let Some(job) = job.as_ref() {
+        job.halt();
+    }
+}
+
+/// Stops the reading `read_unread` began and leaves a transcription the user started alone.
+pub fn stop_unread(app: &AppHandle) {
+    let job = lock(&speech(app).job);
+    stop_queue(app);
+    if let Some(job) = job.as_ref().filter(|j| j.queued) {
+        job.halt();
+    }
+}
+
+fn stop_queue(app: &AppHandle) {
+    if let Some(stop) = lock(&speech(app).queue).as_ref() {
+        stop.store(true, Ordering::SeqCst);
+    }
+}
+
+// ------------------------------------------------------- the recordings without a text
+
+/// The recordings the search cannot look into yet, whose file is still there.
+fn unread_entries(app: &AppHandle) -> CommandResult<Vec<glimpsfy_history::Entry>> {
+    let mut unread = crate::commands::history::store(app)?.unread_speech()?;
+    unread.retain(|e| e.media_path().is_some_and(Path::is_file));
+    Ok(unread)
+}
+
+/// How many recordings have no text, and whether they are being read.
+pub fn unread(app: &AppHandle) -> CommandResult<Unread> {
+    let reading = lock(&speech(app).queue).is_some();
+    Ok(Unread { left: unread_entries(app)?.len() as u32, reading, failed: 0 })
+}
+
+/// Reads the speech of every recording that has no text, the newest first, one after another, or of
+/// `only` one of them. The user asked for it with a button; nothing starts it on its own. Answers at once, and
+/// `transcript://unread` reports each step. A second call while it runs changes nothing.
+pub fn read_unread(app: &AppHandle, only: Option<&glimpsfy_history::EntryId>) -> CommandResult<Unread> {
+    if !model_store(app)?.info().installed {
+        return Err(CommandError::not_found("the speech model is not downloaded"));
+    }
+    let mut entries = unread_entries(app)?;
+    entries.retain(|e| only.is_none_or(|id| e.id == *id));
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let mut queue = lock(&speech(app).queue);
+        if queue.is_some() || entries.is_empty() {
+            return Ok(Unread { left: entries.len() as u32, reading: queue.is_some(), failed: 0 });
+        }
+        *queue = Some(stop.clone());
+    }
+    let state = Unread { left: entries.len() as u32, reading: true, failed: 0 };
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut state = state;
+        let _ = handle.emit(transcript_events::UNREAD, state);
+        for entry in entries {
+            match read_queued(&handle, &entry.id, &stop).await {
+                Ok(()) => state.left = state.left.saturating_sub(1),
+                Err(_) if stop.load(Ordering::SeqCst) => break,
+                Err(error) => {
+                    trace::log(format!("[glimpsfy] speech: {} was not read: {}", entry.id, error.message));
+                    state.failed += 1;
+                }
+            }
+            let _ = handle.emit(transcript_events::UNREAD, state);
+        }
+        *lock(&speech(&handle).queue) = None;
+        let _ = handle.emit(transcript_events::UNREAD, Unread { reading: false, ..state });
+    });
+    Ok(state)
+}
+
+/// The recording behind an entry, when its speech is still to be read. It may have been deleted, or
+/// read by the user, since the queue was made; a text that is there is handed to the search.
+fn to_read(app: &AppHandle, id: &glimpsfy_history::EntryId) -> CommandResult<Option<Known>> {
+    match crate::commands::history::store(app)?.get(id) {
+        Ok(entry) if entry.speech_count.is_none() => {}
+        Ok(_) | Err(glimpsfy_history::HistoryError::NotFound(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let known = super::media::from_entry(app, &id.0)?;
+    if let Some(transcript) = saved(app, &known)? {
+        index(app, &known, &transcript);
+        return Ok(None);
+    }
+    if speech_track(&known).is_none() {
+        // A file that cannot be read says nothing about its sound, so it stays unread. A GIF, which
+        // the reader does not know, never has any.
+        if !known.result.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")) {
+            glimpsfy_record::platform::inspect(&known.result.path)?;
+        }
+        // Without sound there is nothing to say, which the search now knows.
+        crate::commands::history::speech_read(app, id, Some(&[]));
+        return Ok(None);
+    }
+    Ok(Some(known))
+}
+
+async fn read_queued(app: &AppHandle, id: &glimpsfy_history::EntryId, stop: &AtomicBool) -> CommandResult<()> {
+    let language = app.state::<crate::AppState>().settings.get().recording.transcript_language;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(CommandError::new(ErrorCode::Cancelled, "the reading was stopped"));
+        }
+        let (handle, entry) = (app.clone(), id.clone());
+        let Some(known) = tauri::async_runtime::spawn_blocking(move || to_read(&handle, &entry))
+            .await
+            .map_err(|e| CommandError::internal(e.to_string()))??
+        else {
+            return Ok(());
+        };
+        match start_known(app.clone(), known, language.clone(), true).await {
+            Ok(_) => return Ok(()),
+            // The user's own reading runs, or took this one's turn: wait for its end.
+            Err(error) if matches!(error.code, ErrorCode::Busy | ErrorCode::Cancelled) => {
+                let handle = app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    wait_for_job(&handle, TURN_WAIT);
+                })
+                .await;
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 
@@ -359,17 +602,12 @@ const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// asserts at exit while a model still holds GPU memory, which would abort the quit.
 pub fn end_for_exit(app: &AppHandle) {
     let Some(state) = app.try_state::<Speech>() else { return };
+    stop_queue(app);
     match lock(&state.job).as_ref() {
-        Some(job) => {
-            job.cancel.cancel();
-            job.stop.store(true, Ordering::SeqCst);
-        }
+        Some(job) => job.halt(),
         None => return,
     }
-    let deadline = Instant::now() + EXIT_WAIT;
-    while lock(&state.job).is_some() && Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_job(app, EXIT_WAIT);
 }
 
 /// Whether a transcription runs now, so the model is not removed under it.
@@ -408,6 +646,7 @@ pub fn downloading(app: &AppHandle) -> bool {
 /// Saves the cuts with the recording's transcript: sorted, merged and inside the recording.
 pub fn save_cuts(app: &AppHandle, id: &RecordingId, cuts: Vec<Span>) -> CommandResult<()> {
     let known = known(app, id)?;
+    let _file = lock(&speech(app).job);
     let mut transcript =
         saved(app, &known)?.ok_or_else(|| CommandError::not_found("the recording has no transcript yet"))?;
     transcript.cuts = tidy(cuts, transcript.duration_ms);
@@ -430,6 +669,8 @@ pub struct WordEdit {
 /// correction equal to the model's text clears it, and an empty one hides the word.
 pub fn save_edits(app: &AppHandle, id: &RecordingId, edits: Vec<WordEdit>) -> CommandResult<Vec<Word>> {
     let known = known(app, id)?;
+    // A transcription writes the file and the index under the same lock.
+    let _file = lock(&speech(app).job);
     let mut transcript =
         saved(app, &known)?.ok_or_else(|| CommandError::not_found("the recording has no transcript yet"))?;
     for edit in &edits {
@@ -444,6 +685,7 @@ pub fn save_edits(app: &AppHandle, id: &RecordingId, edits: Vec<WordEdit>) -> Co
         word.edited = text.filter(|t| *t != word.text.trim());
     }
     write(&path_of(app, &key(&known))?, &transcript)?;
+    index(app, &known, &transcript);
     Ok(transcript.words)
 }
 
@@ -476,8 +718,7 @@ fn tidy(mut cuts: Vec<Span>, duration_ms: u64) -> Vec<Span> {
 /// after its recording was removed would write the text back once it ends.
 fn cancel_writing(app: &AppHandle, keys: &[String]) {
     if let Some(job) = lock(&speech(app).job).as_ref().filter(|j| keys.contains(&j.key)) {
-        job.cancel.cancel();
-        job.stop.store(true, Ordering::SeqCst);
+        job.halt();
     }
 }
 
@@ -489,6 +730,9 @@ pub fn forget(app: &AppHandle, known: &Known) {
         if let Ok(path) = path_of(app, key) {
             let _ = std::fs::remove_file(path);
         }
+    }
+    if let Some(entry) = &known.entry_id {
+        crate::commands::history::speech_read(app, &glimpsfy_history::EntryId(entry.clone()), None);
     }
 }
 

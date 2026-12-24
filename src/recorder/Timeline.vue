@@ -35,6 +35,8 @@ const props = defineProps<{
   transcribedMs?: number | null;
   /** The gap whose menu is open. */
   picked?: TrimRange | null;
+  /** The moments of the search that opened the recording. */
+  marks?: readonly number[];
 }>();
 const emit = defineEmits<{
   range: [startMs: number, endMs: number];
@@ -332,6 +334,7 @@ const valueNow = (ms: number) => (ms / 1000).toFixed(1);
         <div class="r-tl-enc" :style="{ left: `${xi}px`, width: `${(xo - xi) * encoded}px` }" />
       </div>
       <div class="r-tl-range" :style="{ left: `${xi}px`, width: `${xo - xi}px` }" />
+      <i v-for="ms in marks" :key="ms" class="r-tl-mark" :style="{ left: `${X(ms)}px` }" aria-hidden="true" />
       <div v-if="pickedBox" class="r-tl-gap" :style="pickedBox" />
       <button
         type="button"
@@ -398,6 +401,8 @@ const valueNow = (ms: number) => (ms / 1000).toFixed(1);
 .r-tl-cut { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--dim) 0 2px, transparent 2px 5px), var(--dim); pointer-events: none; }
 .r-tl-cut[data-thin] { background: var(--dim); }
 .r-tl-gap { position: absolute; top: -3px; height: 94px; border-radius: 3px; box-shadow: 0 0 0 2px var(--iris); pointer-events: none; }
+/* A mark sits between the pictures and the sound, light around iris, so it is seen on both. */
+.r-tl-mark { position: absolute; top: 47px; width: 4px; height: 14px; margin-left: -2px; border-radius: 2px; background: var(--iris); box-shadow: 0 0 0 1px var(--handle); pointer-events: none; }
 .r-tl-range { position: absolute; top: 0; height: 88px; pointer-events: none; box-shadow: inset 0 2px 0 var(--iris), inset 0 -2px 0 var(--iris); }
 .r-tl-handle {
   position: absolute; top: 0; display: grid; place-items: center; width: 14px; height: 88px; margin: 0; padding: 0; border: 0;

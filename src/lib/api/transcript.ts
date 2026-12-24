@@ -6,13 +6,21 @@
 // to the app's data with the recording's fingerprint, so a recording opened again is not
 // transcribed again; cuts never change the recording, they are applied to the exported file only.
 
-import { call } from "./core";
+import { call, on } from "./core";
+import type { EntryId } from "./history";
 import type { RecordingId, TrimRange } from "./record";
 
 /** A model download made progress. Payload: `SpeechModelProgress`. */
 export const TRANSCRIPT_MODEL_PROGRESS = "transcript://model-progress";
 /** A transcription made progress, with the words found since the last event. Payload: `TranscriptProgress`. */
 export const TRANSCRIPT_PROGRESS = "transcript://progress";
+
+/** The reading of the recordings without a text went on, began or ended. Payload: `Unread`. */
+export const TRANSCRIPT_UNREAD = "transcript://unread";
+
+/** The recordings the search cannot look into yet: how many are left, whether they are being read
+ * now, and how many could not be read since the reading began. */
+export type Unread = { left: number; reading: boolean; failed: number };
 
 /** The speech model of the reviewed table and where it stands on this machine. */
 export type SpeechModelInfo = {
@@ -114,6 +122,26 @@ export function transcript_get(recordingId: RecordingId): Promise<TranscriptStat
 /** Transcribes a recording on this machine and saves the transcript; a second job while one runs fails with `busy`. */
 export function transcript_start(recordingId: RecordingId, language: TranscriptLanguage): Promise<Transcript> {
   return call("transcript_start", { recordingId, language });
+}
+
+/** How many recordings of the history have no text yet, and whether they are being read. */
+export function transcript_unread(): Promise<Unread> {
+  return call("transcript_unread");
+}
+
+/** Reads the speech of those recordings, or of the one named; progress arrives as
+ * `transcript://unread`. Fails with `not_found` when the speech model is not downloaded. */
+export function transcript_read_unread(entryId: EntryId | null = null): Promise<Unread> {
+  return call("transcript_read_unread", { entryId });
+}
+
+/** Stops that reading; a transcription started in the trim window goes on. */
+export function transcript_stop_unread(): Promise<void> {
+  return call("transcript_stop_unread");
+}
+
+export function onTranscriptUnread(handler: (unread: Unread) => void) {
+  return on<Unread>(TRANSCRIPT_UNREAD, handler);
 }
 
 /** Stops the transcription or the model download started under `job`, or every transcription when `job` is null. */
