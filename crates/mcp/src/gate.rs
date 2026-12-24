@@ -285,6 +285,11 @@ impl Gate {
         self.state().always = always;
     }
 
+    /// Whether the permanent permission is on, for what the server tells an agent about approval.
+    pub fn always(&self) -> bool {
+        self.state().always
+    }
+
     /// Takes a new request of `connection`. `pick` is a request whose area the user selects,
     /// which a timed permission never covers.
     pub fn admit(&self, connection: ConnectionId, pick: bool) -> Admission {

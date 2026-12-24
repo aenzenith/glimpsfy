@@ -82,7 +82,9 @@ impl ToolError {
         match self {
             ToolError::UserDenied => "The user denied the request.".into(),
             ToolError::Timeout => "The user did not answer within 60 seconds, so the request was denied.".into(),
-            ToolError::ScreenLocked => "The screen is locked, so nobody can approve the request.".into(),
+            ToolError::ScreenLocked => {
+                "The screen is locked, and nothing is captured until the user unlocks it.".into()
+            }
             ToolError::QueueFull => {
                 "Five requests already wait for the user; try again after they are answered.".into()
             }
@@ -149,9 +151,13 @@ fn edge_schema() -> Value {
     })
 }
 
-/// The `tools/list` result.
-pub fn list() -> Value {
-    let approval = " The user approves every request in Glimpsfy before anything is sent, and may deny it.";
+/// The `tools/list` result; `always` when the user's permanent permission is on.
+pub fn list(always: bool) -> Value {
+    let approval = if always {
+        " The user lets requests go without asking; if they turn that off, each waits for their approval."
+    } else {
+        " The user approves every request in Glimpsfy before anything is sent, and may deny it."
+    };
     json!({ "tools": [
         {
             "name": "list_displays",

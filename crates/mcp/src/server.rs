@@ -81,6 +81,9 @@ pub struct ServerInfo {
 }
 
 const INSTRUCTIONS: &str = "Glimpsfy takes screenshots and reads text on this Mac for you. Every capture waits for the user's approval in a card in the corner of the screen, so a call may take up to a minute; a denied, timed-out or locked request returns an error and should not be retried at once. Call list_displays first to learn the displays' frames when you pass a rectangle.";
+/// The same while the permanent permission is on. A client reads this once, so it also says what
+/// happens when the user turns the permission off while the agent is connected.
+const INSTRUCTIONS_ALWAYS: &str = "Glimpsfy takes screenshots and reads text on this Mac for you. The user lets captures go without asking, so a call answers at once, unless you leave `rect` out and the user selects the area. If the user turns that permission off, a call waits up to a minute for their approval. A denied, timed-out or locked request returns an error and should not be retried at once. Call list_displays first to learn the displays' frames when you pass a rectangle.";
 
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 
@@ -169,7 +172,7 @@ pub fn serve<H: Host>(
                             "protocolVersion": version,
                             "capabilities": { "tools": { "listChanged": false } },
                             "serverInfo": { "name": "glimpsfy", "title": "Glimpsfy", "version": info.version },
-                            "instructions": INSTRUCTIONS,
+                            "instructions": if gate.always() { INSTRUCTIONS_ALWAYS } else { INSTRUCTIONS },
                         }),
                     ),
                 );
@@ -178,7 +181,7 @@ pub fn serve<H: Host>(
             _ if !initialized => {
                 send(&writer, &rpc::error(&id, &RpcError::new(rpc::NOT_INITIALIZED, "initialize comes first")));
             }
-            "tools/list" => send(&writer, &rpc::result(&id, tools::list())),
+            "tools/list" => send(&writer, &rpc::result(&id, tools::list(gate.always()))),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
                 let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
