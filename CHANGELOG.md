@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/aenzenith/glimpsfy/compare/v0.8.0...v0.8.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **agents:** agents were told to wait for approval while asking was off ([9bacf24](https://github.com/aenzenith/glimpsfy/commit/9bacf245f37a80f33625a7eca6b0a552ec36ad62))
+
 ## [0.8.0](https://github.com/aenzenith/glimpsfy/compare/v0.7.3...v0.8.0) (2026-12-23)
 
 
