@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use glimpsfy_capture::ColorSpace;
-use glimpsfy_history::EntryKind;
+use glimpsfy_history::{EntryKind, TakenFrom};
 use serde::Serialize;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
@@ -96,6 +96,8 @@ pub mod events {
         pub display_name: Option<String>,
         /// When the pixels were captured, in milliseconds since the Unix epoch.
         pub created_at_ms: i64,
+        /// The part of a window the image shows.
+        pub taken_from: Option<TakenFrom>,
     }
 }
 

@@ -229,6 +229,8 @@ pub async fn subject_copy_rendered(app: AppHandle, request: Request<'_>) -> Comm
             return Ok(SubjectCopy { subjects: 0 });
         }
         let ready = render::prepare(&app, header, pixels, None, true)?;
+        // The cut-out is a picture of its own, so the capture's drawings do not go with it.
+        crate::retake::take_edit(capture_id);
         let origin = ready.output_origin(&app);
         copy_cut(&app, &subjects, &ready.frame, origin)
     })

@@ -157,6 +157,12 @@ export function copyable(entry: Entry): boolean {
   return entry.kind === "screenshot" && ["PNG", "JPG", "JPEG"].includes(extensionOf(entry));
 }
 
+/** Whether a screenshot's window can be looked for and captured again: its file is there, the app
+ * it came from is known, and the platform lists windows. */
+export function retakeable(entry: Entry): boolean {
+  return entry.kind === "screenshot" && can("windowCapture") && !!mediaPath(entry) && !!(entry.takenFrom?.appName ?? entry.source.appName);
+}
+
 /** The file that holds the image the entry shows, as `Entry::media_path` in the core picks it: the
  * history's own copy when there is one, else the saved file. An entry has both after a Save
  * followed by a Copy of more drawing, and then the saved file is the older image, which may lack a

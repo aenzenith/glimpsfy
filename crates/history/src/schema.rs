@@ -165,6 +165,14 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (entry_id, idx)
     ) WITHOUT ROWID;
     "#,
+    // ----------------------------------------------------------------------------------- 3
+    // Retake: `taken_from` (JSON, `TakenFrom`) says which part of which window a capture shows,
+    // and `previous_id` names the entry a retake is the newer version of. Both only add a
+    // nullable column, so every older row stays as it is.
+    r#"
+    ALTER TABLE entries ADD COLUMN taken_from TEXT;
+    ALTER TABLE entries ADD COLUMN previous_id TEXT;
+    "#,
 ];
 
 /// The version this build writes.

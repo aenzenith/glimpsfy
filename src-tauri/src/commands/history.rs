@@ -44,14 +44,17 @@ use glimpsfy_capture::PngEffort;
 use glimpsfy_history::{
     DeleteOptions, DeleteReport, Entry, EntryDisplay, EntryId, EntryKind, EntrySource, HistoryError, HistoryPage,
     HistoryPaths, HistoryQuery, HistoryStore, HistoryUsage, HostDeletion, HostedCopies, HostedCopy, Media, NewEntry,
-    OwnFile, PixelSize, RecognizedText, Retention, Revision, SweepOptions, SystemTrash, TextBox, TextLine, TextWord,
+    OwnFile, PixelSize, RecognizedText, Retention, Revision, SweepOptions, SystemTrash, TakenFrom, TextBox, TextLine,
+    TextWord,
 };
 use glimpsfy_upload::{DeleteOutcome, UploadResult};
 use serde::Deserialize;
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{AppHandle, Emitter, Listener, Manager, UriSchemeContext, UriSchemeResponder};
 
+use crate::commands::capture::CaptureId;
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
+use crate::retake::{Part, Place};
 use crate::settings::HistoryRetention;
 use crate::{trace, AppState};
 
@@ -359,6 +362,8 @@ pub struct CaptureHandoff {
     pub created_at_ms: Option<i64>,
     /// The copied text of a text copy.
     pub text: Option<String>,
+    /// The part of a window the image shows.
+    pub taken_from: Option<TakenFrom>,
     /// An image that exists only in memory (an upload straight from the overlay), written into
     /// the history's own folder. Callers in the core set it; it never crosses IPC.
     #[serde(skip)]
@@ -375,11 +380,21 @@ pub fn record_capture(app: &AppHandle, handoff: CaptureHandoff) -> CommandResult
     let store = store(app)?;
     let kind = handoff.kind.unwrap_or(EntryKind::Screenshot);
     let name = entry_name(&handoff, kind);
+    let edit = handoff.capture_id.filter(|id| *id != 0).and_then(|id| crate::retake::take_edit(CaptureId(id)));
+    let (drawing, edited_from) = edit.map_or((None, None), |edit| (edit.drawing, edit.taken_from));
+    // Without its drawings the capture is still recorded, as its flattened image.
+    let annotations = drawing.and_then(|(document, base)| {
+        let written = base
+            .encode_png(PngEffort::Fast)
+            .map_err(CommandError::from)
+            .and_then(|png| Ok(store.write_edit(document.as_bytes(), Some(&png), None)?));
+        written.inspect_err(|e| trace::log(format!("[glimpsfy] history: a capture's drawings were not kept: {e}"))).ok()
+    });
     let new = NewEntry {
         kind: Some(kind),
         name,
         created_at_ms: handoff.created_at_ms.unwrap_or_else(now_ms),
-        annotations: handoff.annotations.clone(),
+        annotations: annotations.or(handoff.annotations.clone()),
         saved_path: handoff.saved_path.clone(),
         size: handoff.width.zip(handoff.height).map(|(width, height)| PixelSize { width, height }),
         scale: handoff.scale,
@@ -396,6 +411,8 @@ pub fn record_capture(app: &AppHandle, handoff: CaptureHandoff) -> CommandResult
         recognize_text: kind == EntryKind::Screenshot,
         hosted: None,
         series_interval_ms: None,
+        taken_from: handoff.taken_from.clone().or(edited_from),
+        previous: None,
     };
     // A saved file is the user's and stays where it is; otherwise the history keeps its own copy.
     // The inbox file is moved out at once (output deletes inbox files after a day), and moved back
@@ -587,6 +604,10 @@ pub struct EditorOrigin {
     pub display_name: Option<String>,
     /// When the pixels were captured; `None` makes the entry as new as its first output.
     pub created_at_ms: Option<i64>,
+    /// Where the image under the drawings was taken.
+    pub place: Place,
+    /// The entry the image is a retake of.
+    pub previous: Option<EntryId>,
 }
 
 impl EditorRecord {
@@ -603,6 +624,27 @@ impl EditorRecord {
     /// output adds an entry of its own.
     pub fn fork(&self, base: EditorBase) -> Arc<Self> {
         EditorRecord::new(base, self.origin.clone(), None, None)
+    }
+
+    /// The entry of the history the image is: the one its outputs revise, or the capture it was
+    /// reopened from.
+    pub fn entry_id(&self) -> Option<EntryId> {
+        self.entry.lock().unwrap_or_else(|p| p.into_inner()).clone().or_else(|| self.source.clone())
+    }
+
+    /// The image is a retake whose first output is still to come.
+    pub fn is_new_version(&self) -> bool {
+        self.origin.previous.is_some() && self.entry_id().is_none()
+    }
+
+    /// The image under the drawings.
+    pub fn base(&self) -> &EditorBase {
+        &self.base
+    }
+
+    /// Where the part `document` exports was taken.
+    pub fn taken_from(&self, document: Option<&glimpsfy_annotate::Document>) -> Option<TakenFrom> {
+        Part::of_document(document).and_then(|part| self.origin.place.part(part))
     }
 
     fn base_bytes(&self) -> CommandResult<Vec<u8>> {
@@ -718,6 +760,8 @@ fn record_editor_output(app: &AppHandle, ticket: EditorTicket, handoff: CaptureH
         _ => OwnFile::None,
     };
     let size = handoff.width.zip(handoff.height).map(|(width, height)| PixelSize { width, height });
+    let document = ticket.document.as_deref().and_then(|d| glimpsfy_annotate::Document::from_json(d).ok());
+    let taken_from = record.taken_from(document.as_ref());
     let entry = match target {
         Some(entry) => {
             let revision = Revision {
@@ -727,6 +771,7 @@ fn record_editor_output(app: &AppHandle, ticket: EditorTicket, handoff: CaptureH
                 scale: handoff.scale,
                 file_bytes: handoff.bytes,
                 annotations,
+                taken_from: (!matches!(record.origin.place, Place::Unknown)).then_some(taken_from),
             };
             let entry = store.revise(&entry.id, revision)?;
             changed(app, HistoryChanged::Updated { entry: light(entry.clone()) });
@@ -757,6 +802,8 @@ fn record_editor_output(app: &AppHandle, ticket: EditorTicket, handoff: CaptureH
                 },
                 display: origin.display_id.map(|id| EntryDisplay { id, name: origin.display_name.clone() }),
                 recognize_text: true,
+                taken_from,
+                previous: origin.previous.clone(),
                 ..NewEntry::default()
             };
             let entry = store.add(new, own)?;

@@ -253,3 +253,15 @@
 .hv-fr[data-skip] .hv-fr-time { color: var(--win-warn); }
 .hv-fr[data-more] .hv-fr-media { display: grid; place-items: center; background: var(--win-fill); font: var(--type-label); color: var(--win-text-2); }
 .hv-fr[data-more] .hv-fr-media::after { box-shadow: none; }
+
+/* An action beside a fact, such as opening the previous version. */
+.hv-factlink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--win-iris-text);
+  font: inherit;
+}
+.hv-factlink:hover {
+  text-decoration: underline;
+}

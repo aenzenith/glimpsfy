@@ -35,6 +35,8 @@ function pageFor(label: string): Page {
       return { load: () => import("./recorder/App.vue"), floating: false };
     case "popover":
       return { load: () => import("./popover/App.vue"), floating: false, transparent: true };
+    case "retake":
+      return { load: () => import("./editor/Retake.vue"), floating: false };
     case "history":
       return { load: () => import("./history/App.vue"), floating: false };
     case "settings":

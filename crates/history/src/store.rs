@@ -18,7 +18,7 @@ use crate::{
     schema, search, AppCount, DeleteOptions, DeleteOutcome, DeleteReport, Entry, EntryDisplay, EntryId, EntryKind,
     EntrySource, Facets, HistoryError, HistoryItem, HistoryPage, HistoryQuery, HistoryUsage, HostDeletion,
     HostedCopies, HostedCopy, NewEntry, PixelSize, RecognizedText, Result, Retention, SeriesFrame, SeriesInfo,
-    SortOrder, StepOutcome, SweepOptions, TextState,
+    SortOrder, StepOutcome, SweepOptions, TakenFrom, TextState,
 };
 
 /// Milliseconds since the Unix epoch.
@@ -106,6 +106,9 @@ pub struct Revision<'a> {
     pub file_bytes: Option<u64>,
     /// The edit's document from [`HistoryStore::write_edit`], when the drawings changed.
     pub annotations: Option<PathBuf>,
+    /// What the new image shows of its window (a crop may have changed it); the outer `None`
+    /// keeps what the entry says.
+    pub taken_from: Option<Option<TakenFrom>>,
 }
 
 pub struct HistoryStore {
@@ -124,7 +127,7 @@ const COLUMNS: &str = "e.id, e.kind, e.name, e.created_at_ms, e.file, e.thumbnai
     e.width, e.height, e.scale, e.duration_ms, e.file_bytes, e.app_name, e.bundle_id, e.window_title, e.display_id, \
     e.display_name, e.text_line_count, e.text_state, e.hosted_provider, e.hosted_url, e.hosted_deletion, \
     e.hosted_uploaded_at_ms, e.hosted_expires_at_ms, e.pinned, e.series_interval_ms, e.series_count, \
-    e.series_skipped";
+    e.series_skipped, e.taken_from, e.previous_id";
 
 impl HistoryStore {
     /// Opens (or makes) the history in `paths`, migrating an older database. A database from a
@@ -243,6 +246,7 @@ impl HistoryStore {
         let hosted = new.hosted.as_ref();
         let deletion =
             hosted.and_then(|h| h.deletion.as_ref()).map(serde_json::to_string).transpose().map_err(json_error)?;
+        let taken_from = new.taken_from.as_ref().map(serde_json::to_string).transpose().map_err(json_error)?;
         let series = match kind {
             EntryKind::Series => {
                 let interval_ms = new.series_interval_ms.filter(|ms| *ms > 0).ok_or_else(|| {
@@ -259,9 +263,9 @@ impl HistoryStore {
             "INSERT INTO entries (id, kind, name, created_at_ms, file, annotations, saved_path, width, height, scale,
                 duration_ms, file_bytes, app_name, bundle_id, window_title, display_id, display_name, text, text_lines,
                 text_line_count, text_state, hosted_provider, hosted_url, hosted_deletion, hosted_uploaded_at_ms,
-                hosted_expires_at_ms, series_interval_ms, series_count, series_skipped)
+                hosted_expires_at_ms, series_interval_ms, series_count, series_skipped, taken_from, previous_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
-                ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?28)",
+                ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?28, ?29, ?30)",
             params![
                 id.0,
                 kind.as_str(),
@@ -291,6 +295,8 @@ impl HistoryStore {
                 hosted.and_then(|h| h.expires_at_ms),
                 series.map(|s| s.interval_ms as i64),
                 series.map(|_| 0_i64),
+                taken_from,
+                new.previous.as_ref().map(|id| id.0.clone()),
             ],
         )?;
         Ok(())
@@ -366,10 +372,12 @@ impl HistoryStore {
         let size = revision.size.or(old.size);
         let file_bytes = revision.file_bytes.or(written.as_ref().map(|(_, b)| *b)).or(old.file_bytes);
         let text_state = if old.kind == EntryKind::Screenshot { TextState::Pending } else { old.text_state };
+        let taken_from = revision.taken_from.clone().unwrap_or(old.taken_from.clone());
+        let taken_from = taken_from.as_ref().map(serde_json::to_string).transpose().map_err(json_error)?;
         let updated = self.write().execute(
             "UPDATE entries SET file = ?2, saved_path = ?3, annotations = ?4, width = ?5, height = ?6, scale = ?7,
                 file_bytes = ?8, thumbnail = NULL, thumbnail_bytes = NULL, text = NULL, text_lines = NULL,
-                text_line_count = 0, text_state = ?9, text_attempts = 0, text_retry_at_ms = NULL
+                text_line_count = 0, text_state = ?9, text_attempts = 0, text_retry_at_ms = NULL, taken_from = ?10
              WHERE id = ?1",
             params![
                 id.0,
@@ -381,6 +389,7 @@ impl HistoryStore {
                 revision.scale.or(old.scale),
                 file_bytes.map(|b| b as i64),
                 text_state.as_str(),
+                taken_from,
             ],
         );
         let failed = match updated {
@@ -1189,6 +1198,8 @@ impl HistoryStore {
                 }),
                 _ => None,
             },
+            taken_from: row.get::<_, Option<String>>("taken_from")?.and_then(|json| serde_json::from_str(&json).ok()),
+            previous: row.get::<_, Option<String>>("previous_id")?.map(EntryId),
         })
     }
 }

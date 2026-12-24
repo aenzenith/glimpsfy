@@ -43,6 +43,7 @@ import {
 import { output_reveal } from "../lib/api/output";
 import { record_open_trim } from "../lib/api/record";
 import { editor_combine, type CombineRequest } from "../lib/api/render";
+import { retake_open } from "../lib/api/retake";
 import { send_copy_path, send_list_targets, send_to_app, type SendTargets } from "../lib/api/send";
 import { settings_get, settings_set } from "../lib/api/settings";
 import { onUploadDone, onUploadFailed, onUploadProgress, upload_cancel, upload_file, upload_providers, type ConsentInfo } from "../lib/api/upload";
@@ -86,6 +87,7 @@ import {
   STATUS_FILTERS,
   type Filter,
   type Selection,
+  retakeable,
 } from "./model";
 
 const FIRST_PAGE = 500;
@@ -586,6 +588,9 @@ const act: Actions = {
     }
     history_open_in_editor(id).catch((e) => failed(e, t("history.action.open")));
   },
+  openPrevious(id) {
+    history_open_in_editor(id).catch((e) => failed(e, t("history.action.open")));
+  },
   copy(id) {
     const entry = entryOf(id);
     if (entry?.kind === "textCopy") return act.copyText(id);
@@ -666,6 +671,9 @@ const act: Actions = {
     history_save_as(id)
       .then((path) => toast(t("history.toast.saved"), path))
       .catch((e) => failed(e, t("history.action.saveAs")));
+  },
+  retake(id) {
+    retake_open({ kind: "entry", entryId: id }).catch((e) => failed(e, t("retake.title")));
   },
   pinToScreen(id) {
     if (entryOf(id)?.kind === "series") return;
@@ -816,6 +824,7 @@ function menuItems(): MenuItem[] {
   own.push("separator");
   own.push({ label: entry.pinned ? t("history.action.unpin") : t("history.action.pin"), icon: "pin", run: () => act.setPinned(id, !entry.pinned) });
   if (entry.kind === "screenshot") own.push({ label: t("history.action.pinToScreen"), icon: "pin", keys: "⌘P", run: () => act.pinToScreen(id) });
+  if (retakeable(entry)) own.push({ label: t("retake.action"), icon: "retry", run: () => act.retake(id) });
   if (entry.kind !== "textCopy") {
     own.push({ label: t("history.action.saveAs"), icon: "save-as", keys: "⇧⌘S", run: () => act.saveAs(id) });
     own.push({ label: tp("history.action.reveal"), icon: "folder", keys: "⌥⌘R", run: () => act.reveal(id) });

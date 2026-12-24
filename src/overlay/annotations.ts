@@ -11,6 +11,7 @@ import { shallowRef } from "vue";
 
 import type { OverlayFrame } from "../lib/api/capture";
 import { CURRENT_VERSION, serializeDocument, type AnnotationDocument, type Point, type Rect } from "../lib/annotate";
+import { cutToCrop } from "../annotate/anchor";
 import { renderExport, redactedPixels, type ImageSource, type Rendered } from "../annotate/compose";
 import { AnnotationEngine, type Modifiers, type PressResult } from "../annotate/engine";
 import { defaultPrefs, loadPrefs, savePrefs, type ToolId } from "../annotate/prefs";
@@ -180,6 +181,14 @@ export function render(): Rendered | null {
 /** The document as JSON, for the hand-over to the editor. */
 export function documentJson(): string {
   return JSON.stringify(serializeDocument(engine.doc));
+}
+
+/** The drawings on the selection alone, for the history: the document (JSON) and the part of the
+ * frame its image is: the selection, and what a magnifier on it looks at outside. The history
+ * keeps no other pixel of the screen. */
+export function selectionDocument(): { document: string; area: PixelRect } | null {
+  const cut = cutToCrop(engine.doc);
+  return cut && { document: JSON.stringify(serializeDocument(cut.document)), area: cut.area };
 }
 
 /** The selection's pixels with the redactions flattened in, for the text recognition layer. */

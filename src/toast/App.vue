@@ -1042,7 +1042,7 @@ function shortTitle(item: Item): string {
   const toast = item.capture;
   if (toast) {
     if (toast.kind === "copied") return t("toast.short.copied");
-    if (toast.kind === "saved") return t("toast.short.saved");
+    if (toast.kind === "saved") return t(toast.retake ? "retake.toast.saved" : "toast.short.saved");
     if (toast.kind === "textCopied") {
       const n = lineCount(toast.text);
       return n === 1 ? t("toast.short.lines.one") : t("toast.short.lines.many", { n });
@@ -1433,7 +1433,8 @@ onUnmounted(() => {
         <!-- capture toasts -->
         <template v-if="item.capture">
           <template v-if="item.capture.kind === 'saved' || item.capture.kind === 'diskFull'">
-            <div class="g-toast-body" data-kind="mono" :title="item.capture.path ?? undefined">
+            <div v-if="item.capture.retake" class="g-toast-body" :title="item.capture.path ?? undefined">{{ t("retake.toast.savedBody") }}</div>
+            <div v-else class="g-toast-body" data-kind="mono" :title="item.capture.path ?? undefined">
               {{ middle(fileName(item.capture.path)) }}
             </div>
             <div v-if="item.capture.kind === 'diskFull'" class="g-toast-body" data-kind="wrap">

@@ -16,6 +16,8 @@ export type Actions = {
   /** A click or a key on an item: one, ⌘ toggle or ⇧ range. */
   pick(id: EntryId, mode: "one" | "toggle" | "range"): void;
   open(id: EntryId): void;
+  /** Opens the older version of a retake, which the filter or the search may leave out. */
+  openPrevious(id: EntryId): void;
   copy(id: EntryId): void;
   copyLink(id: EntryId): void;
   /** Copies the path of the entry's file, quoted for a shell (⌥⌘C). */
@@ -32,6 +34,8 @@ export type Actions = {
   copyText(id: EntryId): void;
   saveAs(id: EntryId): void;
   pinToScreen(id: EntryId): void;
+  /** Captures a screenshot's window again and carries its drawings over. */
+  retake(id: EntryId): void;
   reveal(id: EntryId): void;
   /** Opens the delete sheet for these entries. */
   remove(ids: EntryId[]): void;

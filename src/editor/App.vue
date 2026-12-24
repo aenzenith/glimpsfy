@@ -68,6 +68,7 @@ import {
   type EditorLeave,
   type RenderedImage,
 } from "../lib/api/render";
+import { retake_open } from "../lib/api/retake";
 import { settings_get, settings_set } from "../lib/api/settings";
 import { subject_cancel, subject_cut, subject_find } from "../lib/api/subject";
 import { update_install } from "../lib/api/update";
@@ -83,6 +84,7 @@ import { keyLetter } from "../lib/key-letter";
 import { TOOLS, toolForKey, toolIcon, type ToolId } from "../overlay/tools";
 import FirstUploadDialog from "../upload/FirstUploadDialog.vue";
 import ObjectsPanel from "./ObjectsPanel.vue";
+import { decode, raw } from "./pixels";
 import Overview from "./Overview.vue";
 import SubjectChip from "./SubjectChip.vue";
 import UnsavedSheet from "./UnsavedSheet.vue";
@@ -508,45 +510,6 @@ function errorText(error: unknown): string {
 
 // ---------------------------------------------------------------------------- the image
 
-/** Decodes a file's bytes into the image's colour space. */
-async function decode(buffer: ArrayBuffer, colorSpace: PredefinedColorSpace): Promise<ImageSource> {
-  const blob = new Blob([buffer]);
-  let drawable: ImageBitmap | HTMLImageElement;
-  try {
-    drawable = await createImageBitmap(blob);
-  } catch {
-    // WebKit decodes some formats (TIFF) only through an image element.
-    const url = URL.createObjectURL(blob);
-    try {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      drawable = img;
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  }
-  const width = drawable instanceof HTMLImageElement ? drawable.naturalWidth : drawable.width;
-  const height = drawable instanceof HTMLImageElement ? drawable.naturalHeight : drawable.height;
-  if (!width || !height) throw new Error("the image has no pixels");
-  const canvas = scratchCanvas(width, height);
-  const ctx = context2d(canvas, colorSpace, true);
-  ctx.drawImage(drawable, 0, 0);
-  if (drawable instanceof ImageBitmap) drawable.close();
-  const data = ctx.getImageData(0, 0, width, height, { colorSpace }).data as Bytes;
-  return { pixels: { width, height, data }, colorSpace, canvas };
-}
-
-function raw(buffer: ArrayBuffer, img: EditorImage): ImageSource {
-  const width = img.width ?? 0;
-  const height = img.height ?? 0;
-  const data = new Uint8ClampedArray(buffer) as Bytes;
-  if (!width || !height || data.length !== width * height * 4) throw new Error("the pixels do not match the image's size");
-  const canvas = scratchCanvas(width, height);
-  context2d(canvas, img.colorSpace).putImageData(new ImageData(data, width, height, { colorSpace: img.colorSpace }), 0, 0);
-  return { pixels: { width, height, data }, colorSpace: img.colorSpace, canvas };
-}
-
 /** The overlay's document when it fits the image, else an empty one. */
 function documentFor(img: EditorImage, width: number, height: number): AnnotationDocument {
   if (img.document) {
@@ -813,6 +776,19 @@ const upload = () => {
 
 // The image's own scale, or the pin would take the scale of the screen under the pointer.
 const pin = () => staged((path) => pin_open({ kind: "file", path, scale: scale.value }));
+
+/** Captures the image's window again (Retake) with the drawings as they are now, in a window of
+ * its own; this one stays as it is. */
+async function retake(): Promise<void> {
+  const img = image.value;
+  if (!img || !source.value) return;
+  engine.finishText();
+  try {
+    await retake_open({ kind: "editor", token: img.token, document: JSON.stringify(serializeDocument(engine.doc)) });
+  } catch (error) {
+    say(error instanceof ApiError && error.code === "not_found" ? t("retake.notInHistory") : errorText(error));
+  }
+}
 
 function copyText(): void {
   if (!textLayerComponent) return say(t("overlay.notReady"));
@@ -1597,6 +1573,9 @@ onUnmounted(() => {
           <ProgressRing v-if="liftSlow" :progress="null" :label="t('editor.subject.working')" :size="18" />
           <GIcon v-else name="subject" />
         </button>
+      </TipWrap>
+      <TipWrap v-if="can('windowCapture') && image?.combinedFrom == null" :tip="t('retake.title')" side="below">
+        <button type="button" class="g-btn" :aria-label="t('retake.title')" :disabled="!source || busy" @click="retake"><GIcon name="retry" /></button>
       </TipWrap>
       <TipWrap :tip="t('action.pin')" :caps="['⌘', 'P']" side="below" align="end">
         <button type="button" class="g-btn" :aria-label="t('action.pin')" :disabled="!source || busy" @click="pin"><GIcon name="pin" /></button>

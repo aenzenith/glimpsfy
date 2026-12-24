@@ -9,7 +9,7 @@ import { call } from "./core";
 import type { EntryId } from "./history";
 import type { SentToast } from "./send";
 
-export type WindowKind = "editor" | "recorder" | "popover" | "history" | "settings" | "firstrun";
+export type WindowKind = "editor" | "recorder" | "popover" | "history" | "settings" | "firstrun" | "retake";
 
 /** `diskFull`: a recording stopped because the disk was almost full, and it is saved at `path`.
  * `seriesStopped`: an interval series stopped on its own (`seriesStop`, `frames`, `path`).
@@ -64,6 +64,8 @@ export type Toast = {
   format: "png" | "jpeg" | "webp" | "mp4" | "gif" | "HEX" | "RGB" | "HSL" | "P3" | null;
   /** The save folder that could not take the file, so it went to Pictures › Glimpsfy instead. */
   fallbackFrom: string | null;
+  /** The saved file is a new version of an older capture (Retake). */
+  retake?: boolean;
   /** Why a `seriesStopped` toast's series stopped. */
   seriesStop?: SeriesStop | null;
   /** The frames a `seriesStopped` toast's series wrote. */

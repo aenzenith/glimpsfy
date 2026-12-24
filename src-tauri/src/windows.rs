@@ -320,6 +320,8 @@ pub struct Toast {
     /// The save folder that could not take the file, so it went to Pictures › Glimpsfy instead;
     /// the toast names it (capture area).
     pub fallback_from: Option<String>,
+    /// The saved file is a new version of an older capture, which stays as it is.
+    pub retake: bool,
     /// The capture a Copied or Saved toast reports, which its Send button sends; `None` for the
     /// editor's images.
     pub capture_id: Option<CaptureId>,
@@ -360,6 +362,7 @@ impl Toast {
             text: None,
             format: None,
             fallback_from: None,
+            retake: false,
             capture_id: None,
             send: None,
             temporary: false,

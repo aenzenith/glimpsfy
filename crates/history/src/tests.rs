@@ -97,6 +97,18 @@ fn thumbnail() -> thumbnail::Thumbnail {
     thumbnail::Thumbnail { bytes: b"jpeg".to_vec(), format: thumbnail::ThumbnailFormat::Jpeg, width: 4, height: 2 }
 }
 
+fn taken_from() -> TakenFrom {
+    TakenFrom {
+        app_name: "Safari".into(),
+        bundle_id: Some("com.apple.Safari".into()),
+        window_title: Some("Ayarlar".into()),
+        window_width: 900.0,
+        window_height: 640.0,
+        rect: TextBox { x: 40.0, y: 60.5, width: 600.0, height: 370.0 },
+        whole: false,
+    }
+}
+
 fn hosted() -> HostedCopy {
     HostedCopy {
         provider: ProviderId::new("0x0"),
@@ -512,6 +524,28 @@ fn every_older_schema_migrates_without_losing_rows() {
     }
 }
 
+/// A retake is an entry of its own: adding it leaves the older entry, its image and the user's
+/// saved file exactly as they were, and both the place it was taken from and the link are read
+/// back after a restart.
+#[test]
+fn a_retake_leaves_the_older_version_alone() {
+    let f = fixture(false);
+    let old = add_owned(&f, "API keys", NOW - DAY, true);
+    let (own, saved) = (old.file.clone().unwrap(), old.saved_path.clone().unwrap());
+    let before = (fs::read(&own).unwrap(), fs::read(&saved).unwrap());
+
+    let mut new = screenshot("API keys", NOW);
+    new.taken_from = Some(taken_from());
+    new.previous = Some(old.id.clone());
+    let new = f.store.add(new, OwnFile::Bytes { bytes: b"newer png", extension: "png" }).unwrap();
+
+    let reopened = HistoryStore::open(f.store.paths().clone(), f.trash.clone()).unwrap();
+    let kept = reopened.get(&new.id).unwrap();
+    assert_eq!((kept.taken_from, kept.previous), (Some(taken_from()), Some(old.id.clone())));
+    assert_eq!(reopened.get(&old.id).unwrap(), old);
+    assert_eq!((fs::read(&own).unwrap(), fs::read(&saved).unwrap()), before);
+}
+
 /// Writes the fixture of the current schema. Run once when a schema version is added:
 /// `cargo test -p glimpsfy-history -- --ignored write_schema_fixture`.
 #[test]
@@ -544,6 +578,7 @@ fn write_schema_fixture() {
     shot.text = Some("IŞIK AYARLARI\nİstanbul ofisi, kırmızı düğme".into());
     shot.text_lines = Some(lines);
     shot.scale = Some(2.0);
+    shot.taken_from = Some(taken_from());
     shot.display = Some(EntryDisplay { id: 1, name: Some("Built-in Retina Display".into()) });
     let shot = store.add(shot, OwnFile::Bytes { bytes: b"png", extension: "png" }).unwrap();
     store.set_hosted(&shot.id, Some(hosted())).unwrap();
@@ -796,6 +831,7 @@ fn an_edit_revised_by_later_outputs_keeps_the_saved_file_and_its_drawings() {
         scale: None,
         file_bytes: Some(9),
         annotations: Some(rewritten),
+        taken_from: None,
     };
     let entry = f.store.revise(&entry.id, revision).unwrap();
     assert_eq!(f.store.list(&HistoryQuery::default()).unwrap().total, 1);
@@ -815,6 +851,7 @@ fn an_edit_revised_by_later_outputs_keeps_the_saved_file_and_its_drawings() {
         scale: None,
         file_bytes: None,
         annotations: None,
+        taken_from: None,
     };
     let entry = f.store.revise(&entry.id, revision).unwrap();
     let own = entry.file.clone().unwrap();
@@ -861,6 +898,7 @@ fn text_read_from_an_image_the_entry_no_longer_shows_is_not_stored() {
         scale: None,
         file_bytes: None,
         annotations: None,
+        taken_from: None,
     };
     let revised = f.store.revise(&entry.id, revision).unwrap();
     let own = revised.file.clone().unwrap();

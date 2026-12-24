@@ -39,6 +39,7 @@ use super::history::{EditorBase, EditorOrigin, EditorRecord};
 use super::output::OutputDone;
 use super::upload::UploadStarted;
 use super::windows::WindowKind;
+use crate::retake::{Part, Place};
 use crate::settings::ImageFormat;
 use crate::{session, AppState};
 
@@ -183,9 +184,13 @@ struct Editor {
     /// The tokens of the captures whose bytes the page has not read yet. A capture cannot be
     /// taken again, so it stays until the page reads it or lets it go, however many arrive.
     waiting: Vec<String>,
+    /// The tokens of the images another page delivers by the editor's rules (a saved retake). The
+    /// editor's page never hears of them, and they stay until that page lets them go.
+    unseen: Vec<String>,
 }
 
-static EDITOR: Mutex<Editor> = Mutex::new(Editor { images: Vec::new(), read: Vec::new(), waiting: Vec::new() });
+static EDITOR: Mutex<Editor> =
+    Mutex::new(Editor { images: Vec::new(), read: Vec::new(), waiting: Vec::new(), unseen: Vec::new() });
 
 fn editor() -> MutexGuard<'static, Editor> {
     EDITOR.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -230,15 +235,35 @@ pub(super) fn editor_tokens() -> Vec<String> {
 
 /// Makes `source` the editor's image and keeps the ones the page still needs.
 fn keep(source: EditorSource) {
+    keep_as(source, true);
+}
+
+/// `show` is false for an image of `Editor::unseen`.
+fn keep_as(source: EditorSource, show: bool) {
     let mut editor = editor();
-    let Editor { images, read, waiting } = &mut *editor;
+    let Editor { images, read, waiting, unseen } = &mut *editor;
+    if !show {
+        // It is not the newest the editor was asked to show, so nothing of the editor's gives way.
+        unseen.push(source.image.token.clone());
+        images.insert(0, source);
+        return;
+    }
     // A file, the clipboard's image and a combined image can be opened or made again; a capture
     // is already closed and cannot.
     if source.image.encoding == EditorEncoding::Rgba && source.image.combined_from.is_none() {
         waiting.push(source.image.token.clone());
     }
     images.push(source);
-    trim(images, read, waiting, |s| &s.image.token);
+    let held: Vec<String> = waiting.iter().chain(unseen.iter()).cloned().collect();
+    trim(images, read, &held, |s| &s.image.token);
+}
+
+/// Lets go of the unseen images whose page went away before it did so itself.
+pub(super) fn drop_unseen() {
+    let mut editor = editor();
+    let Editor { images, unseen, .. } = &mut *editor;
+    images.retain(|s| !unseen.contains(&s.image.token));
+    unseen.clear();
 }
 
 /// Leaves the newest image, the ones the page read and has not let go, and every capture it has
@@ -258,13 +283,15 @@ fn trim<T>(images: &mut Vec<T>, read: &[String], waiting: &[String], token: impl
     images.push(newest);
 }
 
-fn token() -> String {
+pub(super) fn token() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     format!("image-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-async fn off_main<T: Send + 'static>(work: impl FnOnce() -> CommandResult<T> + Send + 'static) -> CommandResult<T> {
+pub(super) async fn off_main<T: Send + 'static>(
+    work: impl FnOnce() -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| CommandError::internal(e.to_string()))?
 }
 
@@ -365,7 +392,18 @@ pub(super) fn prepare(
             let found = (entry.frame.color.clone(), entry.frame.scale, session.front_app.clone());
             beautify = session.beautify();
             if let (true, Some(area)) = (remember, header.area) {
-                remember_area(app, &session, *capture_id, *display_id, area);
+                let selection = remember_area(app, &session, *capture_id, *display_id, area);
+                let drawing = session.take_drawing().filter(|d| d.display == *display_id);
+                if super::history::records(app) {
+                    // The drawings stay editable in the history. Losing them never costs the output.
+                    let drawing = drawing.and_then(|d| {
+                        crate::retake::drawing_of(&d, &entry.frame, beautify.clone())
+                            .inspect_err(|e| crate::trace::log(format!("[glimpsfy] the drawings were not kept: {e}")))
+                            .ok()
+                    });
+                    let taken_from = selection.and_then(|s| session.taken_from(&s));
+                    crate::retake::keep_edit(*capture_id, crate::retake::CaptureEdit { drawing, taken_from });
+                }
             }
             if let Some(reason) = close {
                 session::close(app, *capture_id, reason);
@@ -399,7 +437,7 @@ pub(super) fn prepare(
 
 /// Makes the overlay's rendered crop the area Repeat Last Area captures again. The crop arrives
 /// in frame pixels and the last area is kept in the display's own points, so it is mapped back
-/// by the inverse of `selection_to_frame`. A picked window stays out, as it does in
+/// by the inverse of `selection_to_frame`, and answered. A picked window stays out, as it does in
 /// `output::take`, since Repeat Last Area repeats areas and not windows.
 fn remember_area(
     app: &AppHandle,
@@ -407,22 +445,21 @@ fn remember_area(
     capture_id: CaptureId,
     display_id: DisplayId,
     area: RenderedArea,
-) {
-    let Some(entry) = session.display(display_id) else {
-        return;
-    };
+) -> Option<Selection> {
+    let entry = session.display(display_id)?;
     let (sx, sy) = ScaleFactor::between(entry.display.frame.size(), entry.frame.size);
     let rect = LogicalRect::new(area.x / sx.0, area.y / sy.0, area.width / sx.0, area.height / sy.0);
     let usable = [rect.x, rect.y, rect.width, rect.height].iter().all(|v| v.is_finite())
         && rect.width > 0.0
         && rect.height > 0.0;
     if !usable {
-        return;
+        return None;
     }
     let selection = Selection { capture_id, display_id, rect };
     if session.picked_for(&selection).is_none() {
         session::remember_area(app, session, &selection);
     }
+    Some(selection)
 }
 
 /// Runs one delivery of `ready`, and for the editor's image tells the history first which
@@ -433,12 +470,13 @@ fn deliver(
     ready: Prepared,
     run: impl FnOnce(crate::output::Origin, Frame, Option<&str>) -> CommandResult<OutputDone>,
 ) -> CommandResult<OutputDone> {
-    let origin = ready.output_origin(app);
+    let mut origin = ready.output_origin(app);
     let Some((record, document)) = ready.editor else {
         return run(origin, ready.frame, ready.front_app.as_deref());
     };
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    origin.retake = record.is_new_version();
     let ticket = super::history::expect_editor_output(record, document);
     let result = run(origin, ready.frame, ready.front_app.as_deref());
     if result.is_err() {
@@ -569,7 +607,16 @@ pub async fn upload_capture_rendered(app: AppHandle, request: Request<'_>) -> Co
     };
     match capture {
         Some(selection) => {
-            off_main(move || super::upload::upload_rendered_capture(&app, path, provider, selection)).await
+            let capture_id = selection.capture_id;
+            off_main(move || {
+                let started = super::upload::upload_rendered_capture(&app, path, provider, selection);
+                if started.is_err() {
+                    // The capture stays open, and its next output has drawings of its own or none.
+                    crate::retake::take_edit(capture_id);
+                }
+                started
+            })
+            .await
         }
         None => super::upload::upload_file(app, path, provider, None).await,
     }
@@ -918,6 +965,7 @@ pub async fn editor_open_entry(app: AppHandle, entry: Entry) -> CommandResult<Ed
             _ => opened.image.clone(),
         };
         let stem = super::history::file_stem_of(&app, &entry);
+        let document = opened.document.as_deref().and_then(|d| glimpsfy_annotate::Document::from_json(d).ok());
         let image = EditorImage {
             token: token(),
             name: super::history::display_name(&app, &entry),
@@ -926,7 +974,15 @@ pub async fn editor_open_entry(app: AppHandle, entry: Entry) -> CommandResult<Ed
             width: size.map(|s| s.0),
             height: size.map(|s| s.1),
             color_space: space,
-            scale: entry.scale.or(file_scale).filter(|s| *s >= 1.0).unwrap_or(1.0),
+            // The image under the drawings keeps the capture's pixels, also where Settings › Output
+            // brought the entry's own file to 1×. Its document says how many there are per point.
+            scale: document
+                .as_ref()
+                .map(|d| d.scale)
+                .or(entry.scale)
+                .or(file_scale)
+                .filter(|s| *s >= 1.0)
+                .unwrap_or(1.0),
             document: opened.document.clone(),
             entry_id: Some(entry.id.clone()),
             combined_from: None,
@@ -939,6 +995,11 @@ pub async fn editor_open_entry(app: AppHandle, entry: Entry) -> CommandResult<Ed
             display_id: entry.display.as_ref().map(|d| d.id),
             display_name: entry.display.as_ref().and_then(|d| d.name.clone()),
             created_at_ms: None,
+            place: match &document {
+                None if !crate::retake::shows_only_its_place(&entry) => Place::Unknown,
+                _ => Place::of_entry(entry.taken_from.clone(), Part::of_document(document.as_ref())),
+            },
+            previous: None,
         };
         let source = opened.edit_of.is_none().then(|| entry.id.clone());
         let record = EditorRecord::new(EditorBase::Bytes(bytes.clone()), origin, source, opened.edit_of);
@@ -1001,6 +1062,14 @@ pub fn open_frame(
         display_id: taken.display.as_ref().map(|d| d.id.0),
         display_name: taken.display.as_ref().map(|d| d.name.clone()),
         created_at_ms: taken.taken_at.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as i64),
+        // A scrolling capture's result is no part of the screen.
+        place: match session.display(display_id) {
+            Some(d) if Arc::ptr_eq(&d.frame, &frame) => {
+                Place::Screen { frame: d.display.frame, windows: Arc::new(session.all_windows.clone()) }
+            }
+            _ => Place::Unknown,
+        },
+        previous: None,
     };
     let image = EditorImage {
         token: token(),
@@ -1028,6 +1097,129 @@ pub fn open_frame(
     });
     session::close(app, capture_id, CloseReason::Editor);
     show_editor(app, &image);
+    image
+}
+
+// ------------------------------------------------------------------------------- the retake
+
+/// The image under an old capture's drawings, which a retake compares with the new one.
+#[derive(Clone)]
+pub(super) enum RetakeImage {
+    /// A capture still open in the editor.
+    Frame(Arc<Frame>),
+    /// A file's own bytes.
+    File(Arc<Vec<u8>>),
+}
+
+/// How a page reads a [`RetakeImage`].
+pub(super) struct ImageFacts {
+    pub encoding: EditorEncoding,
+    pub size: Option<(u32, u32)>,
+    pub color_space: ColorSpace,
+    pub scale: f64,
+}
+
+impl RetakeImage {
+    /// `scale` is the history's word for the pixels per point, which a file may not carry.
+    pub(super) fn facts(&self, scale: Option<f64>) -> ImageFacts {
+        match self {
+            RetakeImage::Frame(frame) => ImageFacts {
+                encoding: EditorEncoding::Rgba,
+                size: Some((frame.size.width, frame.size.height)),
+                color_space: frame.color.space,
+                scale: frame.scale.0,
+            },
+            RetakeImage::File(bytes) => {
+                let (color_space, size, file_scale) = file_facts(bytes);
+                let scale = scale.or(file_scale).filter(|s| *s >= 1.0).unwrap_or(1.0);
+                ImageFacts { encoding: EditorEncoding::File, size, color_space, scale }
+            }
+        }
+    }
+
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        match self {
+            RetakeImage::Frame(frame) => frame.to_rgba(),
+            RetakeImage::File(bytes) => bytes.as_ref().clone(),
+        }
+    }
+}
+
+/// What a retake needs of the editor's image `token` under `document`: its entry, the image and
+/// where it was taken. `not_found` when the history has no entry for it yet.
+pub(super) fn retake_source(
+    token: &str,
+    document: Option<&str>,
+) -> CommandResult<(EntryId, RetakeImage, Option<glimpsfy_history::TakenFrom>)> {
+    let record = find(&editor().images, token)?.record.clone();
+    let entry = record.entry_id().ok_or_else(|| CommandError::not_found("the image has no entry in the history"))?;
+    let document = document
+        .map(glimpsfy_annotate::Document::from_json)
+        .transpose()
+        .map_err(|e| CommandError::invalid(e.to_string()))?;
+    let image = match record.base() {
+        EditorBase::Frame(frame) => RetakeImage::Frame(frame.clone()),
+        EditorBase::Bytes(bytes) => RetakeImage::File(bytes.clone()),
+    };
+    Ok((entry, image, record.taken_from(document.as_ref())))
+}
+
+/// What a retake's image shows, and when it was captured.
+pub(super) struct Retaken<'a> {
+    pub window: &'a glimpsfy_capture::WindowInfo,
+    pub place: Place,
+    pub at_ms: i64,
+}
+
+/// Makes `frame`, a retake of `old`, an image of the editor with a record of its own, so that its
+/// outputs add an entry and leave `old` as it was; with `show` the editor window opens on it.
+pub(super) fn keep_retake(
+    app: &AppHandle,
+    old: &Entry,
+    frame: Arc<Frame>,
+    document: Option<String>,
+    shown: Retaken<'_>,
+    show: bool,
+) -> EditorImage {
+    let Retaken { window, place, at_ms } = shown;
+    let app_name = window.app_name.clone();
+    let origin = EditorOrigin {
+        name: Some(old.name.clone()).filter(|n| !n.trim().is_empty()),
+        app_name: Some(app_name.clone()),
+        bundle_id: window.bundle_id.clone(),
+        window_title: window.title.clone(),
+        display_id: None,
+        display_name: None,
+        created_at_ms: Some(at_ms),
+        place,
+        previous: Some(old.id.clone()),
+    };
+    let image = EditorImage {
+        token: token(),
+        name: super::history::display_name(app, old),
+        path: None,
+        encoding: EditorEncoding::Rgba,
+        width: Some(frame.size.width),
+        height: Some(frame.size.height),
+        color_space: frame.color.space,
+        scale: frame.scale.0,
+        document: document.clone(),
+        entry_id: None,
+        combined_from: None,
+    };
+    let source = EditorSource {
+        image: image.clone(),
+        color: frame.color.clone(),
+        record: EditorRecord::new(EditorBase::Frame(frame.clone()), origin, None, None),
+        bytes: Bytes::Frame(frame),
+        front_app: Some(app_name),
+        document,
+        suggest: None,
+    };
+    keep_as(source, show);
+    if show {
+        show_editor(app, &image);
+    }
     image
 }
 
@@ -1264,7 +1456,8 @@ pub fn editor_set_document(token: String, document: Option<String>) -> CommandRe
 /// sent: it takes them in that order, as if each event had reached it.
 #[tauri::command]
 pub fn editor_pending() -> Vec<EditorImage> {
-    editor().images.iter().map(|s| s.image.clone()).collect()
+    let editor = editor();
+    editor.images.iter().filter(|s| !editor.unseen.contains(&s.image.token)).map(|s| s.image.clone()).collect()
 }
 
 /// The bytes of the editor's image as a raw binary response: RGBA rows for a capture, the file's
@@ -1340,6 +1533,7 @@ pub fn editor_close(token: String) {
     editor.images.retain(|s| s.image.token != token);
     editor.read.retain(|read| *read != token);
     editor.waiting.retain(|waiting| *waiting != token);
+    editor.unseen.retain(|unseen| *unseen != token);
 }
 
 #[cfg(test)]

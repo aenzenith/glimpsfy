@@ -23,6 +23,7 @@ pub enum WindowKind {
     History,
     Settings,
     Firstrun,
+    Retake,
 }
 
 impl WindowKind {
@@ -34,6 +35,7 @@ impl WindowKind {
             WindowKind::History => "history",
             WindowKind::Settings => "settings",
             WindowKind::Firstrun => "firstrun",
+            WindowKind::Retake => "retake",
         }
     }
 
@@ -45,6 +47,7 @@ impl WindowKind {
             WindowKind::History => "Glimpsfy History",
             WindowKind::Settings => "Glimpsfy Settings",
             WindowKind::Firstrun => "Welcome to Glimpsfy",
+            WindowKind::Retake => "Glimpsfy Retake",
         }
     }
 
@@ -54,6 +57,8 @@ impl WindowKind {
         let (width, height) = self.size();
         match self {
             WindowKind::Settings => (640.0, height.min(360.0)),
+            // Two images side by side and the list beside them.
+            WindowKind::Retake => (860.0, 480.0),
             _ => (width.min(480.0), height.min(360.0)),
         }
     }
@@ -69,6 +74,7 @@ impl WindowKind {
             WindowKind::History => (1040.0, 700.0),
             WindowKind::Settings => (760.0, 640.0),
             WindowKind::Firstrun => (600.0, 560.0),
+            WindowKind::Retake => (1280.0, 720.0),
         }
     }
 }

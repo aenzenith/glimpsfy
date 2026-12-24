@@ -5,13 +5,15 @@ use std::time::Instant;
 
 use glimpsfy_annotate::BeautifyStyle;
 use glimpsfy_capture::{
-    ColorSpace, Display, DisplayId, LogicalPoint, LogicalRect, PhysicalSize, WindowId, WindowInfo, WindowListOptions,
+    ColorSpace, Display, DisplayId, LogicalPoint, LogicalRect, PhysicalRect, PhysicalSize, WindowId, WindowInfo,
+    WindowListOptions,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use super::error::{CommandError, CommandResult};
 use crate::frames::FrameFormat;
+use crate::retake::CaptureDrawing;
 use crate::settings::{IntervalPlan, IntervalTarget};
 use crate::{session, AppState};
 use glimpsfy_history::EntryId;
@@ -353,6 +355,23 @@ pub fn capture_set_beautify(
     let session =
         state.sessions.get(capture_id).ok_or_else(|| CommandError::not_found(format!("capture #{}", capture_id.0)))?;
     session.set_beautify(style.map(|s| s.clamped()));
+    Ok(())
+}
+
+/// Keeps the drawings of the output that follows, so the history can open the capture with them
+/// still editable: `document` is drawn on `area` of the display's frame, in its pixels. Without a
+/// document it forgets them.
+#[tauri::command]
+pub fn capture_set_document(
+    state: State<'_, AppState>,
+    capture_id: CaptureId,
+    display_id: DisplayId,
+    document: Option<String>,
+    area: PhysicalRect,
+) -> CommandResult<()> {
+    let session =
+        state.sessions.get(capture_id).ok_or_else(|| CommandError::not_found(format!("capture #{}", capture_id.0)))?;
+    session.set_drawing(document.map(|document| CaptureDrawing { display: display_id, document, area }));
     Ok(())
 }
 

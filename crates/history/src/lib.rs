@@ -169,6 +169,23 @@ pub struct EntrySource {
     pub window_title: Option<String>,
 }
 
+/// The part of one window a capture shows, so the same part can be captured again (Retake).
+/// [`EntrySource`] names the app that was in front, which need not be the one under the area.
+/// Lengths are logical points, and `rect` starts at the window's top left corner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakenFrom {
+    pub app_name: String,
+    pub bundle_id: Option<String>,
+    pub window_title: Option<String>,
+    pub window_width: f64,
+    pub window_height: f64,
+    pub rect: TextBox,
+    /// The window was captured on its own, with its corners and its shadow, and `rect` is all of
+    /// it.
+    pub whole: bool,
+}
+
 /// The display a capture was taken on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,6 +356,11 @@ pub struct Entry {
     pub pinned: bool,
     /// The interval and the frame counts of a series; `None` for every other kind.
     pub series: Option<SeriesInfo>,
+    /// The part of a window the capture shows; `None` for a capture of several windows, of a
+    /// display, and for one an older Glimpsfy took.
+    pub taken_from: Option<TakenFrom>,
+    /// The entry this one is a retake of. The older entry may be deleted meanwhile.
+    pub previous: Option<EntryId>,
 }
 
 impl Entry {
@@ -379,6 +401,8 @@ pub struct NewEntry {
     pub hosted: Option<HostedCopy>,
     /// The interval of a new series, whose frames [`HistoryStore::add_series_frame`] adds.
     pub series_interval_ms: Option<u64>,
+    pub taken_from: Option<TakenFrom>,
+    pub previous: Option<EntryId>,
 }
 
 /// Sets the order of a page.

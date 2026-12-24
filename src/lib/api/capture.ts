@@ -194,6 +194,14 @@ export const capture_pick_window = (captureId: CaptureId, displayId: DisplayId, 
  * throws `not_found`. */
 export const capture_set_beautify = (captureId: CaptureId, style: unknown) =>
   call<void>("capture_set_beautify", { captureId, style });
+/** Keeps the drawings of the output that follows with the history: `document` (JSON) is drawn on
+ * `area` of the display's frame, in its pixels. `null` forgets them. */
+export const capture_set_document = (
+  captureId: CaptureId,
+  displayId: DisplayId,
+  document: string | null,
+  area: { x: number; y: number; width: number; height: number },
+) => call<void>("capture_set_document", { captureId, displayId, document, area });
 /** Sets the one-shot delay of the next capture: 0, 3, 5 or 10 seconds. */
 export const capture_set_delay = (seconds: number) => call<DelayState>("capture_set_delay", { seconds });
 export const capture_delay = () => call<DelayState>("capture_delay");

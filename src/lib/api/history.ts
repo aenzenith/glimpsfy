@@ -37,6 +37,18 @@ export type EntrySource = {
   windowTitle: string | null;
 };
 
+/** The window an image shows, and which part of it, in logical points from the window's corner. */
+export type TakenFrom = {
+  appName: string | null;
+  bundleId: string | null;
+  windowTitle: string | null;
+  windowWidth: number;
+  windowHeight: number;
+  rect: TextBox;
+  /** The window was captured on its own, with all of it in the image. */
+  whole: boolean;
+};
+
 export type EntryDisplay = { id: number; name: string | null };
 
 /** A box in pixels of the image the text was read from, origin at the top left. */
@@ -82,6 +94,10 @@ export type Entry = {
   pinned: boolean;
   /** The interval and the frame counts of a series; `null` for every other kind. */
   series: SeriesInfo | null;
+  /** Where Retake finds the same place again; `null` when the image shows no single window. */
+  takenFrom: TakenFrom | null;
+  /** The older entry this one is a new version of. */
+  previous: EntryId | null;
 };
 
 /** The name an entry shows. The core stores no made-up words ("Text from Safari", "Capture"), so

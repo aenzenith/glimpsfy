@@ -412,6 +412,7 @@ fn keep_capture(
 ) -> Source {
     let handoff = crate::commands::history::CaptureHandoff {
         kind: Some(EntryKind::Screenshot),
+        capture_id: Some(origin.capture_id.0),
         width: (kept.width > 0).then_some(kept.width),
         height: (kept.height > 0).then_some(kept.height),
         scale: Some(kept.scale),
@@ -422,6 +423,7 @@ fn keep_capture(
         display_id: origin.display.as_ref().map(|d| d.id.0),
         display_name: origin.display.as_ref().map(|d| d.name.clone()),
         created_at_ms: origin.taken_at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as i64),
+        taken_from: origin.taken_from.clone(),
         png: Some(png.to_vec()),
         ..Default::default()
     };

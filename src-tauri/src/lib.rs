@@ -43,6 +43,7 @@ mod permissions;
 mod pins;
 mod popover;
 mod recording;
+mod retake;
 mod scroll;
 mod send;
 mod session;
@@ -50,6 +51,8 @@ mod settings;
 mod shortcuts;
 #[cfg(target_os = "macos")]
 mod single_instance;
+#[cfg(debug_assertions)]
+mod stage;
 mod trace;
 mod tray;
 mod update;
@@ -128,6 +131,8 @@ pub fn run() {
             let config_dir = paths::config_dir(app.handle())?;
             let store = settings::SettingsStore::open(config_dir.join("settings.json"));
             let backend = glimpsfy_capture::new_backend();
+            #[cfg(debug_assertions)]
+            let backend = stage::wrap(backend);
             app.manage(AppState { backend: backend.clone(), settings: store, sessions: session::Sessions::default() });
 
             let handle = app.handle().clone();

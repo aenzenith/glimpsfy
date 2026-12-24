@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use glimpsfy_annotate::BeautifyStyle;
 use glimpsfy_capture::{selection_to_frame, ColorInfo, Display, Frame, ImageEncoding, PixelFormat, PngEffort};
-use glimpsfy_history::EntryKind;
+use glimpsfy_history::{EntryKind, TakenFrom};
 use glimpsfy_ocr::CancelToken;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -96,6 +96,10 @@ pub struct Origin {
     /// The format of a Save chosen for this image alone (the beautify panel's Save as PNG this
     /// time), over the one of the settings.
     pub format: Option<ImageFormat>,
+    /// The part of a window the image shows, so the history can capture it again.
+    pub taken_from: Option<TakenFrom>,
+    /// A new version of an older capture (Retake), which the Saved toast says.
+    pub retake: bool,
 }
 
 impl Origin {
@@ -118,6 +122,8 @@ impl Origin {
             taken_at: SystemTime::now(),
             beautify: None,
             format: None,
+            taken_from: None,
+            retake: false,
         }
     }
 }
@@ -174,7 +180,7 @@ pub fn deliver_many(
 /// many `subjects` it holds. A cut-out leaves without the capture's beautify style, which would
 /// fill the transparency that makes it one.
 pub fn deliver_subjects(app: &AppHandle, frame: Frame, origin: Origin, subjects: u32) -> CommandResult<OutputDone> {
-    let origin = Origin { beautify: None, ..origin };
+    let origin = Origin { beautify: None, taken_from: None, ..origin };
     deliver_all(app, vec![(frame, origin)], OutputAction::Copy, Report::ALL, Some(subjects))?
         .into_iter()
         .next()
@@ -293,6 +299,7 @@ pub(crate) fn take(app: &AppHandle, selection: &Selection) -> CommandResult<(Fra
         origin.app_name = Some(picked.app_name.clone());
         origin.bundle_id = picked.bundle_id.clone();
         origin.window_title = picked.title.clone();
+        origin.taken_from = Some(picked.taken_from.clone());
         // A beautified window's shadow lies over the style's background instead of the fill.
         let frame = match picked.fill {
             Some(fill) if origin.beautify.is_none() && !picked.frame.is_opaque() => picked.frame.over(fill),
@@ -304,6 +311,7 @@ pub(crate) fn take(app: &AppHandle, selection: &Selection) -> CommandResult<(Fra
     let rect = selection_to_frame(selection.rect, entry.display.frame.size(), entry.frame.size)
         .ok_or_else(|| CommandError::invalid("the selection is empty or outside its display"))?;
     let frame = entry.frame.crop(rect)?;
+    origin.taken_from = session.taken_from(selection);
     session::remember_area(app, &session, selection);
     Ok((frame, origin))
 }
@@ -847,6 +855,7 @@ fn report(
                 .and_then(|p| Path::new(p).parent()?.file_name().map(|n| n.to_string_lossy().into_owned()));
             toast.format = Some(done.format);
             toast.fallback_from = done.fallback_from.clone();
+            toast.retake = origin.retake;
             windows::toast(app, origin.display.as_ref().map(|d| d.id), toast);
         }
         if !report_to.handoff {
@@ -873,6 +882,7 @@ fn report(
             display_id: origin.display.as_ref().map(|d| d.id.0),
             display_name: origin.display.as_ref().map(|d| d.name.clone()),
             created_at_ms: origin.taken_at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
+            taken_from: origin.taken_from.clone(),
         };
         let _ = app.emit(HANDOFF, handoff);
         dones.push(done);

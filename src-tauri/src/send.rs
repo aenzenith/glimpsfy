@@ -245,6 +245,7 @@ fn file_for_frame(
             display_id: origin.display.as_ref().map(|d| d.id.0),
             display_name: origin.display.as_ref().map(|d| d.name.clone()),
             created_at_ms: origin.taken_at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as i64),
+            taken_from: origin.taken_from.clone(),
             png: Some(png.clone()),
             ..Default::default()
         };

@@ -5,7 +5,7 @@
 import { computed, inject, ref, watch } from "vue";
 
 import GIcon from "../components/GIcon.vue";
-import { entryName, fileUrl, thumbUrl, videoUrl, type Entry, type HistoryItem } from "../lib/api/history";
+import { entryName, fileUrl, history_get, thumbUrl, videoUrl, type Entry, type HistoryItem } from "../lib/api/history";
 import type { HistoryRetention } from "../lib/settings";
 import { t, tp } from "../lib/i18n";
 import { uploadsAllowed } from "../lib/network";
@@ -14,7 +14,7 @@ import AppIcon from "./AppIcon.vue";
 import { HISTORY, type HistoryContext } from "./context";
 import { matchRanges } from "./fold";
 import Marked from "./Marked.vue";
-import { copyable, extensionOf, fileName, formatBytes, formatDuration, formatWhen, mediaPath, seriesSpan } from "./model";
+import { copyable, extensionOf, fileName, formatBytes, formatDuration, formatWhen, mediaPath, retakeable, seriesSpan } from "./model";
 import { everyText, framesText } from "./series";
 import Player from "./Player.vue";
 import Shot from "./Shot.vue";
@@ -98,6 +98,19 @@ const keepLine = computed(() => {
       return t("history.fact.keptUntilDeleted");
   }
 });
+
+/** The capture this one is a retake of, while the history still has it. */
+const previous = ref<Entry | null>(null);
+watch(
+  () => entry.value.previous,
+  async (older) => {
+    previous.value = null;
+    if (!older) return;
+    const found = await history_get(older).catch(() => null);
+    if (entry.value.previous === older) previous.value = found;
+  },
+  { immediate: true },
+);
 
 // ---------------------------------------------------------------- text
 const textOpen = ref(true);
@@ -246,6 +259,9 @@ const preview = computed(() => (linkOnly.value ? null : (thumbUrl(entry.value) ?
         <button v-if="kind === 'screenshot'" type="button" class="g-btn" :aria-label="t('history.action.pinToScreen')" :data-tip="t('history.action.pinToScreen')" data-key="⌘P" @click="ctx.act.pinToScreen(id)">
           <GIcon name="pin" />
         </button>
+        <button v-if="retakeable(entry)" type="button" class="g-btn" :aria-label="t('retake.title')" :data-tip="t('retake.title')" @click="ctx.act.retake(id)">
+          <GIcon name="retry" />
+        </button>
         <button v-if="kind === 'recording'" type="button" class="g-btn" :aria-label="t('history.action.gif')" :data-tip="t('history.action.gif')" data-key="⇧⌘E" @click="ctx.act.trim(id, 'gif')">
           <GIcon name="gif" />
         </button>
@@ -302,6 +318,13 @@ const preview = computed(() => (linkOnly.value ? null : (thumbUrl(entry.value) ?
             <AppIcon v-if="entry.source.appName" :name="entry.source.appName" :size="14" />
             <span>{{ source }}</span>
           </dd>
+          <template v-if="previous">
+            <dt>{{ t("retake.previous") }}</dt>
+            <dd>
+              <span>{{ formatWhen(previous.createdAtMs, ctx.now.value, lang, words) }}</span>
+              <button type="button" class="hv-factlink" @click="ctx.act.openPrevious(previous.id)">{{ t("retake.previousOpen") }}</button>
+            </dd>
+          </template>
           <template v-if="entry.display?.name">
             <dt>{{ t("history.fact.display") }}</dt>
             <dd><span>{{ entry.display.name }}</span></dd>

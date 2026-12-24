@@ -18,6 +18,7 @@ pub mod output;
 pub mod permissions;
 pub mod record;
 pub mod render;
+pub mod retake;
 pub mod send;
 pub mod settings;
 pub mod subject;
@@ -40,6 +41,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         capture::overlay_failed,
         capture::capture_pick_window,
         capture::capture_set_beautify,
+        capture::capture_set_document,
         capture::capture_set_delay,
         capture::capture_delay,
         capture::capture_cancel_delay,
@@ -85,6 +87,14 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         render::editor_painted,
         render::editor_set_document,
         render::editor_set_unsaved,
+        retake::retake_open,
+        retake::retake_pending,
+        retake::retake_image,
+        retake::retake_windows,
+        retake::retake_capture,
+        retake::retake_frame,
+        retake::retake_accept,
+        retake::retake_close,
         // ocr
         ocr::ocr_recognize,
         ocr::ocr_recognize_pixels,

@@ -43,10 +43,12 @@ use crate::commands::capture::{
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
 use crate::frames::{self, FrameFormat};
 use crate::output::{Origin, OutputAction};
+use crate::retake::{self, CaptureDrawing};
 use crate::settings::{self, WindowBackground};
 use crate::trace::{self, Mark, Trace};
 use crate::{capture_log, dev, events, output, permissions, windows, AppState};
 use glimpsfy_annotate::BeautifyStyle;
+use glimpsfy_history::TakenFrom;
 
 /// A capture whose overlay never reported ready is closed after this, so a dead page cannot
 /// leave an invisible session that blocks the next shortcut.
@@ -152,6 +154,7 @@ pub struct Picked {
     pub app_name: String,
     pub bundle_id: Option<String>,
     pub title: Option<String>,
+    pub taken_from: TakenFrom,
 }
 
 pub struct CaptureSession {
@@ -176,6 +179,8 @@ pub struct CaptureSession {
     /// Every window on screen at capture time, frontmost first.
     pub all_windows: Vec<WindowInfo>,
     picked: Mutex<Option<Arc<Picked>>>,
+    /// The drawings of the output on its way (`capture_set_document`), for the history.
+    drawing: Mutex<Option<CaptureDrawing>>,
     /// The beautify style this capture's images leave with: the automatic preset of Settings ›
     /// Beautify when the capture opened, then whatever the panel and F make of it
     /// (`capture_set_beautify`). It belongs to this capture alone.
@@ -249,6 +254,22 @@ impl CaptureSession {
         *self.beautify.lock().unwrap_or_else(|p| p.into_inner()) = style;
     }
 
+    pub fn set_drawing(&self, drawing: Option<CaptureDrawing>) {
+        *self.drawing.lock().unwrap_or_else(|p| p.into_inner()) = drawing;
+    }
+
+    pub fn take_drawing(&self) -> Option<CaptureDrawing> {
+        self.drawing.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    /// The part of a window that `selection`, cut from the frozen frame, shows.
+    pub fn taken_from(&self, selection: &Selection) -> Option<TakenFrom> {
+        let origin = self.display(selection.display_id)?.display.frame.origin();
+        let r = selection.rect;
+        let area = LogicalRect::new(r.x + origin.x, r.y + origin.y, r.width, r.height);
+        retake::window_under(&self.all_windows, area)
+    }
+
     /// `display` took the selection (`held`) or lost it. Only the holder's own loss clears it: a
     /// display drops its selection after another one took over, and that must not undo the take.
     pub fn hold(&self, display: DisplayId, held: bool) {
@@ -278,6 +299,8 @@ impl CaptureSession {
             taken_at: self.taken_at,
             beautify: self.beautify(),
             format: None,
+            taken_from: None,
+            retake: false,
         }
     }
 
@@ -614,6 +637,7 @@ fn capture_frozen(
         },
         all_windows,
         picked: Mutex::new(None),
+        drawing: Mutex::new(None),
         beautify: Mutex::new(if interval.is_some() || agent.is_some() {
             None
         } else {
@@ -644,15 +668,22 @@ fn front_window(windows: &[WindowInfo]) -> FrontWindow {
 /// the user sees there; the Dock, the menu bar and the system's own panels are higher.
 const PICKABLE_LAYERS: std::ops::RangeInclusive<i32> = 0..=8;
 
+/// Whether the user can pick `window`: an ordinary or floating window, visible and more than a
+/// sliver.
+pub(crate) fn is_pickable(window: &WindowInfo) -> bool {
+    PICKABLE_LAYERS.contains(&window.layer)
+        && window.alpha > 0.0
+        && window.bounds.width >= 8.0
+        && window.bounds.height >= 8.0
+}
+
 /// Windows the user can pick (`PICKABLE_LAYERS`) that touch the display, made display-local,
 /// frontmost first.
 fn snap_targets(display: &Display, windows: &[WindowInfo]) -> Vec<OverlayWindow> {
     let local = LogicalRect::new(0.0, 0.0, display.frame.width, display.frame.height);
     windows
         .iter()
-        .filter(|w| {
-            PICKABLE_LAYERS.contains(&w.layer) && w.alpha > 0.0 && w.bounds.width >= 8.0 && w.bounds.height >= 8.0
-        })
+        .filter(|w| is_pickable(w))
         .filter_map(|w| {
             let rect = w.bounds.relative_to(display.frame.origin());
             rect.intersection(&local)?;
@@ -843,7 +874,8 @@ fn capture_direct(
         taken?
     };
     let taken_at = SystemTime::now();
-    let front = front_window(&listing.join().ok().and_then(Result::ok).unwrap_or_default());
+    let listed = listing.join().ok().and_then(Result::ok).unwrap_or_default();
+    let front = front_window(&listed);
     frames.sort_by_key(|(id, _)| ids.iter().position(|i| i == id));
 
     let capture_id = state.sessions.next_id();
@@ -870,6 +902,19 @@ fn capture_direct(
             taken_at,
             beautify: automatic_beautify(kind.mode(), &settings),
             format: None,
+            retake: false,
+            taken_from: match kind {
+                Direct::Repeat(area) => retake::window_under(
+                    &listed,
+                    LogicalRect::new(
+                        area.rect.x + display.frame.x,
+                        area.rect.y + display.frame.y,
+                        area.rect.width,
+                        area.rect.height,
+                    ),
+                ),
+                _ => None,
+            },
         };
         images.push((frame, origin));
     }
@@ -909,6 +954,8 @@ pub fn origin(app: &AppHandle, id: CaptureId, display: DisplayId) -> Option<Orig
         taken_at: recent.taken_at,
         beautify: recent.beautify.clone(),
         format: None,
+        taken_from: None,
+        retake: false,
     })
 }
 
@@ -1099,6 +1146,7 @@ pub fn pick_window(
         rect,
         frame: Arc::new(frame),
         fill,
+        taken_from: retake::whole_window(&info),
         app_name: info.app_name,
         bundle_id: info.bundle_id,
         title: info.title,
@@ -1129,11 +1177,7 @@ fn frozen_body(session: &CaptureSession, entry: &SessionDisplay, window: &Window
         );
         // The same windows the overlay can snap to (`snap_targets`): a sliver under 8 pt casts no
         // shadow that matters and would send a window near it back to the live image.
-        PICKABLE_LAYERS.contains(&w.layer)
-            && w.alpha > 0.0
-            && w.bounds.width >= 8.0
-            && w.bounds.height >= 8.0
-            && reach.intersection(&window.bounds).is_some()
+        is_pickable(w) && reach.intersection(&window.bounds).is_some()
     });
     if covered {
         return None;

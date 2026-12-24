@@ -53,6 +53,7 @@ import {
   capture_current,
   capture_finish_scroll,
   capture_set_autoscroll,
+  capture_set_document,
   capture_start_scroll,
   capture_undo_scroll,
   overlay_painted,
@@ -940,6 +941,7 @@ async function act(id: ActionId): Promise<void> {
       await pin_open(rendered ? { kind: "rendered", path: await output_stage_rendered(rendered), selection } : { kind: "capture", selection });
       await capture_close(f.captureId, "pinned");
     } else if (rendered) {
+      await keepDrawings(f);
       await (id === "copy" ? output_copy_rendered(rendered) : output_save_rendered({ ...rendered, format: saveFormat() }));
     } else {
       await (id === "copy" ? output_copy(selection) : output_save(selection, saveFormat()));
@@ -989,6 +991,7 @@ async function saveAs(): Promise<void> {
     const rendered = renderedSelection(f, r);
     const selection = { captureId: f.captureId, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } };
     await beautify.settled();
+    if (rendered) await keepDrawings(f);
     await (rendered ? output_save_as_rendered(rendered) : output_save_as(selection));
   } catch (error) {
     if (!(error instanceof ApiError && error.code === "cancelled")) say(errorText(error));
@@ -1026,6 +1029,17 @@ function renderedSelection(f: OverlayFrame, r: Rect): RenderedImage | null {
   const image = annotations.render();
   if (!image) throw new ApiError("invalid_argument", "the selection is empty");
   return { source: { kind: "capture", captureId: f.captureId, displayId }, ...image };
+}
+
+/** Hands the drawings over before a rendered output, so its history entry keeps them editable. The
+ * output never waits on a failure here: the entry then holds the flattened image alone. */
+async function keepDrawings(f: OverlayFrame): Promise<void> {
+  try {
+    const cut = annotations.selectionDocument();
+    if (cut) await capture_set_document(f.captureId, displayId, cut.document, cut.area);
+  } catch (error) {
+    console.warn("capture_set_document", error);
+  }
 }
 
 /** Copy text (⇧⌘C) shows the text recognition layer over the selection, or hides it. */
@@ -1204,6 +1218,7 @@ async function sendSelection(target: string | null): Promise<void> {
     engine.finishText();
     const rendered = renderedSelection(f, r);
     await beautify.settled();
+    if (rendered) await keepDrawings(f);
     if (rendered) await send_rendered(rendered, target);
     else if (target) await send_to_app({ kind: "selection", selection }, target);
     else await send_copy_path({ kind: "selection", selection });
@@ -1511,6 +1526,7 @@ const uploads = uploadFlow({
       const rendered = renderedSelection(f, r);
       const selection = { captureId: f.captureId, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } };
       await beautify.settled();
+      if (rendered) await keepDrawings(f);
       await (rendered ? upload_capture_rendered(rendered, provider) : upload_capture(selection, provider));
     } finally {
       busy = false;
