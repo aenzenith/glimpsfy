@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/aenzenith/glimpsfy/compare/v0.8.1...v0.9.0) (2026-12-24)
+
+
+### Features
+
+* **history:** the search could find what is said in recordings ([a9e45f6](https://github.com/aenzenith/glimpsfy/commit/a9e45f664c9f3757565c5e777f4bfa9ea47294e7))
+* **retake:** an older capture could be taken again with its drawings carried over ([03bd5d7](https://github.com/aenzenith/glimpsfy/commit/03bd5d73ca5db6c0640a26cd4ef4c9698038e0c6))
+
 ## [0.8.1](https://github.com/aenzenith/glimpsfy/compare/v0.8.0...v0.8.1) (2026-12-24)
 
 

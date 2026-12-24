@@ -1899,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "ashpd",
  "auto-launch",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-annotate"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1956,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-capture"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "ashpd",
  "async-io",
@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-history"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "glimpsfy-upload",
  "jpeg-encoder",
@@ -2015,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-mcp"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "libc",
  "serde",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-models"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "sha2 0.10.9",
  "tempfile",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-ocr"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "block2",
  "chrono",
@@ -2066,7 +2066,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-record"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "block2",
  "color_quant",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-speech"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "glimpsfy-models",
  "hound",
@@ -2105,7 +2105,7 @@ dependencies = [
 
 [[package]]
 name = "glimpsfy-upload"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "apple-native-keyring-store",
  "chrono",
