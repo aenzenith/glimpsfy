@@ -314,30 +314,38 @@ fn ibans(text: &str) -> Vec<Candidate> {
     // A country, two check digits, then letters and digits in groups split by spaces (one, or the
     // two text recognition reads in a block it lays out as code).
     let re = compiled(&RE, r"[A-Z]{2}[0-9Øø]{2}(?: *[A-Z0-9Øø]){11,30}");
-    re.find_iter(text)
-        .filter_map(|m| {
-            let country = &m.as_str()[..2];
-            let length = IBAN_LENGTHS.iter().find(|(c, _)| *c == country)?.1;
-            // The match may run on into the next group of capitals; the country's length ends it.
-            let mut compact = String::with_capacity(length);
-            let mut end = m.start();
-            for (i, c) in m.as_str().char_indices() {
-                if compact.len() == length {
-                    break;
-                }
-                if c != ' ' {
-                    compact.push(if digit(c) == Some(0) { '0' } else { c });
-                    end = m.start() + i + c.len_utf8();
-                }
+    let read = |start: usize, matched: &str| {
+        let country = &matched[..2];
+        let length = IBAN_LENGTHS.iter().find(|(c, _)| *c == country)?.1;
+        // The match may run on into the next group of capitals; the country's length ends it.
+        let mut compact = String::with_capacity(length);
+        let mut end = start;
+        for (i, c) in matched.char_indices() {
+            if compact.len() == length {
+                break;
             }
-            (compact.len() == length && apart(text, m.start(), end) && mod97(&compact)).then(|| Candidate {
-                kind: EntityKind::Iban,
-                range: m.start()..end,
-                value: compact,
-                date: None,
-            })
+            if c != ' ' {
+                compact.push(if digit(c) == Some(0) { '0' } else { c });
+                end = start + i + c.len_utf8();
+            }
+        }
+        (compact.len() == length && apart(text, start, end) && mod97(&compact)).then_some(Candidate {
+            kind: EntityKind::Iban,
+            range: start..end,
+            value: compact,
+            date: None,
         })
-        .collect()
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(m) = re.find_at(text, at) {
+        let found = read(m.start(), m.as_str());
+        // A code before the number ("FT26 TR33 …") takes the number into its own match, so the
+        // search goes on inside a match that is no IBAN.
+        at = found.as_ref().map_or(m.start() + 1, |c| c.range.end);
+        out.extend(found);
+    }
+    out
 }
 
 /// The ISO 7064 check: the first four characters moved to the end, letters as 10 to 35, and the
@@ -406,17 +414,22 @@ fn assigned(text: &str) -> Vec<Candidate> {
     static RE: OnceLock<Regex> = OnceLock::new();
     // `NAME=value`, `name: value`, `"name": "value"`, on one line.
     let re = compiled(&RE, r#"["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*[:=][ \t]*["']?([^\s"'`,;]+)"#);
-    re.captures_iter(text)
-        .filter_map(|caps| {
-            let (name, value) = (caps.get(1)?, caps.get(2)?);
-            let upper = name.as_str().to_ascii_uppercase();
-            if !SECRET_NAMES.iter().any(|s| upper.contains(s)) || !random(value.as_str()) {
-                return None;
-            }
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(caps) = re.captures_at(text, at) {
+        let (Some(name), Some(value)) = (caps.get(1), caps.get(2)) else { break };
+        let upper = name.as_str().to_ascii_uppercase();
+        if SECRET_NAMES.iter().any(|s| upper.contains(s)) && random(value.as_str()) {
             let kind = if upper.contains("TOKEN") { EntityKind::Token } else { EntityKind::ApiKey };
-            Some(Candidate { kind, range: value.range(), value: value.as_str().into(), date: None })
-        })
-        .collect()
+            out.push(Candidate { kind, range: value.range(), value: value.as_str().into(), date: None });
+            at = value.end();
+        } else {
+            // What follows a harmless name may hold the real assignment: `https://…?token=…`,
+            // `environment: SECRET_KEY=…`.
+            at = name.end();
+        }
+    }
+    out
 }
 
 /// Whether an assigned value looks like a generated secret rather than a word, a number, a path
@@ -515,6 +528,10 @@ mod tests {
             // A key without a prefix is found by its name and its randomness.
             ("AWS_SECRET_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEX", &[(ApiKey, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEX")]),
             ("\"session_token\": \"q8Zr2LwX9vNc4Tb7Ym3K\"", &[(Token, "q8Zr2LwX9vNc4Tb7Ym3K")]),
+            // A name in front that is none of a secret's does not hide the assignment behind it.
+            ("https://ornek.com.tr/cb?access_token=q8Zr2LwX9vNc4Tb7Ym3K", &[(Token, "q8Zr2LwX9vNc4Tb7Ym3K")]),
+            ("environment: SECRET_KEY=q8Zr2LwX9vNc4Tb7Ym3K", &[(ApiKey, "q8Zr2LwX9vNc4Tb7Ym3K")]),
+            ("FT26 TR33 0006 1005 1978 6457 8413 26", &[(Iban, "TR33 0006 1005 1978 6457 8413 26")]),
             // Only the password of a link, not its user or host.
             ("DB_URL=postgres://app:Kx9pQ2vLm4@db.internal/prod", &[(UrlPassword, "Kx9pQ2vLm4")]),
             // A password with an `@` of its own, a link without a user, and a user that is an address.
