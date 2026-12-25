@@ -2,8 +2,8 @@
 // The kit's shortcut recorder (`g-shortcut`). A click starts listening; held modifiers show as caps
 // with a dashed slot for the key; the recorder's rule (`recorderStep` in src/lib/keys.ts) refuses
 // a key that would stop typing in other apps. Esc and Tab cancel, ⌫ clears, and a click elsewhere
-// cancels. While it listens, Glimpsfy's own global shortcuts are off (`settings_pause_shortcuts`),
-// so their keys reach the recorder instead of starting a capture. The caps follow the platform
+// cancels, and so does leaving the window. While it listens, Glimpsfy's own global shortcuts are
+// off (`settings_pause_shortcuts`), so their keys reach the recorder instead of starting a capture. The caps follow the platform
 // (`capsOfModifiers`): ⌘ ⌥ ⇧ ⌃ on macOS, Ctrl, Alt, Shift and Win or Super elsewhere.
 //
 // The recorder only reports what was typed (`captured`); the row decides what a clash with another
@@ -64,6 +64,7 @@ function start(): void {
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("keyup", onKeyUp, true);
   window.addEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("blur", cancel);
   keysButton.value?.focus();
 }
 
@@ -76,6 +77,13 @@ function stop(): void {
   window.removeEventListener("keydown", onKeyDown, true);
   window.removeEventListener("keyup", onKeyUp, true);
   window.removeEventListener("pointerdown", onPointerDown, true);
+  window.removeEventListener("blur", cancel);
+}
+
+/** Also for a window that lost the focus: the global shortcuts must not stay off behind it. */
+function cancel(): void {
+  stop();
+  emit("cancelled");
 }
 
 const isPrintScreen = (event: KeyboardEvent) => event.code === "PrintScreen" || event.key === "PrintScreen";
@@ -125,17 +133,12 @@ function onKeyUp(event: KeyboardEvent): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
-  if (root.value && !root.value.contains(event.target as Node)) {
-    stop();
-    emit("cancelled");
-  }
+  if (root.value && !root.value.contains(event.target as Node)) cancel();
 }
 
 function toggle(): void {
-  if (listening.value) {
-    stop();
-    emit("cancelled");
-  } else start();
+  if (listening.value) cancel();
+  else start();
 }
 
 onBeforeUnmount(stop);

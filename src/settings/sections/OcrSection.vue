@@ -75,7 +75,7 @@ const ppOcrReady = ref(false);
 
 function pickEngine(engine: OcrEngineChoice): void {
   if (engine === "ppOcr" && !ppOcrReady.value) return;
-  if (engine !== ocr.value.engine) void update((s) => (s.ocr.engine = engine));
+  if (engine !== ocr.value.engine) void update((s) => (s.ocr.engine = engine)).then(loadLanguages);
 }
 
 // ------------------------------------------------------------------------------------- models
@@ -165,16 +165,24 @@ onBeforeUnmount(() => stopProgress?.());
 const list = ref<LanguageInfo[] | null>(null);
 const listState = ref<"loading" | "ready" | "unavailable" | "failed">("loading");
 const listError = ref<string | null>(null);
+/** Grows with every read, so a late answer about the engine before is dropped. */
+let languagesRead = 0;
 
-onMounted(async () => {
+/** Reads the languages of the engine that is saved; each engine has its own. */
+async function loadLanguages(): Promise<void> {
+  const mine = ++languagesRead;
   try {
-    list.value = await ocr_languages();
+    const languages = await ocr_languages();
+    if (mine !== languagesRead) return;
+    list.value = languages;
     listState.value = "ready";
   } catch (error) {
+    if (mine !== languagesRead) return;
     listState.value = isNotImplemented(error) ? "unavailable" : "failed";
     listError.value = describeError(error);
   }
-});
+}
+onMounted(loadLanguages);
 
 function nameOf(tag: string): string {
   try {
