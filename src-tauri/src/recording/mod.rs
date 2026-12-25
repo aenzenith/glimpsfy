@@ -1867,7 +1867,8 @@ fn tray(app: &AppHandle, now: &RecordingState, elapsed: Option<u64>) {
     #[cfg(target_os = "macos")]
     {
         let Some(icon) = crate::tray::icon(app) else { return };
-        let glyph = tauri::image::Image::from_bytes(TRAY_GLYPH).ok();
+        // A tick changes the time alone; the glyph was set when the state changed (`emit_state`).
+        let glyph = if elapsed.is_none() { tauri::image::Image::from_bytes(TRAY_GLYPH).ok() } else { None };
         match now {
             RecordingState::Recording { elapsed_ms, .. } => {
                 if let Some(red) = glyph.as_ref().map(red_glyph) {
@@ -1877,8 +1878,10 @@ fn tray(app: &AppHandle, now: &RecordingState, elapsed: Option<u64>) {
                 let _ = icon.set_title(Some(clock(elapsed.unwrap_or(*elapsed_ms))));
             }
             RecordingState::Paused { elapsed_ms, .. } => {
-                let _ = icon.set_icon(glyph);
-                let _ = icon.set_icon_as_template(true);
+                if glyph.is_some() {
+                    let _ = icon.set_icon(glyph);
+                    let _ = icon.set_icon_as_template(true);
+                }
                 let _ = icon.set_title(Some(format!("❚❚ {}", clock(elapsed.unwrap_or(*elapsed_ms)))));
             }
             RecordingState::Countdown { remaining_seconds, .. } => {
