@@ -255,6 +255,8 @@ export type Recording = Extra & {
   searchScreenText: boolean;
   /** Whether the user has read, once, what turning that on puts into the index. */
   screenTextAgreed: boolean;
+  /** Whether the user hid the history's suggestion to turn it on. */
+  screenTextHintHidden: boolean;
 };
 
 export type OcrEngineChoice = "system" | "ppOcr";

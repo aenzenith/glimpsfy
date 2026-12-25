@@ -51,7 +51,16 @@ import { retake_open } from "../lib/api/retake";
 import { send_copy_path, send_list_targets, send_to_app, type SendTargets } from "../lib/api/send";
 import { settings_get, settings_set } from "../lib/api/settings";
 import { onShelfCombineRequested, shelf_take_combine } from "../lib/api/shelf";
-import { onTranscriptUnread, transcript_model, transcript_read_unread, transcript_stop_unread, transcript_unread } from "../lib/api/transcript";
+import {
+  SCREEN_TEXT_STATE,
+  onTranscriptUnread,
+  transcript_model,
+  transcript_read_unread,
+  transcript_screen_read,
+  transcript_stop_unread,
+  transcript_unread,
+  type ScreenTextState,
+} from "../lib/api/transcript";
 import { onUploadDone, onUploadFailed, onUploadProgress, upload_cancel, upload_file, upload_providers, type ConsentInfo } from "../lib/api/upload";
 import { app_copy_text, app_open_url, pin_open, popover_drag_out, window_open, window_open_settings } from "../lib/api/windows";
 import { SETTINGS_CHANGED } from "../lib/events";
@@ -1139,7 +1148,7 @@ function move(key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown", extend:
 }
 
 function key(event: KeyboardEvent): void {
-  if (sheet.value || combining.value || confirming.value || asking.value || menu.value) return;
+  if (sheet.value || combining.value || confirming.value || askingScreenText.value || asking.value || menu.value) return;
   const target = event.target as HTMLElement;
   const typing = target.matches("input:not([type=range]):not([type=checkbox]), textarea, select");
   const k = keyLetter(event);
@@ -1288,6 +1297,11 @@ onMounted(async () => {
       }),
     ),
     listen(
+      on<ScreenTextState>(SCREEN_TEXT_STATE, (state) => {
+        if (!state.reading && searching.value) reloadSoon();
+      }),
+    ),
+    listen(
       on<Settings>(SETTINGS_CHANGED, (s) => {
         settings.value = s;
         loadTargets();
@@ -1379,6 +1393,40 @@ const speechGap = computed(() => {
 });
 /** Under an empty search for on-screen text while none is read. */
 const screenOff = computed(() => searching.value && scope.value === "screen" && settings.value?.recording.searchScreenText === false);
+/** Under the results of a search, until the setting is on or the user hides it: what recordings
+ * show could be searched too. */
+const screenHint = computed(() => {
+  const recording = settings.value?.recording;
+  return (
+    searching.value && loaded.value && !multi.value && scope.value === "all" && (facets.value?.recordings ?? 0) > 0 &&
+    recording?.searchScreenText === false && !recording.screenTextHintHidden
+  );
+});
+const askingScreenText = ref(false);
+async function setScreenText(change: Partial<Settings["recording"]>): Promise<boolean> {
+  try {
+    const current = await settings_get();
+    const next = { ...current, recording: { ...current.recording, ...change } };
+    await settings_set(next);
+    settings.value = next;
+    return true;
+  } catch (error) {
+    failed(error, t("history.screenHint.title"));
+    return false;
+  }
+}
+/** Turns the reading on for new recordings and reads the ones that are there, since the search
+ * that led here looks for them. */
+async function readScreenText(): Promise<void> {
+  askingScreenText.value = false;
+  if (!(await setScreenText({ searchScreenText: true, screenTextAgreed: true }))) return;
+  try {
+    const state = await transcript_screen_read();
+    if (state.reading) toast(t("history.screenHint.reading"));
+  } catch (error) {
+    failed(error, t("history.screenHint.title"));
+  }
+}
 const scopes = computed(() => [
   { value: "all" as SearchScope, label: t("history.scope.all") },
   { value: "speech" as SearchScope, label: t("history.scope.speech") },
@@ -1696,6 +1744,14 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
         </div>
       </div>
 
+      <!-- under the results: the text recordings show could be searched too -->
+      <div v-if="screenHint" class="hv-notice" data-under role="note">
+        <GIcon name="ocr" :size="16" />
+        <span><b>{{ t("history.screenHint.title") }}</b> {{ tp("history.screenHint.text") }}</span>
+        <button type="button" class="g-button" data-variant="primary" @click="askingScreenText = true">{{ t("settings.recording.screenAskConfirm") }}</button>
+        <button type="button" class="g-button" data-variant="plain" @click="setScreenText({ screenTextHintHidden: true })">{{ t("history.screenHint.hide") }}</button>
+      </div>
+
       <!-- the chosen moment -->
       <footer v-if="moment && single && !emptyKind" class="g-statusbar hv-momentbar">
         <span v-if="!narrow">{{ t("history.moment.hint", { next: chord("⌘G"), open: "↩" }) }}</span>
@@ -1739,6 +1795,19 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
       :busy="busy"
       @confirm="confirmDialog"
       @cancel="confirming = null"
+      @keydown.esc.stop
+    />
+    <ConfirmDialog
+      v-if="askingScreenText"
+      icon="shield"
+      tone="warn"
+      :title="t('settings.recording.screenAskTitle')"
+      :text="tp('settings.recording.screenAskText')"
+      :confirm-label="t('settings.recording.screenAskConfirm')"
+      :cancel-label="t('history.delete.cancel')"
+      @confirm="readScreenText"
+      @cancel="askingScreenText = false"
+      @keydown.esc.stop
     />
     <Menu v-if="menu" :items="menu.items" :at="menu.at" :label="menu.label ?? t('history.action.more')" @close="menu = null" />
     <div v-if="tip" ref="tipEl" class="g-tip" role="tooltip" :style="{ position: 'fixed', left: 0, top: 0, zIndex: 60, transform: `translate(${tip.x}px, ${tip.y}px)`, pointerEvents: 'none' }">

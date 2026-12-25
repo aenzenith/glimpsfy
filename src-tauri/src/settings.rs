@@ -952,6 +952,8 @@ pub struct Recording {
     pub search_screen_text: bool,
     /// Whether the user has read, once, what turning that on puts into the index.
     pub screen_text_agreed: bool,
+    /// Whether the user hid the history's suggestion to turn it on.
+    pub screen_text_hint_hidden: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -991,6 +993,7 @@ impl Default for Recording {
             replace_original: false,
             search_screen_text: false,
             screen_text_agreed: false,
+            screen_text_hint_hidden: false,
             extra: Map::new(),
         }
     }
