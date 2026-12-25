@@ -12,7 +12,8 @@
 //! - **The paste.** The clipboard is written before the app is touched. The app comes forward
 //!   (started first when it is not running), its first ordinary window is waited for, 10 seconds
 //!   at most, and ⌘V is pressed in it; Return never is. Without Accessibility the send stops once
-//!   the app is in front, and the toast asks the user to press ⌘V. The macOS side is
+//!   the app is in front, and the toast asks the user to press ⌘V. When
+//!   something else was copied meanwhile, nothing is pasted and the toast says so. The macOS side is
 //!   `macos::send`; elsewhere Send to app answers `not_implemented` (`Capabilities::send_to_app`).
 //! - **Thread.** `glimpsfy-send` runs one send at a time, in order; between sends it sweeps the
 //!   inbox, at start and every hour, whether the history is on or not.
@@ -458,7 +459,15 @@ fn queue(target: SendTarget, name: String, seed: Seed) -> CommandResult<Sent> {
     let send_id = NEXT.fetch_add(1, Ordering::SeqCst);
     let cancel = Arc::new(AtomicBool::new(false));
     CANCELS.lock().unwrap_or_else(|p| p.into_inner()).push((send_id, cancel.clone()));
-    let job = Job { send_id, bundle_id: target.bundle_id, name, seed, cancel };
+    let job = Job {
+        send_id,
+        bundle_id: target.bundle_id,
+        name,
+        seed,
+        cancel,
+        #[cfg(target_os = "macos")]
+        clipboard: crate::macos::clipboard_count(),
+    };
     let queued = JOBS.get().is_some_and(|jobs| jobs.lock().unwrap_or_else(|p| p.into_inner()).send(job).is_ok());
     if !queued {
         return Err(CommandError::internal("the send thread is not running"));
@@ -582,6 +591,9 @@ struct Job {
     // Only macOS's paste reads it; elsewhere a send has no step to cancel.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     cancel: Arc<AtomicBool>,
+    /// The clipboard's change count right after the image went onto it.
+    #[cfg(target_os = "macos")]
+    clipboard: isize,
 }
 
 static JOBS: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
@@ -643,9 +655,10 @@ fn run(app: &AppHandle, job: Job) {
         let _ = app.emit(STATE, SendState { send_id: job.send_id, target_name: job.name.clone(), phase });
     };
     #[cfg(target_os = "macos")]
-    let phase = platform::bring_forward_and_paste(app, &job.bundle_id, &job.cancel, can_paste(app), || {
-        tell(SendPhase::Opening)
-    });
+    let phase =
+        platform::bring_forward_and_paste(app, &job.bundle_id, &job.cancel, job.clipboard, can_paste(app), || {
+            tell(SendPhase::Opening)
+        });
     #[cfg(not(target_os = "macos"))]
     let phase = SendPhase::Failed;
     if phase == SendPhase::Failed {

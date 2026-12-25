@@ -2384,6 +2384,8 @@
   "toast.send.noPermissionBody": "Glimpsfy braucht die Berechtigung für Bedienungshilfen, um ⌘V zu drücken. Die Aufnahme liegt in der Zwischenablage bereit, drück ⌘V vorerst selbst.",
   "toast.send.timedOut": "{app} hat sich nicht innerhalb von 10 Sekunden geöffnet.",
   "toast.send.timedOutBody": "Es wurde nichts eingefügt, und die Aufnahme liegt weiter in der Zwischenablage.",
+  "toast.send.clipboardChanged": "Etwas anderes wurde kopiert, daher wurde nichts eingefügt.",
+  "toast.send.clipboardChangedBody": "{app} wurde nach vorn geholt, aber die Aufnahme liegt nicht mehr in der Zwischenablage. Versuche es erneut, um sie zu senden.",
   "toast.send.failed": "{app} konnte nicht nach vorn geholt werden.",
   "toast.send.failedBody": "Die Aufnahme liegt weiter in der Zwischenablage, du kannst zur App wechseln und ⌘V drücken.",
   "toast.send.retry": "Erneut versuchen",

@@ -2384,6 +2384,8 @@
   "toast.send.noPermissionBody": "Glimpsfy necesita el permiso de Accesibilidad para pulsar ⌘V. La captura está lista en el portapapeles, así que por ahora pulsa ⌘V tú.",
   "toast.send.timedOut": "{app} no se abrió en 10 segundos.",
   "toast.send.timedOutBody": "No se pegó nada y la captura sigue en el portapapeles.",
+  "toast.send.clipboardChanged": "Se copió otra cosa, así que no se pegó nada.",
+  "toast.send.clipboardChangedBody": "{app} se trajo al frente, pero la captura ya no está en el portapapeles. Reinténtalo para enviarla.",
   "toast.send.failed": "No se pudo traer {app} al frente.",
   "toast.send.failedBody": "La captura sigue en el portapapeles, así que puedes cambiar a la app y pulsar ⌘V.",
   "toast.send.retry": "Reintentar",

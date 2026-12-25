@@ -2384,6 +2384,8 @@
   "toast.send.noPermissionBody": "Glimpsfyが⌘Vを押すにはアクセシビリティの許可が必要です。キャプチャはクリップボードにあるので、今は⌘Vを自分で押してください。",
   "toast.send.timedOut": "{app}は10秒以内に開きませんでした。",
   "toast.send.timedOutBody": "何もペーストされず、キャプチャはクリップボードに残っています。",
+  "toast.send.clipboardChanged": "別のものがコピーされたため、ペーストしませんでした。",
+  "toast.send.clipboardChangedBody": "{app}を前面に表示しましたが、キャプチャはもうクリップボードにありません。送信するには再試行してください。",
   "toast.send.failed": "{app}を前面に出せませんでした。",
   "toast.send.failedBody": "キャプチャはクリップボードに残っているので、アプリに切り替えて⌘Vを押せます。",
   "toast.send.retry": "再試行",

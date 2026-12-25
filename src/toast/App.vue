@@ -802,7 +802,7 @@ function onSent(state: SendState): void {
   void fit();
 }
 
-const sentTall = (toast: Toast) => ["noPermission", "timedOut", "failed"].includes(toast.send?.phase ?? "");
+const sentTall = (toast: Toast) => ["noPermission", "timedOut", "clipboardChanged", "failed"].includes(toast.send?.phase ?? "");
 
 function sentTitle(toast: Toast): string {
   const app = toast.send?.targetName ?? "";
@@ -813,6 +813,8 @@ function sentTitle(toast: Toast): string {
       return t("toast.send.noPermission", { app });
     case "timedOut":
       return t("toast.send.timedOut", { app });
+    case "clipboardChanged":
+      return t("toast.send.clipboardChanged", { app });
     case "failed":
       return t("toast.send.failed", { app });
     default:
@@ -828,6 +830,8 @@ function sentBody(toast: Toast): string {
       return t("toast.send.noPermissionBody");
     case "timedOut":
       return t("toast.send.timedOutBody");
+    case "clipboardChanged":
+      return t("toast.send.clipboardChangedBody");
     case "failed":
       return t("toast.send.failedBody");
     default:
@@ -1422,7 +1426,7 @@ function foot(item: Item): Action[] {
       const run = () => void permissions_open_settings("accessibility").catch((error) => console.warn("permissions_open_settings", error));
       return [{ key: "settings", label: tp("toast.openSettings"), primary: true, run }];
     }
-    if (toast.kind === "sent" && (toast.send?.phase === "timedOut" || toast.send?.phase === "failed") && toast.send.retry) {
+    if (toast.kind === "sent" && ["timedOut", "clipboardChanged", "failed"].includes(toast.send?.phase ?? "") && toast.send?.retry) {
       return [{ key: "retry", label: t("toast.send.retry"), primary: true, run: () => retrySend(item) }];
     }
     if (toast.kind === "failed" && toast.errorCode === "permission_denied" && can("systemSettingsPanes")) {

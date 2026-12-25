@@ -768,6 +768,12 @@ pub fn copy_png(png: &[u8]) -> Result<(), String> {
     }
 }
 
+/// The general pasteboard's change count, which goes up whenever an app writes to it. Callable from
+/// any thread.
+pub fn clipboard_count() -> isize {
+    NSPasteboard::generalPasteboard().changeCount()
+}
+
 /// The image the general pasteboard holds (`clipboard.rs`): the first image file among the files
 /// it names, or else its PNG, JPEG or TIFF data, a TIFF as a PNG. When it names any file its data
 /// is never read, because Finder puts the file's icon there. Callable from any thread.

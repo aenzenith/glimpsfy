@@ -2384,6 +2384,8 @@
   "toast.send.noPermissionBody": "Glimpsfy 需要辅助功能权限才能按 ⌘V。截图已在剪贴板中，现在请你自己按 ⌘V。",
   "toast.send.timedOut": "{app} 在 10 秒内没有打开。",
   "toast.send.timedOutBody": "没有粘贴任何内容，截图仍在剪贴板中。",
+  "toast.send.clipboardChanged": "剪贴板中复制了其他内容，因此没有粘贴。",
+  "toast.send.clipboardChangedBody": "{app} 已切换到前台，但剪贴板中已不是这张截图。请重试以发送。",
   "toast.send.failed": "无法把 {app} 调到前面。",
   "toast.send.failedBody": "截图仍在剪贴板中，你可以切换到该应用并按 ⌘V。",
   "toast.send.retry": "重试",

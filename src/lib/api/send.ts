@@ -11,7 +11,7 @@ export const SEND_STATE = "send://state";
 /** How far a send got: the app is starting, ⌘V was pressed, the user must press it (no
  * Accessibility), the app showed no window in 10 seconds, the wait was stopped, or the app could
  * not be brought forward. */
-export type SendPhase = "opening" | "pasted" | "noPermission" | "timedOut" | "cancelled" | "failed";
+export type SendPhase = "opening" | "pasted" | "noPermission" | "timedOut" | "clipboardChanged" | "cancelled" | "failed";
 
 export type SendState = { sendId: number; targetName: string; phase: SendPhase };
 

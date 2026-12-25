@@ -98,12 +98,15 @@ fn draw_icon(path: &Path) -> Option<String> {
 }
 
 /// Brings the app of `bundle_id` forward, starting it when it is not running (and calling
-/// `opening` then), waits for its first ordinary window, and presses ⌘V when `paste` allows it.
+/// `opening` then), waits for its first ordinary window, and presses ⌘V when `paste` allows it and
+/// the clipboard still is as it was at `clipboard` (`macos::clipboard_count`): what the user copied
+/// meanwhile, a password perhaps, must not land in the app.
 /// Answers the phase the send ended in.
 pub fn bring_forward_and_paste(
     app: &AppHandle,
     bundle_id: &str,
     cancel: &AtomicBool,
+    clipboard: isize,
     paste: bool,
     mut opening: impl FnMut(),
 ) -> SendPhase {
@@ -150,10 +153,16 @@ pub fn bring_forward_and_paste(
     if cancel.load(Ordering::SeqCst) {
         return SendPhase::Cancelled;
     }
+    // The key is looked up first, because that may wait for the main thread, and nothing slow may
+    // come between the look at the clipboard and ⌘V.
+    let key = if paste { paste_key(app) } else { ANSI_V };
+    if crate::macos::clipboard_count() != clipboard {
+        return SendPhase::ClipboardChanged;
+    }
     if !paste {
         return SendPhase::NoPermission;
     }
-    if press_paste(app) {
+    if press_paste(key) {
         SendPhase::Pasted
     } else {
         SendPhase::Failed
@@ -176,8 +185,7 @@ fn has_window(app: &AppHandle, pid: i32) -> bool {
 }
 
 /// Presses ⌘V (down, then up) with only ⌘ held, whatever modifiers the user still holds.
-fn press_paste(app: &AppHandle) -> bool {
-    let key = paste_key(app);
+fn press_paste(key: u16) -> bool {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
     for down in [true, false] {
         let Some(event) = CGEvent::new_keyboard_event(source.as_deref(), key, down) else {

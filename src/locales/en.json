@@ -2384,6 +2384,8 @@
   "toast.send.noPermissionBody": "Glimpsfy needs Accessibility permission to press ⌘V. The capture is ready on the clipboard, so press ⌘V yourself for now.",
   "toast.send.timedOut": "{app} did not open within 10 seconds.",
   "toast.send.timedOutBody": "Nothing was pasted, and the capture is still on the clipboard.",
+  "toast.send.clipboardChanged": "Something else was copied, so nothing was pasted.",
+  "toast.send.clipboardChangedBody": "{app} was brought forward, but the clipboard no longer holds the capture. Try again to send it.",
   "toast.send.failed": "{app} could not be brought forward.",
   "toast.send.failedBody": "The capture is still on the clipboard, so you can switch to the app and press ⌘V.",
   "toast.send.retry": "Try again",

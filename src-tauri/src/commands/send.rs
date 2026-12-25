@@ -49,6 +49,9 @@ pub enum SendPhase {
     /// The app showed no window within 10 seconds; nothing was pasted, and the clipboard keeps
     /// the capture.
     TimedOut,
+    /// Something else was copied while the app came forward, so ⌘V would have pasted that; nothing
+    /// was pasted.
+    ClipboardChanged,
     /// The user stopped the wait for the app (`send_cancel`).
     Cancelled,
     /// The app could not be brought forward or started.

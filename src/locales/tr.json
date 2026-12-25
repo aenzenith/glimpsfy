@@ -2384,6 +2384,8 @@
   "toast.send.noPermissionBody": "Glimpsfy’ın ⌘V’ye basabilmesi için Erişilebilirlik izni gerekir. Yakalama panoda hazırdır, şimdilik ⌘V’ye sen bas.",
   "toast.send.timedOut": "{app} 10 saniyede açılmadı.",
   "toast.send.timedOutBody": "Yapıştırma yapılmadı ve yakalama panoda duruyor.",
+  "toast.send.clipboardChanged": "Başka bir şey kopyalandığı için yapıştırma yapılmadı.",
+  "toast.send.clipboardChangedBody": "{app} öne getirildi ama panoda artık yakalama yok. Göndermek için yeniden dene.",
   "toast.send.failed": "{app} öne getirilemedi.",
   "toast.send.failedBody": "Yakalama panoda duruyor, uygulamaya geçip ⌘V’ye basabilirsin.",
   "toast.send.retry": "Yeniden dene",
