@@ -646,6 +646,44 @@ fn speech_is_found_by_its_moments_and_leaves_nothing_behind() {
     assert_eq!((rows(), find("iade").total), (0, 0));
 }
 
+/// Recognised text may hold a password, so a deletion leaves none of it in the database's files,
+/// where any program could read it although the search no longer finds it.
+#[test]
+fn deleted_text_is_gone_from_the_files_too() {
+    const SECRET: &str = "Zqxhunterparola";
+    let f = fixture(false);
+    let holds = || {
+        ["history.sqlite3", "history.sqlite3-wal"].iter().any(|name| {
+            let bytes = fs::read(f.store.paths().database().with_file_name(name)).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes).to_lowercase();
+            text.contains(&SECRET.to_lowercase())
+        })
+    };
+    let add = |created_at_ms: i64| {
+        let mut new = screenshot("Kayıt", created_at_ms);
+        new.kind = Some(EntryKind::Recording);
+        new.saved_path = Some("/nowhere/kayit.mp4".into());
+        let entry = f.store.add(new, OwnFile::None).unwrap();
+        let lines: Vec<Segment> = (0..200)
+            .map(|i| Segment { start_ms: i * 100, end_ms: i * 100 + 90, text: format!("satır {i} {SECRET}{i}") })
+            .collect();
+        f.store.set_speech(&entry.id, Some(&lines)).unwrap();
+        f.store.set_screen_text(&entry.id, Some(&lines)).unwrap()
+    };
+    let deleted = add(NOW);
+    assert!(holds());
+    f.store
+        .delete(&[deleted.id], &DeleteOptions::default(), &Hosts { host: Host::Deletes, calls: Mutex::new(Vec::new()) })
+        .unwrap();
+    assert!(!holds(), "a deleted recording");
+    add(NOW);
+    f.store.forget_moments().unwrap();
+    assert!(!holds(), "a deleted search index");
+    add(NOW - 40 * DAY);
+    f.store.sweep(NOW, Retention::Days30, SweepOptions::default()).unwrap();
+    assert!(!holds(), "a sweep");
+}
+
 /// Writes the fixture of the current schema. Run once when a schema version is added:
 /// `cargo test -p glimpsfy-history -- --ignored write_schema_fixture`.
 #[test]

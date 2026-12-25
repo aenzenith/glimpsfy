@@ -132,6 +132,16 @@ const COLUMNS: &str = "e.id, e.kind, e.name, e.created_at_ms, e.file, e.thumbnai
     e.hosted_uploaded_at_ms, e.hosted_expires_at_ms, e.pinned, e.series_interval_ms, e.series_count, \
     e.series_skipped, e.taken_from, e.previous_id, e.speech_count, e.screen_count";
 
+/// Takes the words of what was just deleted out of the search index and out of the write-ahead
+/// log. The index only marks a deleted entry and keeps its words until it merges, so it is merged
+/// now; its own `secure-delete` option was tried and left single words behind. With 3,000 entries
+/// this takes about 0.15 s. The deletion itself is done whether or not this succeeds (a reader at
+/// work keeps the log), and the next deletion tries again.
+fn leave_nothing(conn: &Connection) {
+    let _ = conn.execute("INSERT INTO entries_fts (entries_fts) VALUES ('optimize')", []);
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+}
+
 impl HistoryStore {
     /// Opens (or makes) the history in `paths`, migrating an older database. A database from a
     /// newer Glimpsfy is refused and left as it is.
@@ -142,6 +152,8 @@ impl HistoryStore {
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         schema::migrate(&mut conn)?;
+        // Recognised text may hold a password, so what is deleted is overwritten in the file.
+        let _on: i64 = conn.query_row("PRAGMA secure_delete = ON", [], |row| row.get(0))?;
         Ok(HistoryStore { paths, writer: Mutex::new(conn), readers: Mutex::new(Vec::new()), trash })
     }
 
@@ -500,12 +512,20 @@ impl HistoryStore {
             )?;
             values.push(Value::Integer(limit as i64));
             values.push(Value::Integer(query.offset as i64));
-            let mut statement = conn.prepare(&format!(
-                "SELECT {COLUMNS}, e.text, e.text_lines, bm25(entries_fts, 10.0, 6.0, 3.0, 1.0, 1.0, 1.0) AS rank
+            // The order is made without the texts: sorting carries every column of every match, and
+            // the texts of thousands of matches are megabytes that no page shows.
+            let mut order_of = conn.prepare(&format!(
+                "SELECT e.seq, bm25(entries_fts, 10.0, 6.0, 3.0, 1.0, 1.0, 1.0) AS rank
                  FROM {from} WHERE entries_fts MATCH ? AND {filter} ORDER BY {order} LIMIT ? OFFSET ?"
             ))?;
-            let mut items = statement
-                .query_map(params_from_iter(&values), |row| {
+            let page = order_of
+                .query_map(params_from_iter(&values), |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut statement =
+                conn.prepare(&format!("SELECT {COLUMNS}, e.text, e.text_lines FROM entries e WHERE e.seq = ?1"))?;
+            let mut items = Vec::with_capacity(page.len());
+            for seq in page {
+                let item = statement.query_row([seq], |row| {
                     let mut entry = self.entry(row, true)?;
                     let text = entry.text.take();
                     let lines = entry.text_lines.take();
@@ -515,8 +535,10 @@ impl HistoryStore {
                     ];
                     let found = search::text_match(&parsed, &entry.name, &others, text.as_deref(), lines.as_ref());
                     Ok(HistoryItem { entry, text_match: Some(found) })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+                });
+                // An entry deleted between the two reads is no match any more.
+                items.extend(item.optional()?);
+            }
             // SQLite takes no expression deeper than 1,000, and a pasted page has more words.
             const MAX_NEEDLES: usize = 64;
             // The database looks through the folded copies and answers the sentences with the most
@@ -931,6 +953,7 @@ impl HistoryStore {
         // The older texts were taken in once; the next start must not bring them back.
         tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)", [OLDER_TEXTS])?;
         tx.commit()?;
+        leave_nothing(&conn);
         Ok(())
     }
 
@@ -1176,6 +1199,7 @@ impl HistoryStore {
                 }
             }
             tx.commit()?;
+            leave_nothing(&conn);
         }
         for (entry, mut outcome) in doomed {
             outcome.removed = true;
