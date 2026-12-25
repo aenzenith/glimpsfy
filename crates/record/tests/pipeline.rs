@@ -703,4 +703,29 @@ fn a_gif_shows_the_picture_the_screen_stands_still_on() {
     check(export("whole.gif", vec![]), &[(1, 0), (2, 1_000), (3, 1_100), (4, 4_000), (5, 7_900), (6, 7_960)]);
     let cut = vec![TrimRange { start_ms: 1_020, end_ms: 4_500 }];
     check(export("cut.gif", cut), &[(1, 0), (2, 1_000), (4, 1_020), (5, 4_420), (6, 4_480)]);
+
+    // An MP4 trimmed to the still part opens with that picture too, whether another one follows
+    // or not, and so does the trim timeline's picture of that moment.
+    for (name, end_ms, wanted) in [("moves.mp4", 7_930, vec![4, 5]), ("still-part.mp4", 7_000, vec![4])] {
+        let format = ExportFormat::Mp4 { resolution: Resolution::Native, quality: Mp4Quality::Low };
+        let options = options(format, Some(TrimRange { start_ms: 4_500, end_ms }));
+        let dest = rig.dir.path().join(name);
+        let done = export::export(&id, &path, &options, &dest, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let shown = shown_frames(&done.path);
+        let mut pictures: Vec<u64> = shown.iter().map(|(n, _)| *n).collect();
+        pictures.dedup();
+        assert_eq!((pictures, shown[0].1), (wanted, 0), "{name} shows {shown:?}");
+        let length = platform::inspect(&done.path).unwrap().duration_ms;
+        assert!(length.abs_diff(end_ms - 4_500) <= 40, "{name} lasts {length} ms");
+    }
+    // Copied without encoding, the still picture at the end lasts until the cut's end as well.
+    let whole = ExportFormat::Mp4 { resolution: Resolution::Native, quality: Mp4Quality::High };
+    let still_end = options(whole, Some(TrimRange { start_ms: 500, end_ms: 7_000 }));
+    let dest = rig.dir.path().join("copied.mp4");
+    let done = export::export(&id, &path, &still_end, &dest, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert!(!done.reencoded);
+    let length = platform::inspect(&done.path).unwrap().duration_ms;
+    assert!(length.abs_diff(done.trim.end_ms - done.trim.start_ms) <= 40, "copied.mp4 lasts {length} ms");
+    let picture = platform::frame_at(&path, 4_500, H as u32).unwrap();
+    assert_eq!((picture.bytes_per_row, index_of(&picture.data)), (W * 4, 4));
 }

@@ -34,6 +34,8 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL: Duration = Duration::from_secs(30);
 /// How long an export may take to finish once every sample is in.
 const EXPORT_FINISH: Duration = Duration::from_secs(120);
+/// How long a re-encoded cut shows its last picture's repeat: a frame of 30 a second.
+const LAST_FRAME_NS: u64 = 1_000_000_000 / 30;
 /// The coded video a reader reads ahead of its sink: eight seconds at the highest bit rate.
 const VIDEO_QUEUE_BYTES: u32 = 64 * 1024 * 1024;
 
@@ -517,8 +519,8 @@ fn rgba(frame: &Frame, size: PhysicalSize) -> Vec<u8> {
 
 /// Decodes the frames shown within `trim`, scaled to `size`. A recording has a variable frame
 /// rate (a still screen sends no frames), so the frame on screen at the trim's start may come
-/// from before it: the accurate seek decodes from the keyframe before the start and hands out
-/// the frame that covers the start first, which goes out at time 0.
+/// from before it, and goes out at time 0. The accurate seek hands that one out first, unless it is
+/// so old that the decoder left it out (`shown_at`).
 pub fn decode_video(
     source: &Path,
     trim: TrimRange,
@@ -534,6 +536,7 @@ pub fn decode_video(
     reader.play()?;
     let Some(sink) = reader.video.as_ref() else { return Ok(()) };
     let mut held: Option<Frame> = None;
+    let mut opened = false;
     while let Some(sample) = reader.pull(sink, Some(cancel))? {
         let Some(at) = pts_of(&sample) else { continue };
         if at >= end {
@@ -544,17 +547,63 @@ pub fn decode_video(
             held = Some(frame);
             continue;
         }
-        if let Some(first) = held.take() {
-            if at > start {
+        if !opened && at > start {
+            if let Some(first) = covering(held.take(), source, &probe, start, cancel)? {
                 each(&rgba(&first, size), 0)?;
             }
         }
+        opened = true;
         each(&rgba(&frame, size), at - start)?;
     }
-    if let Some(first) = held {
-        each(&rgba(&first, size), 0)?;
+    if !opened {
+        if let Some(first) = covering(held, source, &probe, start, cancel)? {
+            each(&rgba(&first, size), 0)?;
+        }
     }
     Ok(())
+}
+
+/// The frame on screen at `start`: the one the reader handed out, or the one it left out.
+fn covering(
+    held: Option<Frame>,
+    source: &Path,
+    probe: &Probe,
+    start: u64,
+    cancel: &AtomicBool,
+) -> Result<Option<Frame>> {
+    if held.is_some() {
+        return Ok(held);
+    }
+    Ok(shown_at(source, probe, VideoOut::Rgba, start, cancel)?.and_then(|s| frame_of(&s)))
+}
+
+/// The decoded frame on screen at `at_ns`, read from the keyframe before it. After an accurate
+/// seek the decoders drop every frame that should have ended before the start, and they take one
+/// to last as long as the frame rate says; on a still screen it stays on for seconds, so the
+/// picture the cut has to open with would be missing.
+fn shown_at(
+    source: &Path,
+    probe: &Probe,
+    video: VideoOut,
+    at_ns: u64,
+    cancel: &AtomicBool,
+) -> Result<Option<gst::Sample>> {
+    if at_ns == 0 {
+        return Ok(None);
+    }
+    let Some(keyframe) = keyframe_before(source, probe, at_ns)? else { return Ok(None) };
+    let reader = Reader::open(source, probe, video, AudioOut::Off)?;
+    reader.seek(source, keyframe, Some(at_ns + 1), true)?;
+    reader.play()?;
+    let Some(sink) = reader.video.as_ref() else { return Ok(None) };
+    let mut shown = None;
+    while let Some(sample) = reader.pull(sink, Some(cancel))? {
+        if pts_of(&sample).is_some_and(|at| at > at_ns) {
+            break;
+        }
+        shown = Some(sample);
+    }
+    Ok(shown)
 }
 
 /// The frames of `decode_video` as BGRA frames in memory, which the take writer hands to its
@@ -747,6 +796,11 @@ impl Drop for Leftover {
     }
 }
 
+/// The time and the length of a pass-through export's last picture, once it is known. The parser
+/// gives every picture one frame's length, so this one's is put back behind it: a copied picture
+/// can't be repeated, and the video would end where the screen stopped moving.
+type LastCopied = Arc<Mutex<Option<(gst::ClockTime, gst::ClockTime)>>>;
+
 /// The pipeline an export writes through.
 struct Output {
     pipeline: gst::Pipeline,
@@ -755,6 +809,7 @@ struct Output {
     audio: Option<gst_app::AppSrc>,
     /// Raw frames queued for the encoder beyond this wait, which paces the decoder.
     video_bytes: u64,
+    last_copied: LastCopied,
 }
 
 impl Drop for Output {
@@ -827,6 +882,19 @@ impl Output {
         gst::Element::link_many(&chain).map_err(build_error)?;
         let last = chain.last().ok_or_else(|| build_error("an empty chain"))?;
         last.link_pads(Some("src"), &mux, Some("video_%u")).map_err(build_error)?;
+        let last_copied: LastCopied = Arc::default();
+        if plan.reencode.is_none() {
+            let lasts = last_copied.clone();
+            let pad = last.static_pad("src").ok_or_else(|| build_error("a chain without an end"))?;
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let (Some((at, duration)), Some(buffer)) = (*lock(&lasts), info.buffer_mut()) {
+                    if buffer.pts() == Some(at) {
+                        buffer.make_mut().set_duration(duration);
+                    }
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
         mux.link(&sink).map_err(build_error)?;
         let audio = if with_audio {
             let src = gst_app::AppSrc::builder()
@@ -845,7 +913,7 @@ impl Output {
             None
         };
         let watch = Watch::on(&pipeline);
-        let output = Output { pipeline, watch, video, audio, video_bytes };
+        let output = Output { pipeline, watch, video, audio, video_bytes, last_copied };
         if output.pipeline.set_state(gst::State::Playing).is_err() {
             return Err(RecordError::Encoder(
                 output.watch.error().unwrap_or_else(|| "the export could not start".into()),
@@ -921,6 +989,7 @@ pub fn write_mp4(
     let length = end - start;
     // The frame on screen at a re-encoded cut's start, decoded before it.
     let mut before: Option<gst::Buffer> = None;
+    let mut opened = plan.reencode.is_none();
     // The video frame read last and its time in the export, sent when the next one comes (which
     // sets its duration) or, lasting to the cut's end, when the track ends: a still screen sends
     // no frames, so the last one can be seconds before the end.
@@ -948,13 +1017,31 @@ pub fn write_mp4(
                 None => {
                     lane.done = true;
                     if lane.video {
+                        if !opened && before.is_none() {
+                            // No frame came at all: the whole cut is one still picture.
+                            if let Some(sample) = shown_at(source, &probe, video_out, start, cancel)? {
+                                lane.src.set_caps(sample.caps_owned().as_ref());
+                                before = sample.buffer_owned();
+                            }
+                        }
                         if let Some(first) = before.take() {
                             held = Some((first, 0));
                         }
                         if let Some((last, at)) = held.take() {
                             let lasts = last.duration().map(|d| d.nseconds()).unwrap_or(0);
                             let duration = if length > at { length - at } else { lasts };
-                            push(lane.src, retimed(&last, at, Some(duration)), true)?;
+                            // The encoder and its parser give the last picture one frame's length,
+                            // however long the screen then stood still, so it goes in once more
+                            // one frame before the end, as at the end of a take.
+                            let again = length.saturating_sub(LAST_FRAME_NS);
+                            if plan.reencode.is_some() && again > at + LAST_FRAME_NS {
+                                push(lane.src, retimed(&last, at, Some(again - at)), true)?;
+                                push(lane.src, retimed(&last, again, Some(LAST_FRAME_NS)), true)?;
+                            } else {
+                                *lock(&output.last_copied) =
+                                    Some((gst::ClockTime::from_nseconds(at), gst::ClockTime::from_nseconds(duration)));
+                                push(lane.src, retimed(&last, at, Some(duration)), true)?;
+                            }
                         }
                     }
                     let _ = lane.src.end_of_stream();
@@ -995,11 +1082,14 @@ pub fn write_mp4(
             }
             continue;
         }
-        if let Some(first) = before.take() {
-            if at > start {
-                held = Some((first, 0));
+        if !opened && at > start {
+            if before.is_none() {
+                before = shown_at(source, &probe, video_out, start, cancel)?.and_then(|s| s.buffer_owned());
             }
+            held = before.take().map(|first| (first, 0));
         }
+        opened = true;
+        before = None;
         progress((at - start) as f64 / length as f64);
         if let Some((previous, from)) = held.replace((buffer, at - start)) {
             push(lane.src, retimed(&previous, from, Some(at - start - from)), true)?;
