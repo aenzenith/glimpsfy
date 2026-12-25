@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.11.1](https://github.com/aenzenith/glimpsfy/compare/v0.11.0...v0.11.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **capture:** a scrolling capture over a video filled the memory ([4b5565e](https://github.com/aenzenith/glimpsfy/commit/4b5565eff8c1b0c71f75059f194bd1ae3c9398fb))
+* **editor:** quitting threw unsaved drawings away without asking ([5886e31](https://github.com/aenzenith/glimpsfy/commit/5886e316d891abb6d108e80b87b32da41afa9e94))
+* **history:** text deleted before 0.10 stayed readable in the database ([0542332](https://github.com/aenzenith/glimpsfy/commit/05423327911311851c89ff14de05b8139dc71196))
+* **send:** Send to app pasted what was copied while the app opened ([355f6c9](https://github.com/aenzenith/glimpsfy/commit/355f6c95cfbbfb9b5d7cc47a138fe1090acd6bd9))
+* **upload:** a second upload lost the deletion key of the first ([451f1e3](https://github.com/aenzenith/glimpsfy/commit/451f1e3ca1f5e45ea34f60b0b7e3ab6b71bc8389))
+
 ## [0.11.0](https://github.com/aenzenith/glimpsfy/compare/v0.10.0...v0.11.0) (2026-12-25)
 
 
