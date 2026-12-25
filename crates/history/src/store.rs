@@ -17,8 +17,8 @@ use crate::trash::Trash;
 use crate::{
     schema, search, AppCount, DeleteOptions, DeleteOutcome, DeleteReport, Entry, EntryDisplay, EntryId, EntryKind,
     EntrySource, Facets, HistoryError, HistoryItem, HistoryPage, HistoryQuery, HistoryUsage, HostDeletion,
-    HostedCopies, HostedCopy, NewEntry, PixelSize, RecognizedText, Result, Retention, Segment, SeriesFrame, SeriesInfo,
-    SortOrder, StepOutcome, SweepOptions, TakenFrom, TextMatch, TextState,
+    HostedCopies, HostedCopy, MomentKind, NewEntry, PixelSize, RecognizedText, Result, Retention, SearchScope, Segment,
+    SeriesFrame, SeriesInfo, SortOrder, StepOutcome, SweepOptions, TakenFrom, TextMatch, TextState,
 };
 
 /// Milliseconds since the Unix epoch.
@@ -123,11 +123,14 @@ pub struct HistoryStore {
 /// (`IS`, because either may be NULL).
 const STILL_CLAIMED: &str = "id = ?1 AND text_state = 'pending' AND file IS ?2 AND saved_path IS ?3";
 
+/// The `meta` row that says the older transcripts were handed to the search.
+const OLDER_TEXTS: &str = "older_texts_taken";
+
 const COLUMNS: &str = "e.id, e.kind, e.name, e.created_at_ms, e.file, e.thumbnail, e.annotations, e.saved_path, \
     e.width, e.height, e.scale, e.duration_ms, e.file_bytes, e.app_name, e.bundle_id, e.window_title, e.display_id, \
     e.display_name, e.text_line_count, e.text_state, e.hosted_provider, e.hosted_url, e.hosted_deletion, \
     e.hosted_uploaded_at_ms, e.hosted_expires_at_ms, e.pinned, e.series_interval_ms, e.series_count, \
-    e.series_skipped, e.taken_from, e.previous_id, e.speech_count";
+    e.series_skipped, e.taken_from, e.previous_id, e.speech_count, e.screen_count";
 
 impl HistoryStore {
     /// Opens (or makes) the history in `paths`, migrating an older database. A database from a
@@ -466,8 +469,8 @@ impl HistoryStore {
         })
     }
 
-    /// Searches the names, window titles, apps, recognised text and speech, folded for case, accents and
-    /// the Turkish i's (`fold.rs`), with the last word of each group matching as a prefix. Each
+    /// Searches the names, window titles, apps, recognised text, and the speech and on-screen text of
+    /// recordings (or only what the query's scope names), folded for case, accents and the Turkish i's (`fold.rs`), with the last word of each group matching as a prefix. Each
     /// item carries its snippet and the boxes of its matches, or a recording's moments.
     pub fn search(&self, text: &str, query: &HistoryQuery) -> Result<HistoryPage> {
         let parsed = Query::parse(text);
@@ -478,7 +481,11 @@ impl HistoryStore {
             }
             return self.list(&query);
         }
-        let expression = parsed.fts_expression();
+        let expression = match query.scope {
+            SearchScope::All => parsed.fts_expression(),
+            SearchScope::Speech => format!("{{spoken}} : ({})", parsed.fts_expression()),
+            SearchScope::Screen => format!("{{shown}} : ({})", parsed.fts_expression()),
+        };
         let (filter, filter_values) = filters(query);
         let order = order_by(query.sort, true);
         let limit = query.limit.min(HistoryQuery::MAX_LIMIT);
@@ -494,7 +501,7 @@ impl HistoryStore {
             values.push(Value::Integer(limit as i64));
             values.push(Value::Integer(query.offset as i64));
             let mut statement = conn.prepare(&format!(
-                "SELECT {COLUMNS}, e.text, e.text_lines, bm25(entries_fts, 10.0, 6.0, 3.0, 1.0, 1.0) AS rank
+                "SELECT {COLUMNS}, e.text, e.text_lines, bm25(entries_fts, 10.0, 6.0, 3.0, 1.0, 1.0, 1.0) AS rank
                  FROM {from} WHERE entries_fts MATCH ? AND {filter} ORDER BY {order} LIMIT ? OFFSET ?"
             ))?;
             let mut items = statement
@@ -515,21 +522,41 @@ impl HistoryStore {
             // The database looks through the folded copies and answers the sentences with the most
             // words, so a word said a thousand times costs no thousand marked sentences.
             let needles: Vec<String> = parsed.needles().iter().take(MAX_NEEDLES).map(|n| fold_words(n)).collect();
-            let hits = |join| vec!["(instr(folded, ?) > 0)"; needles.len()].join(join);
+            let hits = |join: &str| {
+                (0..needles.len()).map(|i| format!("(instr(folded, ?{}) > 0)", i + 2)).collect::<Vec<_>>().join(join)
+            };
+            let part = |table: &str, kind: u8| {
+                format!(
+                    "SELECT {kind} AS kind, start_ms, end_ms, text, {} AS hits FROM {table}
+                     WHERE entry_id = ?1 AND ({})",
+                    hits(" + "),
+                    hits(" OR ")
+                )
+            };
+            let parts = match query.scope {
+                SearchScope::All => format!("{} UNION ALL {}", part("segments", 0), part("screen_texts", 1)),
+                SearchScope::Speech => part("segments", 0),
+                SearchScope::Screen => part("screen_texts", 1),
+            };
+            // A word on a menu stands on the screen all the time, so of equals what is said stays.
             let mut sentences = conn.prepare(&format!(
-                "SELECT start_ms, end_ms, text, count(*) OVER () AS every FROM segments
-                 WHERE entry_id = ? AND ({}) ORDER BY {} DESC, idx LIMIT {}",
-                hits(" OR "),
-                hits(" + "),
+                "SELECT *, count(*) OVER () AS every FROM ({parts}) ORDER BY hits DESC, kind, start_ms LIMIT {}",
                 TextMatch::MAX_MOMENTS
             ))?;
             for item in &mut items {
-                let (Some(found), Some(1..)) = (&mut item.text_match, item.entry.speech_count) else { continue };
-                let values = std::iter::once(&item.entry.id.0).chain(&needles).chain(&needles);
-                let said = sentences
-                    .query_map(params_from_iter(values), |row| Ok((segment(row)?, row.get("every")?)))?
-                    .collect::<rusqlite::Result<Vec<(Segment, u32)>>>()?;
-                search::add_moments(found, &parsed, said);
+                let Some(found) = &mut item.text_match else { continue };
+                if item.entry.speech_count.unwrap_or(0) + item.entry.screen_count.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let values = std::iter::once(&item.entry.id.0).chain(&needles);
+                let held = sentences
+                    .query_map(params_from_iter(values), |row| {
+                        let kind =
+                            if row.get::<_, i64>("kind")? == 0 { MomentKind::Speech } else { MomentKind::Screen };
+                        Ok((kind, segment(row)?, row.get("every")?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                search::add_moments(found, &parsed, held);
             }
             let facets = if query.offset == 0 { Some(facets(conn, Some(&expression))?) } else { None };
             Ok(HistoryPage { items, total, offset: query.offset, facets })
@@ -794,7 +821,8 @@ impl HistoryStore {
 
     /// Points a recording's entry at the file that took the recording's place (a saved export
     /// that replaced it), with that file's length, size and bytes. The old file is the user's and
-    /// is not touched here; the thumbnail stays until a new one is set, and the speech is unread.
+    /// is not touched here; the thumbnail stays until a new one is set, and the speech and the
+    /// on-screen text are unread.
     pub fn set_recording_file(
         &self,
         id: &EntryId,
@@ -803,8 +831,9 @@ impl HistoryStore {
         size: PixelSize,
         file_bytes: u64,
     ) -> Result<Entry> {
-        // The sentences were said in the old file, at its times.
+        // The sentences were said in the old file, at its times, and the lines were shown in it.
         self.set_speech(id, None)?;
+        self.set_screen_text(id, None)?;
         self.update(
             id,
             "UPDATE entries SET saved_path = ?2, duration_ms = ?3, width = ?4, height = ?5, file_bytes = ?6
@@ -823,24 +852,43 @@ impl HistoryStore {
     /// `None` to forget it, because its text was removed or the file is another one now. An empty
     /// list says that the recording was read and nothing is said in it.
     pub fn set_speech(&self, id: &EntryId, said: Option<&[Segment]>) -> Result<Entry> {
+        self.set_segments(id, MomentKind::Speech, said)
+    }
+
+    /// Writes the lines that stood on a recording's screen, in place of what was there, with the
+    /// same meaning of `None` and of an empty list as [`HistoryStore::set_speech`].
+    pub fn set_screen_text(&self, id: &EntryId, shown: Option<&[Segment]>) -> Result<Entry> {
+        self.set_segments(id, MomentKind::Screen, shown)
+    }
+
+    fn set_segments(&self, id: &EntryId, kind: MomentKind, held: Option<&[Segment]>) -> Result<Entry> {
+        let (table, column, count) = match kind {
+            MomentKind::Speech => ("segments", "spoken", "speech_count"),
+            MomentKind::Screen => ("screen_texts", "shown", "screen_count"),
+        };
         {
             let mut conn = self.write();
             let tx = conn.transaction()?;
-            let spoken = said.map(|s| s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("\n"));
+            // A line that comes back to the screen is a row of its own and one text of the index.
+            let mut seen = std::collections::HashSet::new();
+            let all = held.map(|held| {
+                let texts = held.iter().map(|s| s.text.as_str());
+                texts.filter(|t| kind == MomentKind::Speech || seen.insert(*t)).collect::<Vec<_>>().join("\n")
+            });
             let changed = tx.execute(
-                "UPDATE entries SET spoken = ?2, speech_count = ?3 WHERE id = ?1 AND kind = 'recording'",
-                params![id.0, spoken.filter(|s| !s.is_empty()), said.map(|s| s.len() as i64)],
+                &format!("UPDATE entries SET {column} = ?2, {count} = ?3 WHERE id = ?1 AND kind = 'recording'"),
+                params![id.0, all.filter(|s| !s.is_empty()), held.map(|s| s.len() as i64)],
             )?;
             if changed == 0 {
                 return Err(HistoryError::NotFound(id.clone()));
             }
-            tx.execute("DELETE FROM segments WHERE entry_id = ?1", [&id.0])?;
+            tx.execute(&format!("DELETE FROM {table} WHERE entry_id = ?1"), [&id.0])?;
             {
-                let mut insert = tx.prepare(
-                    "INSERT INTO segments (entry_id, idx, start_ms, end_ms, text, folded)
-                     VALUES (?1, ?2, ?3, ?4, ?5, history_words(?5))",
-                )?;
-                for (index, s) in said.unwrap_or_default().iter().enumerate() {
+                let mut insert = tx.prepare(&format!(
+                    "INSERT INTO {table} (entry_id, idx, start_ms, end_ms, text, folded)
+                     VALUES (?1, ?2, ?3, ?4, ?5, history_words(?5))"
+                ))?;
+                for (index, s) in held.unwrap_or_default().iter().enumerate() {
                     insert.execute(params![id.0, index as i64, s.start_ms as i64, s.end_ms as i64, s.text])?;
                 }
             }
@@ -851,12 +899,56 @@ impl HistoryStore {
 
     /// The sentences of a recording, in order.
     pub fn speech(&self, id: &EntryId) -> Result<Vec<Segment>> {
+        self.segments(id, "segments")
+    }
+
+    /// The lines that stood on a recording's screen, in the order they came up.
+    pub fn screen_text(&self, id: &EntryId) -> Result<Vec<Segment>> {
+        self.segments(id, "screen_texts")
+    }
+
+    fn segments(&self, id: &EntryId, table: &str) -> Result<Vec<Segment>> {
         self.read(|conn| {
             let mut statement =
-                conn.prepare("SELECT start_ms, end_ms, text FROM segments WHERE entry_id = ?1 ORDER BY idx")?;
-            let said = statement.query_map([&id.0], segment)?.collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(said)
+                conn.prepare(&format!("SELECT start_ms, end_ms, text FROM {table} WHERE entry_id = ?1 ORDER BY idx"))?;
+            let held = statement.query_map([&id.0], segment)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(held)
         })
+    }
+
+    /// Takes everything said and shown in recordings out of the search. The recordings stay, and
+    /// so does what else holds their text (the transcript files). A recording read afterwards is
+    /// found again.
+    pub fn forget_moments(&self) -> Result<()> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM segments;
+             DELETE FROM screen_texts;
+             UPDATE entries SET spoken = NULL, speech_count = NULL, shown = NULL, screen_count = NULL
+             WHERE speech_count IS NOT NULL OR screen_count IS NOT NULL;",
+        )?;
+        // The older texts were taken in once; the next start must not bring them back.
+        tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)", [OLDER_TEXTS])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether the transcripts from before the search knew speech were already handed to it.
+    pub fn older_texts_taken(&self) -> Result<bool> {
+        self.read(|conn| {
+            Ok(conn.query_row("SELECT 1 FROM meta WHERE key = ?1", [OLDER_TEXTS], |_| Ok(())).optional()?.is_some())
+        })
+    }
+
+    pub fn set_older_texts_taken(&self) -> Result<()> {
+        self.write().execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)", [OLDER_TEXTS])?;
+        Ok(())
+    }
+
+    /// The recordings whose pictures were never read for text, the newest first.
+    pub fn unread_screens(&self) -> Result<Vec<Entry>> {
+        self.select("e.kind = 'recording' AND e.screen_count IS NULL ORDER BY e.created_at_ms DESC, e.seq DESC", &[])
     }
 
     /// The recordings whose speech was never read, the newest first.
@@ -1269,6 +1361,7 @@ impl HistoryStore {
             taken_from: row.get::<_, Option<String>>("taken_from")?.and_then(|json| serde_json::from_str(&json).ok()),
             previous: row.get::<_, Option<String>>("previous_id")?.map(EntryId),
             speech_count: row.get("speech_count")?,
+            screen_count: row.get("screen_count")?,
         })
     }
 }

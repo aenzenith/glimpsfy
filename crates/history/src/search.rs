@@ -2,7 +2,7 @@
 //! the recognised text, so a card can zoom onto one and the inspector can outline them all.
 
 use crate::fold::{match_ranges, matches, Query};
-use crate::{Moment, RecognizedText, Segment, TextBox, TextMatch, TextRange};
+use crate::{Moment, MomentKind, RecognizedText, Segment, TextBox, TextMatch, TextRange};
 
 /// How many UTF-16 units of context the snippet keeps before and after the first match.
 const BEFORE: u32 = 34;
@@ -80,21 +80,21 @@ pub(crate) fn text_match(
     }
 }
 
-/// Adds the sentences of a recording that hold a word of the query, each with the number of all
-/// that do. When nothing else gave a snippet, the sentence with the most words is it.
-pub(crate) fn add_moments(found: &mut TextMatch, query: &Query, said: Vec<(Segment, u32)>) {
+/// Adds the sentences and on-screen lines of a recording that hold a word of the query, each with
+/// the number of all that do. When nothing else gave a snippet, the sentence with the most words is it.
+pub(crate) fn add_moments(found: &mut TextMatch, query: &Query, held: Vec<(MomentKind, Segment, u32)>) {
     let groups: Vec<Query> = query.groups.iter().map(|g| Query { groups: vec![g.clone()] }).collect();
-    found.moment_count = said.first().map_or(0, |(_, every)| *every);
-    let mut moments: Vec<Moment> = said
+    found.moment_count = held.first().map_or(0, |(_, _, every)| *every);
+    let mut moments: Vec<Moment> = held
         .into_iter()
-        .filter_map(|(segment, _)| {
+        .filter_map(|(kind, segment, _)| {
             let ranges = match_ranges(&segment.text, query);
             if ranges.is_empty() {
                 return None;
             }
             let words = groups.iter().filter(|g| matches(&segment.text, g)).count() as u32;
             let (text, highlights) = cut(&segment.text, &ranges);
-            Some(Moment { start_ms: segment.start_ms, end_ms: segment.end_ms, text, highlights, words })
+            Some(Moment { kind, start_ms: segment.start_ms, end_ms: segment.end_ms, text, highlights, words })
         })
         .collect();
     moments.sort_by_key(|m| m.start_ms);

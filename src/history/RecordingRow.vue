@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // A recording among the results of a search: its picture and length on the left, and on the right
-// the sentences that hold the searched words. A click on a sentence chooses that moment, which
+// the sentences and on-screen lines that hold the searched words. A click on a sentence chooses that moment, which
 // the inspector then shows; a double click opens the recording at it.
 import { computed, inject, onBeforeUnmount, onMounted, onUpdated, ref } from "vue";
 
@@ -29,6 +29,8 @@ const current = computed(() => (selected.value && ctx.selection.value.ids.length
 const open = computed(() => ctx.openMoments.value.has(id.value));
 const shown = computed(() => (open.value ? moments.value.map((_, i) => i) : firstMoments(moments.value)));
 const hidden = computed(() => (match.value?.momentCount ?? 0) - shown.value.length);
+/** The words around a line that stood on the screen. */
+const onScreen = computed(() => t("history.moment.onScreen").split("{text}"));
 const upload = computed(() => ctx.uploads.value.get(id.value) ?? null);
 const words = computed(() => ({ today: t("history.today"), yesterday: t("history.yesterday") }));
 const sub = computed(() =>
@@ -117,8 +119,11 @@ function more(event: MouseEvent): void {
           @keydown.enter.exact.prevent.stop="ctx.act.openMoment(id, i)"
         >
           <span class="hv-moment-time">{{ formatDuration(moments[i].startMs) }}</span>
-          <GIcon name="speaker" :size="14" />
-          <span class="hv-moment-text"><Marked :text="moments[i].text" :ranges="moments[i].highlights" /></span>
+          <GIcon :name="moments[i].kind === 'screen' ? 'image' : 'speaker'" :size="14" />
+          <span v-if="moments[i].kind === 'screen'" class="hv-moment-text"
+            >{{ onScreen[0] }}<Marked :text="moments[i].text" :ranges="moments[i].highlights" />{{ onScreen[1] }}</span
+          >
+          <span v-else class="hv-moment-text"><Marked :text="moments[i].text" :ranges="moments[i].highlights" /></span>
         </button>
         <button v-if="!open && hidden > 0" type="button" class="g-button hv-moments-more" data-variant="plain" @click="ctx.act.showMoments(id)">
           {{ hidden === 1 ? t("history.moment.more.one") : t("history.moment.more.other", { n: hidden }) }}

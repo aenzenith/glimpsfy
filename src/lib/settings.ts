@@ -226,6 +226,10 @@ export type Recording = Extra & {
   /** Whether the trim window's Save moves the recording to the Trash and puts the saved MP4 in
    * its place (the "Delete the original" box, which keeps its last state). */
   replaceOriginal: boolean;
+  /** Whether the text on the screen in new recordings is read for the history's search. */
+  searchScreenText: boolean;
+  /** Whether the user has read, once, what turning that on puts into the index. */
+  screenTextAgreed: boolean;
 };
 
 export type OcrEngineChoice = "system" | "ppOcr";

@@ -518,6 +518,13 @@ fn replace(app: &AppHandle, known: &Known, result: &mut ExportResult) -> Origina
     }
     // The text was read from the old file; the new one is read again when the panel asks.
     super::transcript::forget(app, known);
+    if let Some(entry) = &known.entry_id {
+        let entry = glimpsfy_history::EntryId(entry.clone());
+        // A reading of the old file may have written its lines after the entry changed files.
+        super::screen_text::forget(app, std::slice::from_ref(&entry));
+        crate::commands::history::screen_text_forgotten(app, &entry);
+        super::screen_text::recorded(app, &entry);
+    }
     let lib = library(app);
     lib.forget(&known.result.id.0);
     lib.insert(reopened.clone());

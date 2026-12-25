@@ -363,6 +363,9 @@ pub struct Entry {
     pub previous: Option<EntryId>,
     /// How many sentences of a recording the search knows; `None` until its speech was read.
     pub speech_count: Option<u32>,
+    /// How many lines of on-screen text of a recording the search knows; `None` until its
+    /// pictures were read, which happens only when the user turned that on.
+    pub screen_count: Option<u32>,
 }
 
 impl Entry {
@@ -433,11 +436,33 @@ pub struct HistoryQuery {
     pub pinned: Option<bool>,
     /// Keeps only entries captured from this app, matched by its name.
     pub app: Option<String>,
+    /// Where a search looks; a plain list ignores it.
+    pub scope: SearchScope,
     pub sort: SortOrder,
     /// Says how many entries of the full result to skip.
     pub offset: u32,
     /// The most entries a page holds; the store caps it at [`HistoryQuery::MAX_LIMIT`].
     pub limit: u32,
+}
+
+/// Which part of the history a search looks through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchScope {
+    #[default]
+    All,
+    /// Only what is said in recordings.
+    Speech,
+    /// Only what is written on the screen in recordings.
+    Screen,
+}
+
+/// Where a moment of a recording comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MomentKind {
+    Speech,
+    Screen,
 }
 
 impl HistoryQuery {
@@ -451,6 +476,7 @@ impl Default for HistoryQuery {
             uploaded: None,
             pinned: None,
             app: None,
+            scope: SearchScope::All,
             sort: SortOrder::Newest,
             offset: 0,
             limit: 100,
@@ -484,10 +510,10 @@ pub struct TextMatch {
     /// The index in `boxes` of the first match in the quoted line, which a card zooms onto.
     pub best: Option<u32>,
     pub image_size: Option<PixelSize>,
-    /// The sentences of a recording that hold a searched word, in the order they are said, at
-    /// most [`TextMatch::MAX_MOMENTS`].
+    /// The sentences and on-screen lines of a recording that hold a searched word, in the order of
+    /// their times, at most [`TextMatch::MAX_MOMENTS`].
     pub moments: Vec<Moment>,
-    /// How many such sentences there are.
+    /// How many such sentences and lines there are.
     pub moment_count: u32,
 }
 
@@ -496,7 +522,7 @@ impl TextMatch {
     pub const MAX_MOMENTS: usize = 200;
 }
 
-/// A sentence said in a recording, in milliseconds of it.
+/// A sentence said in a recording, or a line that stood on its screen, in milliseconds of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Segment {
@@ -505,10 +531,11 @@ pub struct Segment {
     pub text: String,
 }
 
-/// A sentence a search found.
+/// A sentence or an on-screen line a search found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Moment {
+    pub kind: MomentKind,
     pub start_ms: u64,
     pub end_ms: u64,
     /// The sentence, cut around its first match.

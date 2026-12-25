@@ -4,7 +4,7 @@
 // stay at the top while their day scrolls under them, and the next one pushes the last away.
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 
-import type { EntryId, HistoryItem } from "../lib/api/history";
+import type { EntryId, HistoryItem, SearchScope } from "../lib/api/history";
 import { t } from "../lib/i18n";
 import Card from "./Card.vue";
 import { HISTORY, type HistoryContext } from "./context";
@@ -19,6 +19,8 @@ const props = defineProps<{
   grouped: boolean;
   /** "5 moments in 3 recordings", once every result is loaded. */
   found: string | null;
+  /** Where the search looks. */
+  scope: SearchScope;
   /** The search, when the grid shows its results. */
   results: string | null;
   /** Room under the last row for the bulk bar. */
@@ -193,7 +195,7 @@ defineExpose({ layout, reveal, toTop });
         </div>
         <div v-else-if="row.kind === 'results'" class="hv-row hv-results" role="status" :style="{ top: `${row.y}px` }">
           <b v-if="found">{{ found }}</b>
-          <template v-else><b>{{ total === 1 ? t("history.results.one") : t("history.results.other", { n: total }) }}</b><span>{{ t("history.results.where", { query: results ?? "" }) }}</span></template>
+          <template v-else><b>{{ total === 1 ? t("history.results.one") : t("history.results.other", { n: total }) }}</b><span v-if="scope === 'all'">{{ t("history.results.where", { query: results ?? "" }) }}</span></template>
         </div>
         <div v-else-if="row.kind === 'recording'" class="hv-row hv-recrow" role="presentation" :style="{ top: `${row.y}px` }">
           <RecordingRow :item="row.item" :box="layout.shot" :narrow="layout.narrow" :index="row.start" :count="total" @height="(px) => measured(row.kind === 'recording' ? row.item.entry.id : '', px)" />

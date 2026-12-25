@@ -8,19 +8,26 @@
 // section started can be cancelled from here.
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
+import ConfirmDialog from "../../components/ConfirmDialog.vue";
 import FormRow from "../../components/FormRow.vue";
 import SectionHead from "../../components/SectionHead.vue";
 import SegmentedControl from "../../components/SegmentedControl.vue";
 import SelectControl from "../../components/SelectControl.vue";
 import SwitchControl from "../../components/SwitchControl.vue";
 import { ApiError, on } from "../../lib/api/core";
+import { history_forget_index } from "../../lib/api/history";
 import { record_devices, type Device, type RecordingDevices } from "../../lib/api/record";
 import {
+  SCREEN_TEXT_STATE,
   TRANSCRIPT_MODEL_PROGRESS,
   transcript_cancel,
   transcript_model,
   transcript_model_download,
   transcript_model_remove,
+  transcript_screen_read,
+  transcript_screen_state,
+  transcript_screen_stop,
+  type ScreenTextState,
   type SpeechModelInfo,
   type SpeechModelProgress,
 } from "../../lib/api/transcript";
@@ -38,7 +45,7 @@ const cleanDesktopId = uid("clean");
 const ids = {
   codec: uid("codec"), fps: uid("fps"), resolution: uid("res"), system: uid("sys"), mic: uid("mic"), micDevice: uid("micdev"), tracks: uid("tracks"),
   countdown: uid("count"), clicks: uid("clicks"), ring: uid("ring"), ringSize: uid("ringsize"), keys: uid("keys"), keysPosition: uid("keypos"), keysSize: uid("keysize"), keysOnly: uid("keysonly"),
-  camera: uid("cam"), shape: uid("shape"), camSize: uid("camsize"), corner: uid("corner"), gifFps: uid("giffps"), gifWidth: uid("gifw"),
+  camera: uid("cam"), shape: uid("shape"), camSize: uid("camsize"), corner: uid("corner"), gifFps: uid("giffps"), gifWidth: uid("gifw"), screenText: uid("screentext"),
 };
 
 // ------------------------------------------------------------------------------------ devices
@@ -245,6 +252,79 @@ onBeforeUnmount(() => {
   window.clearTimeout(foreignTimer);
 });
 
+// ----------------------------------------------------------------------------- search in recordings
+const screen = ref<ScreenTextState | null>(null);
+const searchProblem = ref<string | null>(null);
+const asking = ref<"screenText" | "forget" | null>(null);
+const forgetting = ref(false);
+const forgotten = ref(false);
+let stopScreen: (() => void) | null = null;
+
+function loadScreen(): void {
+  transcript_screen_state()
+    .then((state) => (screen.value = state))
+    .catch(() => (screen.value = null));
+}
+
+/** A recording has no redactions, so the first time the switch goes on the user reads what that
+ * puts into the index. */
+function setScreenText(value: boolean): void {
+  if (value && !r.value.screenTextAgreed) asking.value = "screenText";
+  else void update((s) => (s.recording.searchScreenText = value)).then(loadScreen);
+}
+/** The switch moved with the click, so it is drawn again from what is saved. */
+const declined = ref(0);
+function decline(): void {
+  asking.value = null;
+  declined.value++;
+}
+function agree(): void {
+  asking.value = null;
+  void update((s) => {
+    s.recording.searchScreenText = true;
+    s.recording.screenTextAgreed = true;
+  }).then(loadScreen);
+}
+
+const screenLeft = computed(() => {
+  const state = screen.value;
+  if (!state) return "";
+  if (state.reading) return state.left === 1 ? t("settings.recording.screenReading.one") : t("settings.recording.screenReading.other", { n: state.left });
+  const left = state.left === 1 ? t("settings.recording.screenLeft.one") : t("settings.recording.screenLeft.other", { n: state.left });
+  return state.failed ? `${left} ${t("settings.recording.screenFailed", { n: state.failed })}` : left;
+});
+function readScreens(): void {
+  searchProblem.value = null;
+  (screen.value?.reading ? transcript_screen_stop() : transcript_screen_read().then((state) => void (screen.value = state))).catch(
+    (error) => (searchProblem.value = describeError(error)),
+  );
+}
+
+async function forgetIndex(): Promise<void> {
+  forgetting.value = true;
+  searchProblem.value = null;
+  try {
+    await history_forget_index();
+    forgotten.value = true;
+  } catch (error) {
+    searchProblem.value = describeError(error);
+  } finally {
+    forgetting.value = false;
+    asking.value = null;
+    loadScreen();
+  }
+}
+
+onMounted(async () => {
+  loadScreen();
+  try {
+    stopScreen = await on<ScreenTextState>(SCREEN_TEXT_STATE, (state) => (screen.value = state));
+  } catch (error) {
+    console.warn("Settings cannot hear the reading of on-screen text.", error);
+  }
+});
+onBeforeUnmount(() => stopScreen?.());
+
 // ------------------------------------------------------------------------------ ring swatches
 const swatchRow = ref<HTMLElement | null>(null);
 function pickColour(value: RingColor, focus = false): void {
@@ -382,6 +462,47 @@ function swatchKey(event: KeyboardEvent): void {
       <SelectControl :id="ids.gifWidth" :model-value="r.gifWidth ?? 0" :options="gifWidths" @update:model-value="(v) => update((s) => (s.recording.gifWidth = v || null))" />
     </FormRow>
   </div>
+
+  <SectionHead :title="t('settings.recording.headSearch')" :desc="t('settings.recording.searchDesc')" />
+  <div class="g-group">
+    <FormRow :label="t('settings.recording.screenText')" :for="ids.screenText" :help="t('settings.recording.screenTextHelp')">
+      <SwitchControl :id="ids.screenText" :key="declined" :model-value="r.searchScreenText" @update:model-value="setScreenText" />
+    </FormRow>
+    <FormRow v-if="r.searchScreenText && screen && (screen.left || screen.reading)" :label="t('settings.recording.screenOlder')" :help="screenLeft" sub>
+      <button type="button" class="g-button" @click="readScreens">{{ screen.reading ? t("settings.recording.screenStop") : t("settings.recording.screenRead") }}</button>
+    </FormRow>
+    <FormRow :label="t('settings.recording.forgetIndex')" :help="forgotten ? t('settings.recording.forgetIndexDone') : t('settings.recording.forgetIndexHelp')">
+      <button type="button" class="g-button" data-variant="destructive" @click="asking = 'forget'">{{ t("settings.recording.forgetIndexButton") }}</button>
+    </FormRow>
+    <FormRow v-if="searchProblem" :help="searchProblem" tone="danger" />
+  </div>
+
+  <Teleport to="body">
+    <ConfirmDialog
+      v-if="asking === 'screenText'"
+      icon="shield"
+      tone="warn"
+      :title="t('settings.recording.screenAskTitle')"
+      :text="tp('settings.recording.screenAskText')"
+      :confirm-label="t('settings.recording.screenAskConfirm')"
+      :cancel-label="t('settings.common.cancel')"
+      @confirm="agree"
+      @cancel="decline"
+    />
+    <ConfirmDialog
+      v-else-if="asking === 'forget'"
+      icon="trash"
+      tone="neutral"
+      :title="t('settings.recording.forgetIndexTitle')"
+      :text="t('settings.recording.forgetIndexText')"
+      :confirm-label="t('settings.recording.forgetIndexConfirm')"
+      :cancel-label="t('settings.common.cancel')"
+      destructive
+      :busy="forgetting"
+      @confirm="forgetIndex"
+      @cancel="asking = null"
+    />
+  </Teleport>
 
   <SectionHead :title="t('settings.recording.speechModelHead')" :desc="tp('settings.recording.speechModelDesc')" />
   <div class="g-group">

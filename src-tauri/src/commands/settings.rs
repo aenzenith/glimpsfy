@@ -145,6 +145,9 @@ fn apply(
     if saved.agents.enabled != previous.agents.enabled {
         crate::agents::apply(app, saved.agents.enabled);
     }
+    if previous.recording.search_screen_text && !saved.recording.search_screen_text {
+        crate::recording::screen_text::stop(app);
+    }
     let shortcut_problems = shortcuts::apply(app, &saved.shortcuts);
     let _ = app.emit(events::SETTINGS_CHANGED, saved.clone());
     if let Some(error) = login_error {

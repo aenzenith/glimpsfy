@@ -379,6 +379,7 @@ impl Update {
         // take and a transcription end here and not in `lib.rs`.
         recording::end_for_restart(app);
         recording::transcript::end_for_exit(app);
+        recording::screen_text::end_for_exit(app);
         match update.install(&bytes) {
             Ok(()) => app.restart(),
             Err(error) => {

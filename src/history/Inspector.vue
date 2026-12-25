@@ -144,6 +144,7 @@ watch(
 const passage = computed(() => {
   const m = moment.value;
   if (!m) return [];
+  if (m.kind === "screen") return [{ text: m.text, ranges: m.highlights, chosen: true }];
   const at = said.value.findIndex((s) => s.startMs === m.startMs);
   if (at < 0) return [{ text: m.text, ranges: m.highlights, chosen: true }];
   return said.value.slice(Math.max(0, at - 1), at + 2).map((s) => ({ text: s.text, ranges: matchRanges(s.text, ctx.query.value), chosen: s.startMs === m.startMs }));
@@ -153,6 +154,10 @@ const passage = computed(() => {
 const gap = computed(() => (lang.value === "ja" || lang.value === "zh-Hans" ? "" : " "));
 const speech = ctx.speech;
 /** What the search knows of the recording's speech, and what the user can do about it. */
+const screenNote = computed(() => {
+  const n = entry.value.screenCount;
+  return n ? (n === 1 ? t("history.screen.known.one") : t("history.screen.known.other", { n })) : null;
+});
 const speechNote = computed(() => {
   const n = entry.value.speechCount;
   if (n != null) return n === 0 ? t("history.speech.silent") : `${n === 1 ? t("history.speech.known.one") : t("history.speech.known.other", { n })}${gap.value}${t("history.speech.track")}`;
@@ -450,7 +455,7 @@ const preview = computed(() => (linkOnly.value ? null : (thumbUrl(entry.value) ?
 
       <!-- a recording's note -->
       <div v-else-if="section === 'text' && kind === 'recording'" class="hv-psec">
-        <p class="g-help" style="margin: 0">{{ speechNote }}</p>
+        <p class="g-help" style="margin: 0">{{ speechNote }}{{ screenNote ? `${gap}${screenNote}` : "" }}</p>
         <div v-if="entry.speechCount == null && !linkOnly && speech.model !== 'unavailable'" class="hv-speech-actions">
           <button v-if="speech.unread.reading" type="button" class="g-button" @click="ctx.act.stopSpeech()">{{ t("history.speech.stop") }}</button>
           <button v-else-if="speech.model === 'missing'" type="button" class="g-button" @click="ctx.act.speechSettings()">{{ t("history.speech.settings") }}</button>

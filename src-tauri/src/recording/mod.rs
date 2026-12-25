@@ -28,6 +28,7 @@
 
 pub mod media;
 pub mod present;
+pub mod screen_text;
 pub mod setup;
 pub mod transcript;
 
@@ -228,6 +229,7 @@ pub fn setup(app: &AppHandle) {
         quitting: Mutex::new(None),
     });
     transcript::setup(app);
+    screen_text::setup(app);
     // An export that died with the app left its hidden working file in the folder.
     let recordings = app.state::<AppState>().settings.get().recording.recordings_folder.clone();
     std::thread::spawn(move || glimpsfy_record::files::remove_stale_parts(&recordings, Duration::from_secs(24 * 3600)));
@@ -1789,7 +1791,10 @@ fn keep_take(
     };
     let recorded = record_capture(app, handoff);
     match &recorded {
-        Ok(Some(entry)) => state(app).library.set_entry(&result.id, entry.id.0.clone()),
+        Ok(Some(entry)) => {
+            state(app).library.set_entry(&result.id, entry.id.0.clone());
+            screen_text::recorded(app, &entry.id);
+        }
         Ok(None) => {}
         Err(error) => trace::log(format!("[glimpsfy] history of recording {}: {error}", result.id.0)),
     }

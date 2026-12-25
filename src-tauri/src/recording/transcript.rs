@@ -224,8 +224,15 @@ fn said(transcript: &Transcript) -> Vec<glimpsfy_history::Segment> {
 /// left alone, so this reads each file once.
 fn index_older(app: &AppHandle) {
     let (Some(dir), Ok(store)) = (folder(app), crate::commands::history::store(app)) else { return };
+    // Once: after the user deleted the search index, a start must not fill it again.
+    if store.older_texts_taken().unwrap_or(false) {
+        return;
+    }
     let Ok(unread) = store.unread_speech() else { return };
     for entry in unread {
+        if store.older_texts_taken().unwrap_or(false) {
+            return;
+        }
         let Some(transcript) = read(&dir.join(format!("{}.json", clean(&entry.id.0)))) else { continue };
         // A text of a file that changed since says nothing about the one that is there now.
         let changed = entry.media_path().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| {
@@ -236,6 +243,9 @@ fn index_older(app: &AppHandle) {
             continue;
         }
         crate::commands::history::speech_read(app, &entry.id, Some(&said(&transcript)));
+    }
+    if let Err(error) = store.set_older_texts_taken() {
+        trace::log(format!("[glimpsfy] speech: the older texts are taken in again next time: {error}"));
     }
 }
 

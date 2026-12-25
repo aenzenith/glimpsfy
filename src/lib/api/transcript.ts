@@ -22,6 +22,13 @@ export const TRANSCRIPT_UNREAD = "transcript://unread";
  * now, and how many could not be read since the reading began. */
 export type Unread = { left: number; reading: boolean; failed: number };
 
+/** The reading of recordings for on-screen text went on, began or ended. Payload: `ScreenTextState`. */
+export const SCREEN_TEXT_STATE = "screentext://state";
+
+/** The recordings whose pictures were never read for text: how many are left, whether they are
+ * being read now, and how many could not be read since the reading began. */
+export type ScreenTextState = Unread;
+
 /** The speech model of the reviewed table and where it stands on this machine. */
 export type SpeechModelInfo = {
   id: string;
@@ -142,6 +149,20 @@ export function transcript_stop_unread(): Promise<void> {
 
 export function onTranscriptUnread(handler: (unread: Unread) => void) {
   return on<Unread>(TRANSCRIPT_UNREAD, handler);
+}
+
+/** How many recordings were never read for on-screen text. */
+export function transcript_screen_state(): Promise<ScreenTextState> {
+  return call("transcript_screen_state");
+}
+
+/** Reads the pictures of those recordings; progress arrives as `screentext://state`. */
+export function transcript_screen_read(): Promise<ScreenTextState> {
+  return call("transcript_screen_read");
+}
+
+export function transcript_screen_stop(): Promise<void> {
+  return call("transcript_screen_stop");
 }
 
 /** Stops the transcription or the model download started under `job`, or every transcription when `job` is null. */

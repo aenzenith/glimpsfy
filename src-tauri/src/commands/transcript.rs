@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
 use crate::network::Traffic;
+use crate::recording::screen_text::{self, ScreenTextState};
 use crate::recording::transcript::{self as work, TranscriptState, Unread};
 
 /// Events this area owns. The TypeScript copy is in `src/lib/api/transcript.ts`.
@@ -148,6 +149,25 @@ pub async fn transcript_read_unread(
 #[tauri::command]
 pub fn transcript_stop_unread(app: AppHandle) {
     work::stop_unread(&app);
+}
+
+/// How many recordings were never read for on-screen text, and whether they are being read.
+#[tauri::command]
+pub async fn transcript_screen_state(app: AppHandle) -> CommandResult<ScreenTextState> {
+    off_main(move || screen_text::state(&app)).await
+}
+
+/// Reads the pictures of those recordings for text; `screentext://state` reports it. Fails with
+/// `invalid` while on-screen text is not searched.
+#[tauri::command]
+pub async fn transcript_screen_read(app: AppHandle) -> CommandResult<ScreenTextState> {
+    off_main(move || screen_text::read_unread(&app)).await
+}
+
+/// Stops that reading; the recordings that were read stay searchable.
+#[tauri::command]
+pub fn transcript_screen_stop(app: AppHandle) {
+    screen_text::stop(&app);
 }
 
 /// Stops the model download started under `job`, or the transcription (and the reading of the

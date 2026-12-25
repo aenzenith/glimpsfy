@@ -1,7 +1,7 @@
 // The history window's logic without Vue: filters and queries, formatting, the virtual grid's
 // layout, Finder-like selection and the zoom of a thumbnail onto a match.
 
-import type { Entry, EntryId, EntryKind, HistoryItem, HistoryQuery, Moment, SortOrder, TextBox } from "../lib/api/history";
+import type { Entry, EntryId, EntryKind, HistoryItem, HistoryQuery, Moment, SearchScope, SortOrder, TextBox } from "../lib/api/history";
 import type { Language } from "../lib/i18n";
 import { can, platform } from "../lib/platform";
 
@@ -14,13 +14,14 @@ export const STATUS_FILTERS = ["uploaded", "pinned"] as const;
 
 const KIND_OF: Partial<Record<Filter, EntryKind>> = { screenshots: "screenshot", recordings: "recording", textCopies: "textCopy" };
 
-export function queryFor(filter: Filter, sort: SortOrder, offset: number, limit: number): HistoryQuery {
+export function queryFor(filter: Filter, sort: SortOrder, offset: number, limit: number, scope: SearchScope = "all"): HistoryQuery {
   const kind = KIND_OF[filter];
   return {
     kinds: kind ? [kind] : [],
     uploaded: filter === "uploaded" ? true : null,
     pinned: filter === "pinned" ? true : null,
     app: filter.startsWith("app:") ? filter.slice(4) : null,
+    scope,
     sort,
     offset,
     limit,

@@ -94,6 +94,8 @@ pub mod events {
         Removed {
             ids: Vec<EntryId>,
         },
+        /// What is said and shown in recordings left the search; every entry's counts are gone.
+        IndexForgotten,
     }
 }
 
@@ -155,6 +157,7 @@ fn changed(app: &AppHandle, change: HistoryChanged) {
     // transcript goes with it and no text of it stays on disk.
     if let HistoryChanged::Removed { ids } = &change {
         crate::recording::transcript::forget_entries(app, ids);
+        crate::recording::screen_text::forget(app, ids);
     }
     let _ = app.emit(events::CHANGED, change);
 }
@@ -167,6 +170,25 @@ pub fn speech_read(app: &AppHandle, id: &EntryId, said: Option<&[Segment]>) {
         // Its entry was deleted meanwhile, and its sentences with it.
         Err(HistoryError::NotFound(_)) => {}
         Err(error) => trace::log(format!("[glimpsfy] history: the speech of {id} was not indexed: {error}")),
+    }
+}
+
+/// Records the text that stood on a recording's screen for the search, and tells the pages.
+pub fn screen_text_read(app: &AppHandle, id: &EntryId, shown: &[Segment]) {
+    set_screen_text(app, id, Some(shown));
+}
+
+/// Forgets that text, because the recording's file is another one now.
+pub fn screen_text_forgotten(app: &AppHandle, id: &EntryId) {
+    set_screen_text(app, id, None);
+}
+
+fn set_screen_text(app: &AppHandle, id: &EntryId, shown: Option<&[Segment]>) {
+    let Ok(store) = store(app) else { return };
+    match store.set_screen_text(id, shown) {
+        Ok(entry) => changed(app, HistoryChanged::Updated { entry: light(entry) }),
+        Err(HistoryError::NotFound(_)) => {}
+        Err(error) => trace::log(format!("[glimpsfy] history: the on-screen text of {id} was not indexed: {error}")),
     }
 }
 
@@ -1288,9 +1310,27 @@ fn read_text(app: &AppHandle, store: &HistoryStore, job: &glimpsfy_history::Text
     }
 }
 
-/// Reads an image file with the engine and languages of Settings › Text recognition.
+/// Reads a picture with the engine and languages of Settings › Text recognition.
+pub fn recognize_frame(
+    app: &AppHandle,
+    frame: glimpsfy_capture::Frame,
+) -> Result<glimpsfy_ocr::OcrResult, glimpsfy_ocr::OcrError> {
+    use glimpsfy_ocr::{EngineId, LanguageTag, OcrRequest};
+    let settings = app.state::<AppState>().settings.get().ocr;
+    let engine = match settings.engine {
+        crate::settings::OcrEngineChoice::PpOcr => glimpsfy_ocr::engine(EngineId::PpOcr)?,
+        crate::settings::OcrEngineChoice::System => glimpsfy_ocr::default_engine(),
+    };
+    let mut request = OcrRequest::new(Arc::new(frame));
+    request.languages = settings.languages.iter().map(|l| LanguageTag(l.clone())).collect();
+    request.detect_language = settings.detect_language;
+    request.keep_line_breaks = true;
+    glimpsfy_ocr::recognize(engine.as_ref(), &request)
+}
+
+/// Reads an image file as [`recognize_frame`] does.
 fn recognize(app: &AppHandle, path: &Path) -> Result<(String, RecognizedText), TextFailure> {
-    use glimpsfy_ocr::{EngineId, LanguageTag, OcrError, OcrRequest};
+    use glimpsfy_ocr::OcrError;
 
     let classify = |error: OcrError| match error {
         OcrError::NotImplemented(_)
@@ -1304,17 +1344,8 @@ fn recognize(app: &AppHandle, path: &Path) -> Result<(String, RecognizedText), T
         OcrError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound => TextFailure::Unreadable(error.to_string()),
         other => TextFailure::Failed(other.to_string()),
     };
-    let settings = app.state::<AppState>().settings.get().ocr;
-    let engine = match settings.engine {
-        crate::settings::OcrEngineChoice::PpOcr => glimpsfy_ocr::engine(EngineId::PpOcr).map_err(classify)?,
-        crate::settings::OcrEngineChoice::System => glimpsfy_ocr::default_engine(),
-    };
     let frame = glimpsfy_ocr::load_image(path).map_err(classify)?;
-    let mut request = OcrRequest::new(Arc::new(frame));
-    request.languages = settings.languages.iter().map(|l| LanguageTag(l.clone())).collect();
-    request.detect_language = settings.detect_language;
-    request.keep_line_breaks = true;
-    let result = glimpsfy_ocr::recognize(engine.as_ref(), &request).map_err(classify)?;
+    let result = recognize_frame(app, frame).map_err(classify)?;
     let bounds = |b: &glimpsfy_ocr::Bounds| TextBox { x: b.x, y: b.y, width: b.width, height: b.height };
     let lines = result
         .lines
@@ -1359,6 +1390,24 @@ pub async fn history_get(app: AppHandle, entry_id: EntryId) -> CommandResult<Ent
 #[tauri::command]
 pub async fn history_speech(app: AppHandle, entry_id: EntryId) -> CommandResult<Vec<Segment>> {
     with_store(&app, move |store| store.speech(&entry_id)).await
+}
+
+/// The lines that stood on a recording's screen, each with its span, in the order they came up.
+#[tauri::command]
+pub async fn history_screen_text(app: AppHandle, entry_id: EntryId) -> CommandResult<Vec<Segment>> {
+    with_store(&app, move |store| store.screen_text(&entry_id)).await
+}
+
+/// Takes what is said and shown in recordings out of the search. The recordings and the saved
+/// transcripts stay; the pages read the list again.
+#[tauri::command]
+pub async fn history_forget_index(app: AppHandle) -> CommandResult<()> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::recording::screen_text::forget_index(&handle))
+        .await
+        .map_err(|error| CommandError::internal(error.to_string()))??;
+    changed(&app, HistoryChanged::IndexForgotten);
+    Ok(())
 }
 
 /// Searches names, window titles, apps, recognised text and speech, folded for case, accents and

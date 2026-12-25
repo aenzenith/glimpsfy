@@ -220,6 +220,7 @@ pub fn run() {
                 // A transcription is cancelled first, a restart included: its model has to leave
                 // the GPU before the process ends.
                 recording::transcript::end_for_exit(app);
+                recording::screen_text::end_for_exit(app);
                 if *code != Some(tauri::RESTART_EXIT_CODE) && recording::hold_exit(app) {
                     api.prevent_exit();
                 }

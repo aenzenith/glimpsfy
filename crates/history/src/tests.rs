@@ -521,6 +521,12 @@ fn every_older_schema_migrates_without_losing_rows() {
         }
         // The fixture's recognised text is still found, through the rebuilt index if need be.
         assert!(store.search("ışık", &HistoryQuery::default()).unwrap().total >= 1, "{}", fixture.display());
+        // So is what was said, from the first schema that knew it.
+        if fixture.file_name().unwrap().to_string_lossy().as_ref() >= "schema-v4" {
+            let found = store.search("iade", &HistoryQuery::default()).unwrap();
+            let moments = &found.items[0].text_match.as_ref().unwrap().moments;
+            assert!(moments.len() >= 2, "{}", fixture.display());
+        }
     }
 }
 
@@ -558,7 +564,15 @@ fn said() -> Vec<Segment> {
     .collect()
 }
 
-/// What was said in a recording leaves the search with the recording, with its text and with its
+/// What stood on a recording's screen.
+fn shown() -> Vec<Segment> {
+    [(6_000, "İade politikası, sürüm 3"), (7_000, "Siparişler")]
+        .into_iter()
+        .map(|(start_ms, text)| Segment { start_ms, end_ms: start_ms + 3_000, text: text.into() })
+        .collect()
+}
+
+/// What was said and shown in a recording leaves the search with the recording, with its text and with its
 /// file, and no sentence of it stays in the database.
 #[test]
 fn speech_is_found_by_its_moments_and_leaves_nothing_behind() {
@@ -573,7 +587,8 @@ fn speech_is_found_by_its_moments_and_leaves_nothing_behind() {
     let find = |text: &str| f.store.search(text, &HistoryQuery::default()).unwrap();
     let rows = || -> i64 {
         let conn = Connection::open(f.store.paths().database()).unwrap();
-        conn.query_row("SELECT count(*) FROM segments", [], |r| r.get(0)).unwrap()
+        conn.query_row("SELECT (SELECT count(*) FROM segments) + (SELECT count(*) FROM screen_texts)", [], |r| r.get(0))
+            .unwrap()
     };
     let deleted = add("Silinen");
     assert_eq!(deleted.speech_count, Some(3));
@@ -587,6 +602,20 @@ fn speech_is_found_by_its_moments_and_leaves_nothing_behind() {
     assert_eq!(found.snippet, said()[2].text);
     assert_eq!(find("iade fatura").total, 0);
 
+    // What is shown is found next to what is said, and each scope finds its own only.
+    let only = |scope| f.store.search("iade", &HistoryQuery { scope, ..HistoryQuery::default() }).unwrap();
+    assert_eq!((only(SearchScope::Speech).total, only(SearchScope::Screen).total), (1, 0));
+    f.store.set_screen_text(&deleted.id, Some(&shown())).unwrap();
+    let both = find("iade").items[0].text_match.clone().unwrap();
+    assert_eq!(
+        both.moments.iter().map(|m| (m.start_ms, m.kind)).collect::<Vec<_>>(),
+        [(4_000, MomentKind::Speech), (6_000, MomentKind::Screen), (9_000, MomentKind::Speech)]
+    );
+    assert_eq!(both.moment_count, 3);
+    let screen = only(SearchScope::Screen).items[0].text_match.clone().unwrap();
+    assert_eq!((screen.moments.len(), screen.snippet), (1, shown()[0].text.clone()));
+    assert_eq!(find("siparis").total, 1);
+
     f.store
         .delete(&[deleted.id], &DeleteOptions::default(), &Hosts { host: Host::Deletes, calls: Mutex::new(Vec::new()) })
         .unwrap();
@@ -595,12 +624,23 @@ fn speech_is_found_by_its_moments_and_leaves_nothing_behind() {
     let forgotten = add("Unutulan");
     f.store.set_speech(&forgotten.id, None).unwrap();
     let replaced = add("Kırpılan");
+    f.store.set_screen_text(&replaced.id, Some(&shown())).unwrap();
     let size = PixelSize { width: 10, height: 10 };
     let replaced = f.store.set_recording_file(&replaced.id, Path::new("/nowhere/new.mp4"), 900, size, 5).unwrap();
-    assert_eq!((rows(), find("iade").total, replaced.speech_count), (0, 0, None));
-    assert_eq!(f.store.unread_speech().unwrap().len(), 2);
+    assert_eq!((rows(), find("iade").total, replaced.speech_count, replaced.screen_count), (0, 0, None, None));
+    assert_eq!((f.store.unread_speech().unwrap().len(), f.store.unread_screens().unwrap().len()), (2, 2));
 
-    add("Eski");
+    // Deleting the search index keeps the recordings and leaves none of their text.
+    let kept = add("Dizini silinen");
+    f.store.set_screen_text(&kept.id, Some(&shown())).unwrap();
+    assert!(!f.store.older_texts_taken().unwrap());
+    f.store.forget_moments().unwrap();
+    assert_eq!((rows(), find("iade").total, find("siparis").total), (0, 0, 0));
+    assert!(f.store.older_texts_taken().unwrap());
+    assert_eq!(f.store.get(&kept.id).unwrap().speech_count, None);
+
+    let old = add("Eski");
+    f.store.set_screen_text(&old.id, Some(&shown())).unwrap();
     let cleared = f.store.clear(&[]).unwrap();
     assert!(!cleared.removed().is_empty());
     assert_eq!((rows(), find("iade").total), (0, 0));
@@ -655,6 +695,7 @@ fn write_schema_fixture() {
     recording.saved_path = Some("/Users/someone/Movies/Glimpsfy/checkout.mp4".into());
     let recording = store.add(recording, OwnFile::None).unwrap();
     store.set_speech(&recording.id, Some(&said())).unwrap();
+    store.set_screen_text(&recording.id, Some(&shown())).unwrap();
 
     let mut text = screenshot("Text from INV-2026-0412.pdf", NOW - 2 * DAY);
     text.kind = Some(EntryKind::TextCopy);

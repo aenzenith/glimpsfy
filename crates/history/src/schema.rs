@@ -220,6 +220,54 @@ const MIGRATIONS: &[&str] = &[
         DELETE FROM segments WHERE entry_id = old.id;
     END;
     "#,
+    // ----------------------------------------------------------------------------------- 5
+    // What is written on the screen in a recording, built as the speech is: `shown` joins the
+    // search index, `screen_texts` holds each line with the span it stood on the screen, and
+    // `screen_count` is NULL until the recording's pictures were read.
+    r#"
+    ALTER TABLE entries ADD COLUMN shown TEXT;
+    ALTER TABLE entries ADD COLUMN screen_count INTEGER;
+    CREATE TABLE screen_texts (
+        entry_id TEXT NOT NULL,
+        idx INTEGER NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        folded TEXT NOT NULL,
+        PRIMARY KEY (entry_id, idx)
+    ) WITHOUT ROWID;
+    DROP TRIGGER entries_fts_insert;
+    DROP TRIGGER entries_fts_update;
+    DROP TRIGGER entries_fts_delete;
+    DROP TABLE entries_fts;
+    CREATE VIRTUAL TABLE entries_fts USING fts5 (
+        name, window_title, app_name, text, spoken, shown,
+        tokenize = 'unicode61 remove_diacritics 0',
+        prefix = '2 3'
+    );
+    INSERT INTO entries_fts (rowid, name, window_title, app_name, text, spoken, shown)
+    SELECT seq, history_fold(name), history_fold(window_title), history_fold(app_name), history_fold(text),
+        history_fold(spoken), NULL
+    FROM entries;
+    CREATE TRIGGER entries_fts_insert AFTER INSERT ON entries BEGIN
+        INSERT INTO entries_fts (rowid, name, window_title, app_name, text, spoken, shown)
+        VALUES (new.seq, history_fold(new.name), history_fold(new.window_title), history_fold(new.app_name),
+                history_fold(new.text), history_fold(new.spoken), history_fold(new.shown));
+    END;
+    CREATE TRIGGER entries_fts_update
+    AFTER UPDATE OF name, window_title, app_name, text, spoken, shown ON entries BEGIN
+        UPDATE entries_fts SET name = history_fold(new.name), window_title = history_fold(new.window_title),
+            app_name = history_fold(new.app_name), text = history_fold(new.text), spoken = history_fold(new.spoken),
+            shown = history_fold(new.shown)
+        WHERE rowid = new.seq;
+    END;
+    -- Whatever deletes an entry deletes its sentences and lines in the same transaction.
+    CREATE TRIGGER entries_fts_delete AFTER DELETE ON entries BEGIN
+        DELETE FROM entries_fts WHERE rowid = old.seq;
+        DELETE FROM segments WHERE entry_id = old.id;
+        DELETE FROM screen_texts WHERE entry_id = old.id;
+    END;
+    "#,
 ];
 
 /// The version this build writes.
@@ -271,11 +319,12 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     if folded_with != Some(FOLD_VERSION) {
         tx.execute_batch(
             "DELETE FROM entries_fts;
-             INSERT INTO entries_fts (rowid, name, window_title, app_name, text, spoken)
+             INSERT INTO entries_fts (rowid, name, window_title, app_name, text, spoken, shown)
              SELECT seq, history_fold(name), history_fold(window_title), history_fold(app_name), history_fold(text),
-                history_fold(spoken)
+                history_fold(spoken), history_fold(shown)
              FROM entries;
-             UPDATE segments SET folded = history_words(text);",
+             UPDATE segments SET folded = history_words(text);
+             UPDATE screen_texts SET folded = history_words(text);",
         )?;
         tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('fold_version', ?1)", params![FOLD_VERSION])?;
     }

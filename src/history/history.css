@@ -44,6 +44,9 @@
 .hv-day-title { font: var(--type-title); color: var(--win-text); }
 .hv-day-meta { font: var(--type-caption); color: var(--win-text-3); }
 .hv-day-count { margin-left: auto; font: var(--type-caption); color: var(--win-text-3); font-variant-numeric: tabular-nums; }
+/* where a search looks */
+.hv-scope { flex: none; display: flex; padding: 10px 16px 0; }
+
 .hv-results { display: flex; align-items: center; gap: 8px; height: 44px; box-sizing: border-box; padding: 14px 24px 10px; font: var(--type-caption); color: var(--win-text-2); white-space: nowrap; overflow: hidden; }
 .hv-results b { font: var(--type-title); color: var(--win-text); }
 .hv-results span { overflow: hidden; text-overflow: ellipsis; }

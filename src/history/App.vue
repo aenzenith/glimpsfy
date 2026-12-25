@@ -7,6 +7,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 
 import ConfirmDialog from "../components/ConfirmDialog.vue";
+import SegmentedControl from "../components/SegmentedControl.vue";
 import GIcon from "../components/GIcon.vue";
 import { keyLetter } from "../lib/key-letter";
 import { capture_start } from "../lib/api/capture";
@@ -27,6 +28,7 @@ import {
   history_search,
   history_series_export,
   history_set_pinned,
+  history_screen_text,
   history_speech,
   history_usage,
   onHistoryChanged,
@@ -36,6 +38,7 @@ import {
   type EntryId,
   type Facets,
   type HistoryChanged,
+  type SearchScope,
   type HistoryItem,
   type HistoryPage,
   type HistoryUsage,
@@ -125,6 +128,8 @@ const searchSort = ref<SortOrder>("bestMatch");
 const zoom = ref(Math.min(280, Math.max(140, Number(remembered("zoom", "200")) || 200)));
 const panelOpen = ref(remembered("panel", "1") === "1");
 const searchText = ref("");
+/** Where the search looks; each new search starts with everything. */
+const scope = ref<SearchScope>("all");
 const query = ref("");
 
 const items = shallowRef<HistoryItem[]>([]);
@@ -306,7 +311,7 @@ function failed(error: unknown, what: string): void {
 let generation = 0;
 let paging = false;
 async function fetchPage(offset: number, limit: number): Promise<HistoryPage> {
-  const q = queryFor(filter.value, effectiveSort.value, offset, limit);
+  const q = queryFor(filter.value, effectiveSort.value, offset, limit, searching.value ? scope.value : "all");
   return searching.value ? history_search(query.value, q) : history_list(q);
 }
 
@@ -393,13 +398,21 @@ function reloadSoon(): void {
 }
 
 watch([filter, effectiveSort, query], () => void reload());
+watch(scope, () => {
+  matchIndex.value = 0;
+  openMoments.value = new Set();
+  if (searching.value) void reload();
+});
 let searchTimer = 0;
 watch(searchText, (text) => {
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(() => {
     const next = text.trim();
     if (next === query.value) return;
-    if (!next) searchSort.value = "bestMatch";
+    if (!next) {
+      searchSort.value = "bestMatch";
+      scope.value = "all";
+    }
     query.value = next;
     matchIndex.value = 0;
     openMoments.value = new Set();
@@ -408,6 +421,10 @@ watch(searchText, (text) => {
 
 function applyChange(change: HistoryChanged): void {
   refreshCounts();
+  if (change.kind === "indexForgotten") {
+    if (single.value) void loadFull(single.value.entry.id);
+    return reloadSoon();
+  }
   if (change.kind === "updated" && single.value?.entry.id === change.entry.id) void loadFull(change.entry.id);
   // Inserting or removing a row shifts every subsequent page's offset.
   if (paging) {
@@ -803,6 +820,12 @@ const act: Actions = {
 async function sentence(id: EntryId, i: number): Promise<string> {
   const m = byId.value.get(id)?.textMatch?.moments[i];
   if (!m) return "";
+  if (m.kind === "screen") {
+    // Many lines come up at once; the uncut one holds the words of the cut one.
+    const cut = m.text.replace(/^…|…$/g, "");
+    const lines = await history_screen_text(id).catch(() => []);
+    return lines.find((s) => s.startMs === m.startMs && s.text.includes(cut))?.text ?? m.text;
+  }
   const all = await history_speech(id).catch(() => []);
   return all.find((s) => s.startMs === m.startMs)?.text ?? m.text;
 }
@@ -1317,13 +1340,21 @@ const emptyKind = computed<"error" | "first" | "off" | "noResults" | "emptyFilte
 const speechGap = computed(() => {
   const { model, modelBytes, unread } = speech.value;
   const reaches = filter.value === "all" || filter.value === "recordings" || filter.value.startsWith("app:");
-  if (!searching.value || !reaches || !unread.left || !model || model === "unavailable") return null;
+  if (!searching.value || scope.value === "screen" || !reaches || !unread.left || !model || model === "unavailable") return null;
   if (unread.reading) return { kind: "reading" as const, text: unread.left === 1 ? t("history.speech.reading.one") : t("history.speech.reading.other", { n: unread.left }) };
   const text = unread.left === 1 ? t("history.speech.left.one") : t("history.speech.left.other", { n: unread.left });
   return model === "missing"
     ? { kind: "missing" as const, text: `${text}${language.value === "ja" || language.value === "zh-Hans" ? "" : " "}${t("history.speech.model", { size: formatBytes(modelBytes, language.value) })}` }
     : { kind: "ready" as const, text };
 });
+/** Under an empty search for on-screen text while none is read. */
+const screenOff = computed(() => searching.value && scope.value === "screen" && settings.value?.recording.searchScreenText === false);
+const scopes = computed(() => [
+  { value: "all" as SearchScope, label: t("history.scope.all") },
+  { value: "speech" as SearchScope, label: t("history.scope.speech") },
+  { value: "screen" as SearchScope, label: t("history.scope.screen") },
+]);
+const copyLabel = computed(() => (moment.value?.kind === "screen" ? t("history.moment.copyLine") : t("history.moment.copy")));
 const momentTime = computed(() => {
   const time = formatDuration(moment.value?.startMs);
   return language.value === "tr" ? fromTime(time) : time;
@@ -1516,6 +1547,10 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
         <button type="button" class="g-button" @click="turnOn">{{ t("history.off.turnOn") }}</button>
       </div>
 
+      <div v-if="searching && loaded" class="hv-scope">
+        <SegmentedControl v-model="scope" :label="t('history.scope.label')" :options="scopes" />
+      </div>
+
       <div class="hv-body">
         <!-- empty and error states -->
         <div v-if="emptyKind" class="hv-scroll">
@@ -1536,14 +1571,15 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
             v-else-if="emptyKind === 'noResults'"
             icon="search"
             :title="filter === 'all' ? t('history.empty.noResults.title', { query }) : t('history.empty.noResults.titleIn', { query, filter: filterLabel(filter) })"
-            :text="speechGap?.text ?? t('history.empty.noResults.text')"
+            :text="screenOff ? t('history.scope.screenOff') : (speechGap?.text ?? t('history.empty.noResults.text'))"
           >
+            <button v-if="screenOff" type="button" class="g-button" data-variant="primary" @click="act.speechSettings()">{{ t("history.speech.settings") }}</button>
             <button v-if="speechGap?.kind === 'ready'" type="button" class="g-button" data-variant="primary" @click="act.readSpeech(null)">
               {{ speech.unread.left === 1 ? t("history.speech.read.one") : t("history.speech.read.other") }}
             </button>
             <button v-else-if="speechGap?.kind === 'missing'" type="button" class="g-button" data-variant="primary" @click="act.speechSettings()">{{ t("history.speech.settings") }}</button>
             <button v-else-if="speechGap" type="button" class="g-button" @click="act.stopSpeech()">{{ t("history.speech.stop") }}</button>
-            <button v-if="filter !== 'all'" type="button" class="g-button" :data-variant="speechGap ? undefined : 'primary'" @click="filter = 'all'">{{ t("history.empty.noResults.widen") }}</button>
+            <button v-if="filter !== 'all'" type="button" class="g-button" :data-variant="speechGap || screenOff ? undefined : 'primary'" @click="filter = 'all'">{{ t("history.empty.noResults.widen") }}</button>
             <button type="button" class="g-button" @click="searchText = ''">{{ t("history.toolbar.clearSearch") }}</button>
           </EmptyState>
           <EmptyState v-else icon="grid" :title="t('history.empty.filter.title', { filter: filterLabel(filter) })" :text="emptyFilterText">
@@ -1552,7 +1588,7 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
         </div>
 
         <template v-else>
-          <Feed v-if="view === 'grid'" ref="feed" :items="items" :total="total" :zoom="narrow ? Math.min(zoom, 180) : zoom" :grouped="grouped" :results="searching ? query : null" :found="found" :extra-bottom="multi ? 44 : 0" />
+          <Feed v-if="view === 'grid'" ref="feed" :items="items" :total="total" :zoom="narrow ? Math.min(zoom, 180) : zoom" :grouped="grouped" :results="searching ? query : null" :scope="scope" :found="found" :extra-bottom="multi ? 44 : 0" />
           <ListView v-else ref="list" :items="items" :sort="effectiveSort" :extra-bottom="multi ? 44 : 0" @sort="setSort" />
         </template>
 
@@ -1633,7 +1669,7 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
       <!-- the chosen moment -->
       <footer v-if="moment && single && !emptyKind" class="g-statusbar hv-momentbar">
         <span v-if="!narrow">{{ t("history.moment.hint", { next: chord("⌘G"), open: "↩" }) }}</span>
-        <button type="button" class="g-button" :data-tip="t('history.moment.copy')" data-key="⇧⌘C" @click="copySentence">{{ t("history.moment.copy") }}</button>
+        <button type="button" class="g-button" :data-tip="copyLabel" data-key="⇧⌘C" @click="copySentence">{{ copyLabel }}</button>
         <button type="button" class="g-button" data-variant="primary" :data-tip="t('history.moment.openTip')" data-key="↩" @click="act.openMoment(single.entry.id, matchIndex)">
           {{ t("history.moment.openAt", { time: momentTime }) }}
         </button>

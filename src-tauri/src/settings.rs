@@ -833,6 +833,10 @@ pub struct Recording {
     /// Whether the trim window's Save moves the recording to the Trash and puts the saved MP4
     /// in its place (the "Delete the original" box, which keeps its last state).
     pub replace_original: bool,
+    /// Whether the text on the screen in new recordings is read for the history's search.
+    pub search_screen_text: bool,
+    /// Whether the user has read, once, what turning that on puts into the index.
+    pub screen_text_agreed: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -869,6 +873,8 @@ impl Default for Recording {
             silence_threshold_ms: 1000,
             silence_shorten: true,
             replace_original: false,
+            search_screen_text: false,
+            screen_text_agreed: false,
             extra: Map::new(),
         }
     }

@@ -100,6 +100,8 @@ export type Entry = {
   previous: EntryId | null;
   /** How many sentences of a recording the search knows; `null` until its speech was read. */
   speechCount: number | null;
+  /** How many lines of on-screen text of a recording the search knows; `null` until it was read. */
+  screenCount: number | null;
 };
 
 /** The name an entry shows. The core stores no made-up words ("Text from Safari", "Capture"), so
@@ -115,12 +117,16 @@ export function entryName(entry: Pick<Entry, "name" | "kind" | "source">): strin
 
 export type SortOrder = "newest" | "oldest" | "name" | "size" | "bestMatch";
 
+/** Where a search looks: everything, or only what is said or shown in recordings. */
+export type SearchScope = "all" | "speech" | "screen";
+
 export type HistoryQuery = {
   /** An empty list lets every kind through. */
   kinds: EntryKind[];
   uploaded: boolean | null;
   pinned: boolean | null;
   app: string | null;
+  scope: SearchScope;
   sort: SortOrder;
   offset: number;
   limit: number;
@@ -131,6 +137,7 @@ export const DEFAULT_HISTORY_QUERY: HistoryQuery = {
   uploaded: null,
   pinned: null,
   app: null,
+  scope: "all",
   sort: "newest",
   offset: 0,
   limit: 100,
@@ -151,18 +158,18 @@ export type TextMatch = {
   /** The box in the quoted line, which a card zooms onto. */
   best: number | null;
   imageSize: PixelSize | null;
-  /** The sentences of a recording that hold a searched word, in the order they are said; past 200
-   * those with the most words stay. */
+  /** The sentences and on-screen lines of a recording that hold a searched word, in the order of
+   * their times; past 200 those with the most words stay. */
   moments: Moment[];
-  /** How many such sentences there are. */
+  /** How many such sentences and lines there are. */
   momentCount: number;
 };
 
-/** A sentence said in a recording, in milliseconds of it. */
+/** A sentence said in a recording, or a line that stood on its screen, in milliseconds of it. */
 export type Segment = { startMs: number; endMs: number; text: string };
 
-/** A sentence a search found, cut around its first match; `words` counts the search's words in it. */
-export type Moment = Segment & { highlights: TextRange[]; words: number };
+/** A sentence or a line a search found, cut around its first match; `words` counts the search's words in it. */
+export type Moment = Segment & { kind: "speech" | "screen"; highlights: TextRange[]; words: number };
 
 export type HistoryItem = {
   entry: Entry;
@@ -239,7 +246,9 @@ export type HistoryUsage = {
 export type HistoryChanged =
   | { kind: "added"; entry: Entry }
   | { kind: "updated"; entry: Entry }
-  | { kind: "removed"; ids: EntryId[] };
+  | { kind: "removed"; ids: EntryId[] }
+  /** What is said and shown in recordings left the search. */
+  | { kind: "indexForgotten" };
 
 export const HISTORY_CHANGED = "history://changed";
 
@@ -287,6 +296,17 @@ export function history_get(entryId: EntryId): Promise<Entry> {
 /** What is said in a recording, sentence by sentence; empty until its speech was read. */
 export function history_speech(entryId: EntryId): Promise<Segment[]> {
   return call("history_speech", { entryId });
+}
+
+/** The lines that stood on a recording's screen; empty until its pictures were read. */
+export function history_screen_text(entryId: EntryId): Promise<Segment[]> {
+  return call("history_screen_text", { entryId });
+}
+
+/** Takes what is said and shown in recordings out of the search; the recordings and their
+ * transcripts stay. */
+export function history_forget_index(): Promise<void> {
+  return call("history_forget_index");
 }
 
 export function history_search(text: string, query: HistoryQuery): Promise<HistoryPage> {
