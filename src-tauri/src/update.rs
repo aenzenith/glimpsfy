@@ -29,6 +29,9 @@ pub const UPDATE_CHANGED: &str = "update://changed";
 
 /// How often a new version is asked for while the app runs.
 const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often it looks whether a check is due: one that got no answer (the app started at login,
+/// before the network) is asked again this soon.
+const LOOK: Duration = Duration::from_secs(60 * 60);
 /// The first ask waits until the app has settled.
 const FIRST: Duration = Duration::from_secs(20);
 /// A download's progress reaches the pages at most this often.
@@ -212,13 +215,20 @@ impl Update {
                     .try_state::<AppState>()
                     .is_some_and(|state| state.settings.read(|s| s.general.check_for_updates));
                 if allowed && network::online(&app, Traffic::UpdateCheck) {
-                    if let Some(update) = app.try_state::<Update>() {
+                    if let Some(update) = app.try_state::<Update>().filter(|update| update.is_due()) {
                         let _ = update.check(&app);
                     }
                 }
-                thread::sleep(EVERY);
+                thread::sleep(LOOK);
             }
         });
+    }
+
+    /// Whether the last answer is a day old, never came or its download failed.
+    fn is_due(&self) -> bool {
+        let view = lock(&self.view);
+        let every = EVERY.as_millis() as u64;
+        view.status == "failed" || view.offline || view.checked_at.is_none_or(|at| now_ms().saturating_sub(at) >= every)
     }
 
     /// Asks for a new version now and downloads one that is there. The answer arrives as
