@@ -38,6 +38,7 @@ import {
 import { language, t, tp, type Key } from "../lib/i18n";
 import { commandHeld } from "../lib/keys";
 import { keyLetter } from "../lib/key-letter";
+import { modelsMissing } from "../ocr/models";
 import { cropped, decode, raw } from "./pixels";
 import RetakeView, { type Mark } from "./RetakeView.vue";
 
@@ -147,6 +148,9 @@ function reset(): void {
   removed.value = new Set();
   selected.value = null;
   placing.value = null;
+  // An area dragged on one capture means nothing on the next, which may be smaller.
+  dragFrom = null;
+  drag.value = null;
 }
 
 // ------------------------------------------------------------------------- finding the window
@@ -259,8 +263,20 @@ async function read(place: RetakeArea): Promise<void> {
     if (before.document.objects.length === 0) return await openInEditor();
     // Both images are read now and without their drawings: the history's own text was read from
     // the image with the drawings in it.
-    const [was, is] = await Promise.all([words(before.source), words(source)]);
+    let read: [Word[], Word[]];
+    try {
+      read = await Promise.all([words(before.source), words(source)]);
+    } catch (error) {
+      // A missing model or language is a `not_found` too, and it is not the image that is gone.
+      const noModels = await modelsMissing(error);
+      if (mine !== run) return;
+      console.warn("[glimpsfy] retake", error);
+      failure.value = noModels ? t("ocr.modelsMissing") : t("error.other");
+      step.value = "failed";
+      return;
+    }
     if (mine !== run) return;
+    const [was, is] = read;
     const reading = (image: ImageSource, list: Word[], scale: number): Reading => ({ words: list, width: image.pixels.width, height: image.pixels.height, scale });
     rows.value = carry(before.document, reading(before.source, was, before.document.scale), reading(source, is, taken.facts.scale), textSize);
     if (placedCount.value * 2 < rows.value.length) step.value = "different";
