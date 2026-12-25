@@ -115,7 +115,9 @@ const SHADOW_BELOW = 44;
 /** How many characters of a file name or a link a one-row toast shows before it cuts the middle. */
 const NAME_CHARS = 25;
 /** The same beside the four buttons of a saved capture. */
-const NAME_CHARS_TIGHT = 16;
+const NAME_CHARS_TIGHT = 15;
+/** And beside the shelf's button in words. */
+const NAME_CHARS_SHELF = 13;
 /** How many characters of a copied path fit the toast's row in its mono face (the path toast has
  * only the close button beside it). */
 const PATH_CHARS = 27;
@@ -1312,10 +1314,36 @@ function middlePath(path: string, max = PATH_CHARS): string {
 
 // ----------------------------------------------------------------------------------- actions
 
-type Action = { key: string; label: string; icon?: string; primary?: boolean; run: () => void };
+type Action = { key: string; label: string; icon?: string; primary?: boolean; written?: boolean; run: () => void };
 
 function reveal(path: string): void {
   output_reveal(path).catch((error) => console.warn("output_reveal", error));
+}
+
+/** What a toast as wide as the stack leaves its text and its buttons, in points: without the
+ * thumbnail, the gaps and the padding. */
+const WIDE_ROOM = CARD_WIDTH - 77;
+const pen = document.createElement("canvas").getContext("2d");
+function textWidth(text: string, type: string): number {
+  if (!pen) return Infinity;
+  pen.font = getComputedStyle(document.documentElement).getPropertyValue(type).trim();
+  return pen.measureText(text).width;
+}
+/** Whether the shelf's button stands on the row in words, on a toast as wide as the stack. A
+ * language whose words would cut the toast's own text keeps the icon. */
+function shelfWritten(item: Item): boolean {
+  const toast = item.capture;
+  if (!toast || (toast.kind !== "copied" && toast.kind !== "saved") || toast.captureId == null) return false;
+  const icons = toast.kind === "saved" && toast.path ? 3 : 2;
+  const button = textWidth(t("shelf.toast.add"), "--type-label") + 22;
+  // The name is set in the mono font, whose letters are 6.95 points wide.
+  const body = toast.retake
+    ? textWidth(t("retake.toast.savedBody"), "--type-body")
+    : toast.kind === "copied"
+      ? textWidth(meta(toast), "--type-body")
+      : NAME_CHARS_SHELF * 6.95;
+  const text = Math.max(textWidth(title(item), "--type-title"), body);
+  return text + button + icons * 30 <= WIDE_ROOM;
 }
 
 /** The icon buttons on a toast's row, the close button last; their names show in their tips. */
@@ -1324,7 +1352,7 @@ function icons(item: Item): Action[] {
   const toast = item.capture;
   if (toast) {
     if ((toast.kind === "copied" || toast.kind === "saved") && toast.captureId != null) {
-      list.push({ key: "shelf", icon: "plus", label: t("shelf.toast.add"), run: () => addToShelf(item) });
+      list.push({ key: "shelf", icon: "plus", label: t("shelf.toast.add"), written: shelfWritten(item), run: () => addToShelf(item) });
       if (can("sendToApp")) list.push({ key: "send", icon: "send", label: t("send.send"), run: () => void openSend(item) });
       else list.push({ key: "path", icon: "path", label: t("send.copyPath"), run: () => copyPathOf(item) });
     }
@@ -1532,6 +1560,7 @@ onUnmounted(() => {
       :data-key="item.key"
       :role="status(item) === 'warn' ? 'alert' : 'status'"
       :data-tall="tall(item) || undefined"
+      :data-wide="shelfWritten(item) || undefined"
     >
       <div class="g-toast-thumb" :data-alpha="item.capture?.kind === 'subjectCopied' || undefined">
         <img v-if="thumbOf(item)" :src="thumbOf(item)!" alt="" draggable="false" />
@@ -1553,7 +1582,7 @@ onUnmounted(() => {
           <template v-if="item.capture.kind === 'saved' || item.capture.kind === 'diskFull'">
             <div v-if="item.capture.retake" class="g-toast-body" :title="item.capture.path ?? undefined">{{ t("retake.toast.savedBody") }}</div>
             <div v-else class="g-toast-body" data-kind="mono" :title="item.capture.path ?? undefined">
-              {{ middle(fileName(item.capture.path), item.capture.captureId == null ? NAME_CHARS : NAME_CHARS_TIGHT) }}
+              {{ middle(fileName(item.capture.path), item.capture.captureId == null ? NAME_CHARS : shelfWritten(item) ? NAME_CHARS_SHELF : NAME_CHARS_TIGHT) }}
             </div>
             <div v-if="item.capture.kind === 'diskFull'" class="g-toast-body" data-kind="wrap">
               {{ t("toast.diskFullSaved", { folder: item.capture.folder ?? "" }) }}
@@ -1621,11 +1650,14 @@ onUnmounted(() => {
 
       <div class="g-toast-actions">
         <!-- The tips open to the left: the window leaves no room above or below the stack. -->
-        <TipWrap v-for="action in icons(item)" :key="action.key" :tip="action.label" side="left">
-          <button type="button" class="g-btn" data-size="small" :aria-label="action.label" @click="action.run">
-            <GIcon :name="action.icon!" :size="16" />
-          </button>
-        </TipWrap>
+        <template v-for="action in icons(item)" :key="action.key">
+          <button v-if="action.written" type="button" class="g-button" @click="action.run">{{ action.label }}</button>
+          <TipWrap v-else :tip="action.label" side="left">
+            <button type="button" class="g-btn" data-size="small" :aria-label="action.label" @click="action.run">
+              <GIcon :name="action.icon!" :size="16" />
+            </button>
+          </TipWrap>
+        </template>
       </div>
 
       <div v-if="foot(item).length" class="g-toast-foot">
@@ -1654,6 +1686,10 @@ onUnmounted(() => {
 .stack {
   position: absolute;
   width: max(var(--toast-w), 340px);
+}
+/* A toast with the shelf's button in words is as wide as the stack. */
+.g-toast[data-wide] {
+  width: 100%;
 }
 /* A lifted subject has no background, so its thumbnail sits on the checkerboard that stands for
    transparency, whole rather than cropped to the frame. */

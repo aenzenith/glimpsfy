@@ -212,6 +212,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         // the capture shelf
         shelf::shelf_state,
         shelf::shelf_image,
+        shelf::shelf_open,
         shelf::shelf_add,
         shelf::shelf_fit,
         shelf::shelf_collapse,

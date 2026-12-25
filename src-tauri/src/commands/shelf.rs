@@ -99,6 +99,16 @@ pub async fn shelf_image(id: u64) -> CommandResult<Response> {
     off_main(move || shelf::image(id)).await.map(Response::new)
 }
 
+/// Opens the shelf, even an empty one, which then takes in the captures that follow.
+#[tauri::command]
+pub async fn shelf_open(app: AppHandle) -> CommandResult<()> {
+    off_main(move || {
+        shelf::bring(&app);
+        Ok(())
+    })
+    .await
+}
+
 /// Puts the capture a toast reports on the shelf, and opens it.
 #[tauri::command]
 pub async fn shelf_add(app: AppHandle, capture_id: CaptureId) -> CommandResult<()> {

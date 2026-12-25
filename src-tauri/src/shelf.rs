@@ -607,6 +607,12 @@ pub fn prepare(app: &AppHandle) {
     let _ = window(app);
 }
 
+/// Opens the shelf from a menu, folded out and even when it is empty. Not on the main thread.
+pub fn bring(app: &AppHandle) {
+    state().collapsed = false;
+    open(app, None);
+}
+
 /// Opens the shelf on the display it was last left on, or on `display`. Not on the main thread.
 fn open(app: &AppHandle, display: Option<DisplayId>) {
     let kept = app.state::<AppState>().settings.get().output.shelf_display.map(DisplayId);

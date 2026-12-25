@@ -52,6 +52,8 @@ export type ShelfToast = {
 export const shelf_state = () => call<ShelfView>("shelf_state");
 /** The small picture of an image, as bytes. */
 export const shelf_image = (id: number) => call<ArrayBuffer>("shelf_image", { id });
+/** Opens the shelf, even an empty one, which then takes in the captures that follow. */
+export const shelf_open = () => call<void>("shelf_open");
 /** Puts the capture a toast reports on the shelf, and opens it. */
 export const shelf_add = (captureId: CaptureId) => call<void>("shelf_add", { captureId });
 /** The page measured its glass; the window takes that size. */
