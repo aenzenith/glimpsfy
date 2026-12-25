@@ -22,6 +22,13 @@ const EDGE: f64 = 1.5;
 /// first; the first one the area touches must hold all of it, because a part of the area that
 /// shows another window could not be captured again from this one.
 pub fn window_under(windows: &[WindowInfo], area: LogicalRect) -> Option<TakenFrom> {
+    let (window, rect) = holding(windows, area)?;
+    Some(taken(window, rect))
+}
+
+/// The window itself that holds `area` as [`window_under`] says, and the part of it, in points
+/// from its top-left corner.
+pub fn holding(windows: &[WindowInfo], area: LogicalRect) -> Option<(&WindowInfo, LogicalRect)> {
     if area.is_empty() {
         return None;
     }
@@ -33,18 +40,14 @@ pub fn window_under(windows: &[WindowInfo], area: LogicalRect) -> Option<TakenFr
         (area.height - 2.0 * EDGE).max(area.height / 2.0),
     );
     let window = windows.iter().filter(|w| is_pickable(w)).find(|w| w.bounds.intersection(&core).is_some())?;
-    let taken = within(window, area.relative_to(window.bounds.origin()))?;
-    Some(taken)
+    let rect = fits(&area.relative_to(window.bounds.origin()), window.bounds.width, window.bounds.height)?;
+    Some((window, rect))
 }
 
 /// All of `window`, captured on its own.
 pub fn whole_window(window: &WindowInfo) -> TakenFrom {
     let rect = LogicalRect::new(0.0, 0.0, window.bounds.width, window.bounds.height);
     TakenFrom { whole: true, ..taken(window, rect) }
-}
-
-fn within(window: &WindowInfo, rect: LogicalRect) -> Option<TakenFrom> {
-    fits(&rect, window.bounds.width, window.bounds.height).map(|rect| taken(window, rect))
 }
 
 /// `rect` cut to a window of `width × height`, when it lies in it but for the rounding.

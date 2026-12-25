@@ -1,0 +1,291 @@
+//! Live pins: a pin whose image follows a part of a window (`crate::live`), instead of the still
+//! every other pin shows. Owner: pins.
+//!
+//! - **Frames.** The core keeps the newest frame and tells the page that there is one
+//!   (`pin://live`); the page fetches it through `glimpsfy-frame://pin/<id>`, no larger than it
+//!   draws it, and asks for the next only after it drew the last. A slow page skips frames, and
+//!   nothing queues.
+//! - **The limit.** [`LIMIT`] pins may run at once. A paused one has no stream and does not
+//!   count, and neither does one whose window is closed.
+//! - **The end.** The view belongs to the pin: closing the pin drops it, which ends its stream.
+//!   The screen's lock ends the streams too, and quitting ends all of them.
+
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use glimpsfy_capture::{Frame, LogicalRect, PhysicalSize, PngEffort, WindowId};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
+
+use super::{label, pins};
+use crate::commands::capture::{CaptureMode, Selection};
+use crate::commands::error::{CommandError, CommandResult};
+use crate::live::system::{Rate, System};
+use crate::live::{LiveShot, LiveSource, LiveState, LiveView};
+use crate::windows::{Toast, ToastKind};
+use crate::{frames, retake, session, windows, AppState};
+
+/// Live pins that run at once.
+pub const LIMIT: usize = 4;
+/// A reselection whose overlay did not open within this time is forgotten, so a later capture
+/// does not turn into a live pin.
+const RESELECT_FOR: Duration = Duration::from_secs(5);
+
+/// To a live pin's page: what it shows changed. Payload: [`LivePin`].
+pub const CHANGED: &str = "pin://live";
+
+/// What `pin_open_live` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveOpening {
+    Opened,
+    /// The area does not lie in one window, so there is no window to follow.
+    ManyWindows,
+    /// [`LIMIT`] live pins run already.
+    Limit,
+}
+
+/// What a live pin's page draws.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePin {
+    /// Grows with every change, so a page drops a message that comes late.
+    pub version: u64,
+    /// Grows with every new picture; 0 while the still of the capture is all there is.
+    pub picture: u64,
+    pub state: LiveState,
+    /// Where the newest picture is fetched from.
+    pub url: String,
+    /// The share of the pinned part the window still covers, from its top-left corner: 1 and 1
+    /// unless the window became smaller.
+    pub width: f64,
+    pub height: f64,
+    /// The app whose window this is.
+    pub app: String,
+}
+
+/// The live half of a pin.
+pub(super) struct LivePart {
+    view: LiveView,
+    window: WindowId,
+    title: Option<String>,
+    app: String,
+    /// The size of the pinned part, in points.
+    part: LogicalRect,
+    token: String,
+}
+
+/// Held while a pin starts to run, so two at once cannot both take the last place.
+static STARTING: Mutex<()> = Mutex::new(());
+static RESELECT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+fn starting() -> MutexGuard<'static, ()> {
+    STARTING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Whether a pin in `state` counts toward [`LIMIT`]: it has a stream, or gets it back by itself.
+fn counts(state: LiveState) -> bool {
+    !matches!(state, LiveState::Paused | LiveState::Closed | LiveState::Denied | LiveState::Failed)
+}
+
+/// Whether the limit leaves no place for one more pin, `except` aside.
+fn full(except: Option<u64>) -> bool {
+    let pins = pins();
+    let running = pins
+        .iter()
+        .filter(|(id, _)| Some(**id) != except)
+        .filter(|(_, pin)| pin.live.as_ref().is_some_and(|live| counts(live.view.shot().state)));
+    running.count() >= LIMIT
+}
+
+/// Opens a live pin of `selection` in place. After a reselection it takes the old pin's place.
+pub fn open(app: &AppHandle, selection: &Selection) -> CommandResult<LiveOpening> {
+    if !crate::commands::windows::app_platform().capabilities.live_pin {
+        return Err(CommandError::not_implemented("live pins on this platform"));
+    }
+    let state = app.state::<AppState>();
+    let id = selection.capture_id;
+    let session = state.sessions.get(id).ok_or_else(|| CommandError::not_found(format!("capture #{}", id.0)))?;
+    let display = session
+        .display(selection.display_id)
+        .ok_or_else(|| CommandError::not_found(format!("display {}", selection.display_id.0)))?
+        .display
+        .frame;
+    let r = selection.rect;
+    let area = LogicalRect::new(display.x + r.x, display.y + r.y, r.width, r.height);
+    let Some((window, part)) = retake::holding(&session.all_windows, area) else {
+        return Ok(LiveOpening::ManyWindows);
+    };
+    let replaced = session.live_pin;
+    let _one = starting();
+    if full(replaced) {
+        return Ok(LiveOpening::Limit);
+    }
+
+    let (bytes, name, anchor, scale) = super::capture_image(app, selection)?;
+    let source = LiveSource { window: window.id, part, size: window.bounds.size() };
+    let (title, app_name) = (window.title.clone(), window.app_name.clone());
+    let backend = state.backend.clone();
+    let start = |pin: u64| {
+        let token = session::token();
+        let (to, sent_token, sent_app) = (app.clone(), token.clone(), app_name.clone());
+        let around = std::sync::Arc::new(System::new(app, Rate::LivePins));
+        let view = LiveView::start(backend, around, source, move |shot| {
+            let payload = describe(pin, &sent_token, &sent_app, part, shot);
+            let _ = to.emit_to(EventTarget::webview_window(label(pin)), CHANGED, payload);
+        })?;
+        Ok(LivePart { view, window: source.window, title, app: app_name.clone(), part, token })
+    };
+    super::open_image(app, bytes, name, anchor, scale, None, Some(start))?;
+    if let Some(old) = replaced {
+        super::close(app, old);
+    }
+    tell_indicator(app);
+    Ok(LiveOpening::Opened)
+}
+
+fn describe(pin: u64, token: &str, app: &str, part: LogicalRect, shot: &LiveShot) -> LivePin {
+    let share = |shown: f64, all: f64| if shown >= all - 1.0 { 1.0 } else { (shown / all).clamp(0.0, 1.0) };
+    LivePin {
+        version: shot.version,
+        picture: shot.picture,
+        state: shot.state,
+        url: frames::pin_url(pin, token),
+        width: share(shot.shown.width, part.width),
+        height: share(shot.shown.height, part.height),
+        app: app.to_string(),
+    }
+}
+
+/// macOS lights its recording indicator while a live pin runs; the first one says so.
+fn tell_indicator(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let state = app.state::<AppState>();
+        if state.settings.read(|s| s.general.live_pins.indicator_told) {
+            return;
+        }
+        if let Ok((saved, _)) = state.settings.update(|s| s.general.live_pins.indicator_told = true) {
+            let _ = app.emit(crate::events::SETTINGS_CHANGED, saved);
+        }
+        windows::toast(app, None, Toast::new(ToastKind::LivePinIndicator));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// What the pin shows now; `None` for a frozen pin.
+pub fn now(id: u64) -> CommandResult<Option<LivePin>> {
+    let pins = pins();
+    let pin = pins.get(&id).ok_or_else(|| CommandError::not_found(format!("pin #{id}")))?;
+    Ok(pin.live.as_ref().map(|l| describe(id, &l.token, &l.app, l.part, &l.view.shot())))
+}
+
+/// Pauses the pin or lets it go on; going on also tries a pin again that failed. `false` when
+/// the limit keeps it from going on.
+pub fn pause(app: &AppHandle, id: u64, paused: bool) -> CommandResult<bool> {
+    let _one = starting();
+    if !paused && full(Some(id)) {
+        windows::toast(app, None, Toast::new(ToastKind::LivePinLimit));
+        return Ok(false);
+    }
+    let pins = pins();
+    let live = pins.get(&id).and_then(|pin| pin.live.as_ref());
+    let live = live.ok_or_else(|| CommandError::not_found(format!("live pin #{id}")))?;
+    live.view.set_paused(paused);
+    if !paused {
+        live.view.again();
+    }
+    Ok(true)
+}
+
+/// Brings the pin's window forward. Blocks when the app hangs.
+pub fn go_to_source(app: &AppHandle, id: u64) -> CommandResult<bool> {
+    let (window, title) = {
+        let pins = pins();
+        let live = pins.get(&id).and_then(|pin| pin.live.as_ref());
+        let live = live.ok_or_else(|| CommandError::not_found(format!("live pin #{id}")))?;
+        (live.window, live.title.clone())
+    };
+    let presence = app.state::<AppState>().backend.window_presence(window)?;
+    let Some(presence) = presence else { return Ok(false) };
+    #[cfg(target_os = "macos")]
+    return Ok(crate::macos::raise::bring_forward(presence.pid, presence.bounds, title.as_deref()));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (presence, title);
+        Ok(crate::desktop::live::bring_forward(window))
+    }
+}
+
+/// Opens the overlay to choose the pin's part again.
+pub fn reselect(app: &AppHandle, id: u64) -> CommandResult<()> {
+    *RESELECT.lock().unwrap_or_else(|p| p.into_inner()) = Some((id, Instant::now()));
+    let started = session::start_now(app, CaptureMode::Area, Instant::now());
+    if started.is_err() {
+        take_reselect();
+    }
+    started
+}
+
+/// The pin the overlay opening now chooses the part of, once.
+pub fn take_reselect() -> Option<u64> {
+    let (id, at) = RESELECT.lock().unwrap_or_else(|p| p.into_inner()).take()?;
+    (at.elapsed() < RESELECT_FOR && pins().contains_key(&id)).then_some(id)
+}
+
+/// The newest frame as a BMP, about `width` pixels wide when it is much larger than that. A
+/// little too large is sent as it is, because the page scales better than it would cost here.
+pub fn frame_bmp(id: u64, token: &str, width: u32) -> Option<Vec<u8>> {
+    let frame = {
+        let pins = pins();
+        let live = pins.get(&id)?.live.as_ref().filter(|live| live.token == token)?;
+        live.view.shot().frame?
+    };
+    let size = frame.size;
+    if width >= 16 && f64::from(width) < f64::from(size.width) * 0.75 {
+        let height = (u64::from(size.height) * u64::from(width)).div_ceil(u64::from(size.width)) as u32;
+        return Some(frame.resized(PhysicalSize::new(width, height)).to_bmp());
+    }
+    Some(frame.to_bmp())
+}
+
+/// The frame a live pin shows now as a PNG, for Copy, Save and Edit; `None` while it shows the
+/// still it opened with.
+pub(super) fn still(live: &LivePart) -> CommandResult<Option<std::sync::Arc<Frame>>> {
+    let shot = live.view.shot();
+    if shot.frame.is_some() && shot.shown.is_empty() {
+        return Err(CommandError::not_found("nothing of the pinned part is left in its window"));
+    }
+    Ok(shot.frame)
+}
+
+/// Writes `frame` next to the pin's image, into a file of its own, so what the editor opened
+/// stays what it was.
+pub(super) fn write_still(folder: &std::path::Path, id: u64, frame: &Frame) -> CommandResult<std::path::PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let file = folder.join(format!("{id}-frame-{}.png", NEXT.fetch_add(1, Ordering::SeqCst)));
+    std::fs::File::create_new(&file)?.write_all(&frame.encode_png(PngEffort::Fast)?)?;
+    Ok(file)
+}
+
+/// Makes every view look at the lock and at its window now. Only macOS tells of the lock.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn look_all() {
+    for pin in pins().values() {
+        if let Some(live) = &pin.live {
+            live.view.look();
+        }
+    }
+}
+
+/// Ends every stream: the app quits.
+pub fn end_all() {
+    for pin in pins().values() {
+        if let Some(live) = &pin.live {
+            live.view.stop();
+        }
+    }
+}

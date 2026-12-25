@@ -102,6 +102,8 @@ pub enum AfterSelection {
     Agent,
     /// Hands the selection to `capture_start_scroll` (the scrolling capture mode).
     Scroll,
+    /// Hands the selection to `pin_open_live`: a live pin's part is chosen again.
+    LivePin,
 }
 
 /// To one overlay window with `capture://started`: what it shows.

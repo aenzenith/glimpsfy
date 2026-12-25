@@ -34,7 +34,11 @@ export type General = Extra & {
   savedSizes: unknown[];
   /** The last interval capture's plan, which the popover's form starts from. */
   interval: IntervalPlan;
+  livePins: LivePins;
 };
+
+/** How live pins refresh (`LivePins` in settings.rs): 5, 10 or 30 frames per second. */
+export type LivePins = { framesPerSecond: number; slowOnBattery: boolean; indicatorTold: boolean };
 
 export type IntervalTarget = "area" | "window" | "display";
 export type IntervalEnd = "frames" | "minutes" | "manual";

@@ -6,6 +6,11 @@
 //! `[{"id": 9001, "app": "Northwind", "title": "Keys", "bounds": [200, 200, 700, 480], "image": "keys.png"}]`.
 //! It is read again for every call, so a script moves, covers, changes or closes a window by
 //! writing it. The displays are the real ones, over a grey desktop.
+//!
+//! A window's `"state"` plays what a live view has to notice (`live.rs`): `"minimised"` and
+//! `"away"` (another Space) take it off the screen, `"blank"` and `"suspended"` make its stream
+//! send frames without a picture, `"broken"` ends its stream with an error, and `"denied"` takes
+//! the permission away. A window that left the list is closed.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,9 +19,10 @@ use std::thread;
 use std::time::Duration;
 
 use glimpsfy_capture::{
-    CaptureBackend, CaptureError, CaptureOptions, CaptureStream, ColorInfo, Display, DisplayId, Frame, LogicalRect,
-    PermissionState, PhysicalSize, PixelFormat, StreamConfig, StreamPixelFormat, StreamSink, StreamTarget, VideoBuffer,
-    VideoFrame, WindowCaptureOptions, WindowId, WindowInfo, WindowListOptions,
+    CaptureBackend, CaptureError, CaptureOptions, CaptureStream, ColorInfo, Display, DisplayId, Frame, LiveConfig,
+    LiveFrame, LiveSignal, LiveSink, LiveStream, LogicalRect, PermissionState, PhysicalSize, PixelFormat, StreamConfig,
+    StreamPixelFormat, StreamSink, StreamTarget, VideoBuffer, VideoFrame, WindowCaptureOptions, WindowId, WindowInfo,
+    WindowListOptions, WindowPresence,
 };
 use serde::Deserialize;
 
@@ -30,12 +36,29 @@ struct StageWindow {
     /// x, y, width and height in global points.
     bounds: [f64; 4],
     image: PathBuf,
+    #[serde(default)]
+    state: Option<WindowState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum WindowState {
+    Minimised,
+    Away,
+    Blank,
+    Suspended,
+    Broken,
+    Denied,
 }
 
 impl StageWindow {
     fn rect(&self) -> LogicalRect {
         let [x, y, w, h] = self.bounds;
         LogicalRect::new(x, y, w, h)
+    }
+
+    fn off_screen(&self) -> bool {
+        matches!(self.state, Some(WindowState::Minimised | WindowState::Away))
     }
 }
 
@@ -53,6 +76,11 @@ pub fn wrap(system: Arc<dyn CaptureBackend>) -> Arc<dyn CaptureBackend> {
 }
 
 impl Stage {
+    #[cfg(test)]
+    pub fn at(folder: PathBuf, system: Arc<dyn CaptureBackend>) -> Stage {
+        Stage { folder, system }
+    }
+
     fn list(&self) -> Result<Vec<StageWindow>> {
         let text = std::fs::read_to_string(self.folder.join("stage.json"))
             .map_err(|e| CaptureError::Backend(format!("stage.json: {e}")))?;
@@ -86,7 +114,7 @@ impl Stage {
         let scale = display.scale.0;
         let (w, h) = (display.pixel_size.width, display.pixel_size.height);
         let mut screen = bgra(w, h, scale, [96, 88, 84, 255].repeat((w * h) as usize));
-        for window in self.list()?.iter().rev() {
+        for window in self.list()?.iter().rev().filter(|w| !w.off_screen()) {
             let picture = self.window(window, scale)?;
             let at = window.rect().relative_to(display.frame.origin());
             let (left, top) = ((at.x * scale).round() as i64, (at.y * scale).round() as i64);
@@ -128,7 +156,7 @@ impl CaptureBackend for Stage {
     }
 
     fn windows(&self, _options: WindowListOptions) -> Result<Vec<WindowInfo>> {
-        let list = self.list()?.into_iter().enumerate();
+        let list = self.list()?.into_iter().filter(|w| !w.off_screen()).enumerate();
         Ok(list
             .map(|(i, w)| WindowInfo {
                 id: WindowId(w.id),
@@ -180,6 +208,93 @@ impl CaptureBackend for Stage {
             sink: Arc::from(sink),
             running: Arc::new(AtomicBool::new(false)),
         }))
+    }
+
+    fn open_live(&self, config: LiveConfig, sink: Arc<dyn LiveSink>) -> Result<Box<dyn LiveStream>> {
+        let stage = Arc::new(Stage { folder: self.folder.clone(), system: self.system.clone() });
+        Ok(Box::new(StageLive { stage, config, sink, running: Arc::new(AtomicBool::new(false)) }))
+    }
+
+    fn window_presence(&self, window: WindowId) -> Result<Option<WindowPresence>> {
+        Ok(self.list()?.iter().find(|w| w.id == window.0).map(|w| WindowPresence {
+            pid: 1,
+            bounds: w.rect(),
+            on_screen: !w.off_screen(),
+            minimised: w.off_screen().then_some(w.state == Some(WindowState::Minimised)),
+        }))
+    }
+}
+
+/// The stage's stream of a window: a frame when the picture changed, and the signals of the
+/// window's `state`.
+struct StageLive {
+    stage: Arc<Stage>,
+    config: LiveConfig,
+    sink: Arc<dyn LiveSink>,
+    running: Arc<AtomicBool>,
+}
+
+impl Stage {
+    /// What a live stream of `config` sends now; `None` when nothing changed since `last`.
+    fn live(&self, config: &LiveConfig, last: &mut Vec<u8>, sink: &dyn LiveSink) -> Result<()> {
+        let list = self.list()?;
+        let window = list.iter().find(|w| w.id == config.window.0);
+        let window = window.ok_or(CaptureError::WindowNotFound(config.window))?;
+        match window.state {
+            Some(WindowState::Minimised | WindowState::Away) => return Ok(()),
+            Some(WindowState::Blank) => sink.signal(LiveSignal::Blank),
+            Some(WindowState::Suspended) => sink.signal(LiveSignal::Suspended),
+            Some(WindowState::Broken) => return Err(CaptureError::Backend("the stage broke the stream".into())),
+            Some(WindowState::Denied) => return Err(CaptureError::PermissionDenied),
+            None => {
+                let whole = self.window(window, self.scale_at(window.rect()))?;
+                let size = window.rect().size();
+                let content = glimpsfy_capture::PhysicalRect::new(0, 0, whole.size.width, whole.size.height);
+                match glimpsfy_capture::live::part_in(config.part, size, content) {
+                    None => sink.signal(LiveSignal::Outside(size)),
+                    Some((pixels, shown)) => {
+                        let frame = whole.crop(pixels)?;
+                        if *last == frame.data {
+                            sink.signal(LiveSignal::Idle);
+                        } else {
+                            *last = frame.data.clone();
+                            sink.frame(LiveFrame { frame, window: size, shown });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl LiveStream for StageLive {
+    fn start(&mut self) -> Result<()> {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let (stage, config, sink, running) = (self.stage.clone(), self.config, self.sink.clone(), self.running.clone());
+        thread::spawn(move || {
+            let mut last = Vec::new();
+            while running.load(Ordering::SeqCst) {
+                if let Err(error) = stage.live(&config, &mut last, &*sink) {
+                    running.store(false, Ordering::SeqCst);
+                    return sink.failed(error);
+                }
+                thread::sleep(Duration::from_millis(1000 / u64::from(config.fps.clamp(1, 60))));
+            }
+        });
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Drop for StageLive {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

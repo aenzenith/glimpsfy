@@ -196,6 +196,8 @@ pub struct CaptureSession {
     /// The agent request whose area this capture lets the user select (`agents_take_selection`);
     /// closing it any other way denies the request.
     pub agent: Option<u64>,
+    /// The live pin whose part this capture chooses again (`pin_live_reselect`).
+    pub live_pin: Option<u64>,
 }
 
 pub struct SessionDisplay {
@@ -594,6 +596,7 @@ fn capture_frozen(
     let pointer_display = displays.iter().find(|d| d.frame.contains(pointer)).map(|d| d.id);
     let front = front_window(&all_windows);
     let agent = if mode == CaptureMode::Area && interval.is_none() { crate::agents::take_pick() } else { None };
+    let live_pin = crate::pins::live::take_reselect().filter(|_| mode == CaptureMode::Area && agent.is_none());
 
     let entries = frames
         .into_iter()
@@ -633,6 +636,7 @@ fn capture_frozen(
         after: match (&interval, agent) {
             (Some(_), _) => AfterSelection::Interval,
             (None, Some(_)) => AfterSelection::Agent,
+            (None, None) if live_pin.is_some() => AfterSelection::LivePin,
             (None, None) => after_for(mode, settings.general.after_selection),
         },
         all_windows,
@@ -647,6 +651,7 @@ fn capture_frozen(
         auto,
         interval,
         agent,
+        live_pin,
     })
 }
 

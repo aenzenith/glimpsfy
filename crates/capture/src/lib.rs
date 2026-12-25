@@ -12,6 +12,7 @@
 //! - [`window`] finishes a window capture (opaque body, square corners, border, background
 //!   fill) the same way on every platform.
 //! - [`backend`] is the trait for stills and permissions; [`stream`] is the recording side.
+//! - [`live`] is a window's own stream for a live view of a part of it (live pins, area watch).
 //! - [`stitch`] joins the frames of a scrolling area into one tall image (scrolling capture).
 //! - [`new_backend`] returns the backend of the platform the app was built for. macOS uses
 //!   ScreenCaptureKit; Windows uses GDI for stills and Windows.Graphics.Capture for windows and
@@ -24,6 +25,7 @@ pub mod encode;
 pub mod error;
 pub mod frame;
 pub mod geometry;
+pub mod live;
 pub mod resample;
 pub mod stitch;
 pub mod stream;
@@ -39,6 +41,7 @@ pub use frame::{ColorInfo, ColorSpace, Frame, PixelFormat, PngEffort};
 pub use geometry::{
     selection_to_frame, LogicalPoint, LogicalRect, LogicalSize, PhysicalPoint, PhysicalRect, PhysicalSize, ScaleFactor,
 };
+pub use live::{LiveConfig, LiveFrame, LiveSignal, LiveSink, LiveStream, WindowPresence};
 pub use platform::new_backend;
 // What the Linux app shell and the recorder ask the backend besides the trait: the session kind,
 // where to keep the portal's restore tokens, and the sound server's sources.

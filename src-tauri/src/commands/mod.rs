@@ -276,6 +276,11 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         windows::pin_copy,
         windows::pin_save,
         windows::pin_edit,
+        windows::pin_open_live,
+        windows::pin_live,
+        windows::pin_live_pause,
+        windows::pin_live_source,
+        windows::pin_live_reselect,
         windows::pin_close,
         windows::pin_close_all,
     ]

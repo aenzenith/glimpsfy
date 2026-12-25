@@ -79,8 +79,8 @@ export type CaptureMode =
  * `interval`: the selection becomes the area of an interval series (`capture_interval_area`).
  * `agent`: an agent asked for an area the user selects, and the selection goes to it
  * (`agents_take_selection`). `scroll`: the selection becomes a scrolling capture
- * (`capture_start_scroll`). */
-export type AfterSelection = "annotate" | "copy" | "save" | "copyText" | "interval" | "agent" | "scroll";
+ * (`capture_start_scroll`). `livePin`: a live pin's part is chosen again (`pin_open_live`). */
+export type AfterSelection = "annotate" | "copy" | "save" | "copyText" | "interval" | "agent" | "scroll" | "livePin";
 
 /** A window the overlay can snap to, display-local and logical. */
 export type OverlayWindow = {

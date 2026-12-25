@@ -28,6 +28,7 @@ mod platform;
 #[path = "linux.rs"]
 mod platform;
 
+pub mod live;
 #[cfg(target_os = "linux")]
 pub mod loopback;
 

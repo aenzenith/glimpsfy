@@ -36,6 +36,7 @@ export const platform: Platform = {
     agents: true,
     scrollCapture: true,
     cleanDesktop: true,
+    livePin: true,
   },
   videoBase: null,
 };

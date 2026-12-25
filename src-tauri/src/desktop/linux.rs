@@ -142,6 +142,7 @@ pub fn capabilities() -> Capabilities {
         agents: false,
         scroll_capture: false,
         clean_desktop: false,
+        live_pin: false,
     }
 }
 

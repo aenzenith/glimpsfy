@@ -134,8 +134,43 @@ pub struct General {
     pub saved_sizes: Vec<Kept<SavedSize>>,
     /// The last interval capture's plan, which the popover's form starts from.
     pub interval: IntervalPlan,
+    pub live_pins: LivePins,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// How live pins refresh (`pins/live.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LivePins {
+    /// 5, 10 or 30 frames per second at most.
+    pub frames_per_second: u32,
+    /// Falls to 5 frames per second while the computer runs on its battery.
+    pub slow_on_battery: bool,
+    /// The user was told that macOS shows its recording indicator while a live pin runs.
+    pub indicator_told: bool,
+}
+
+impl Default for LivePins {
+    fn default() -> Self {
+        LivePins { frames_per_second: 10, slow_on_battery: true, indicator_told: false }
+    }
+}
+
+impl LivePins {
+    /// The rate to stream at now. A number written by hand goes to the nearest one offered.
+    pub fn rate(&self, on_battery: bool) -> u32 {
+        let chosen = match self.frames_per_second {
+            0..=7 => 5,
+            8..=19 => 10,
+            _ => 30,
+        };
+        if on_battery && self.slow_on_battery {
+            5
+        } else {
+            chosen
+        }
+    }
 }
 
 /// What an interval capture takes.
@@ -253,6 +288,7 @@ impl Default for General {
             first_run_done: false,
             saved_sizes: Vec::new(),
             interval: IntervalPlan::default(),
+            live_pins: LivePins::default(),
             extra: Map::new(),
         }
     }

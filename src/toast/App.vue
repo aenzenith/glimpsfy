@@ -631,6 +631,8 @@ function add(item: Item): void {
 
 /** Toasts that stay until they are dismissed, because they ask for the user's attention. */
 const STAYS: ReadonlySet<Toast["kind"]> = new Set(["failed", "diskFull", "seriesStopped", "agentLocked", "settingsUnreadable"]);
+/** A warning that leaves by itself, and a note that needs the time of two sentences. */
+const SLOW: ReadonlySet<Toast["kind"]> = new Set(["clipboardEmpty", "livePinLimit", "livePinIndicator"]);
 
 function showCapture(toast: Toast): void {
   // An export's result (its saved file, or why it failed) takes the place of its progress.
@@ -643,7 +645,7 @@ function showCapture(toast: Toast): void {
     armSent(key);
     void sentThumb(key);
   } else if (toast.kind === "shelfEmptied") arm(key, STAY_UNDO_MS);
-  else if (!STAYS.has(toast.kind)) arm(key, toast.fallbackFrom || toast.kind === "clipboardEmpty" || SHELF_WARNS.has(toast.kind) ? STAY_WARN_MS : STAY_MS);
+  else if (!STAYS.has(toast.kind)) arm(key, toast.fallbackFrom || SLOW.has(toast.kind) || SHELF_WARNS.has(toast.kind) ? STAY_WARN_MS : STAY_MS);
 }
 
 // ------------------------------------------------------------------------------ capture shelf
@@ -1070,7 +1072,7 @@ async function copyLink(upload: Upload): Promise<void> {
  * main action under them. */
 function tall(item: Item): boolean {
   const toast = item.capture;
-  if (toast) return STAYS.has(toast.kind) || !!toast.fallbackFrom || toast.kind === "clipboardEmpty" || SHELF_WARNS.has(toast.kind) || (toast.kind === "sent" && sentTall(toast));
+  if (toast) return STAYS.has(toast.kind) || !!toast.fallbackFrom || SLOW.has(toast.kind) || SHELF_WARNS.has(toast.kind) || (toast.kind === "sent" && sentTall(toast));
   return item.upload?.phase === "failed";
 }
 
@@ -1127,6 +1129,8 @@ function sentence(item: Item): string {
     if (toast.kind === "clipboardEmpty") return t("clipboard.empty");
     if (isShelfToast(toast)) return shelfTitle(toast);
     if (toast.kind === "settingsUnreadable") return t("toast.settingsUnreadable");
+    if (toast.kind === "livePinLimit") return t("live.limitTitle");
+    if (toast.kind === "livePinIndicator") return t("live.indicatorTitle");
     return t("toast.failed");
   }
   if (item.export) return exportTitle(item.export);
@@ -1391,6 +1395,7 @@ function trimRecording(item: Item, recordingId: string): void {
 function status(item: Item): "ok" | "warn" | "progress" {
   if (item.export) return "progress";
   if (item.capture?.kind === "sent" && item.capture.send?.phase === "opening") return "progress";
+  if (item.capture?.kind === "livePinIndicator") return "ok";
   if (item.capture) return STAYS.has(item.capture.kind) || item.capture.fallbackFrom || tall(item) ? "warn" : "ok";
   if (item.upload!.phase === "uploading") return "progress";
   return item.upload!.phase === "failed" ? "warn" : "ok";
@@ -1408,6 +1413,7 @@ function placeholderIcon(item: Item): string {
   if (item.capture?.kind === "seriesStopped") return "grid";
   if (item.capture?.kind === "shelfEmptied") return "trash";
   if (item.capture?.kind === "shelfTemporary") return "history";
+  if (item.capture?.kind === "livePinLimit" || item.capture?.kind === "livePinIndicator") return "pin";
   if (item.export) return "record";
   return item.upload ? "upload" : "image";
 }
@@ -1534,6 +1540,8 @@ onUnmounted(() => {
           <div v-else-if="item.capture.kind === 'timeUp'" class="g-toast-body">{{ timeUpLine(item.capture) }}</div>
           <div v-else-if="item.capture.kind === 'clipboardEmpty'" class="g-toast-body" data-kind="wrap">{{ t("clipboard.emptyFix") }}</div>
           <div v-else-if="isShelfToast(item.capture)" class="g-toast-body" data-kind="wrap">{{ shelfBody(item.capture) }}</div>
+          <div v-else-if="item.capture.kind === 'livePinLimit'" class="g-toast-body" data-kind="wrap">{{ t("live.limitText") }}</div>
+          <div v-else-if="item.capture.kind === 'livePinIndicator'" class="g-toast-body" data-kind="wrap">{{ t("live.indicatorText") }}</div>
           <div v-else-if="item.capture.kind === 'settingsUnreadable'" class="g-toast-body" data-kind="wrap">
             {{ t("toast.settingsUnreadableBody") }}
           </div>

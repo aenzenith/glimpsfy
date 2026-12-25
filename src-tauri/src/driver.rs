@@ -41,6 +41,7 @@ const EVENTS: &[&str] = &[
     "toast://show",
     "popover://opened",
     "pin://option-key",
+    "pin://live",
     "settings://section-requested",
     "settings://changed",
     "editor://opened",

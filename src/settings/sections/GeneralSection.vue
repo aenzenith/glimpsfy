@@ -23,7 +23,7 @@ const props = defineProps<{ settings: Settings }>();
 const g = computed(() => props.settings.general);
 
 
-const ids = { language: uid("lang"), appearance: uid("app"), login: uid("login"), icon: uid("icon"), click: uid("click"), after: uid("after"), pointer: uid("ptr"), delay: uid("delay"), shutter: uid("shut"), updates: uid("upd"), uploads: uid("uploads"), offline: uid("offline") };
+const ids = { language: uid("lang"), appearance: uid("app"), login: uid("login"), icon: uid("icon"), click: uid("click"), after: uid("after"), pointer: uid("ptr"), delay: uid("delay"), shutter: uid("shut"), updates: uid("upd"), uploads: uid("uploads"), liveRate: uid("liverate"), liveBattery: uid("livebat"), offline: uid("offline") };
 
 const languages = computed(() => [
   { value: "system" as Language, label: t("settings.common.system") },
@@ -44,6 +44,8 @@ const afters = computed(() => [
   { value: "saveAndClose" as AfterSelection, label: t("settings.general.afterSave") },
 ]);
 const delays = computed(() => [3, 5, 10].map((n) => ({ value: n, label: t("settings.common.seconds", { n }) })));
+
+const rates = [5, 10, 30].map((n) => ({ value: n, label: String(n) }));
 
 const loginRefused = (): Banner => ({
   tone: "danger",
@@ -97,6 +99,18 @@ const loginRefused = (): Banner => ({
       <SwitchControl :id="ids.shutter" :model-value="g.shutterSound" @update:model-value="(v) => update((s) => (s.general.shutterSound = v))" />
     </FormRow>
   </div>
+
+  <template v-if="can('livePin')">
+    <SectionHead :title="t('live.settings.title')" :desc="t('live.settings.desc')" />
+    <div class="g-group">
+      <FormRow :label="t('live.settings.rate')" :label-id="ids.liveRate" :help="t('live.settings.rateHelp')">
+        <SegmentedControl :labelledby="ids.liveRate" :model-value="g.livePins.framesPerSecond" :options="rates" @update:model-value="(v) => update((s) => (s.general.livePins.framesPerSecond = v))" />
+      </FormRow>
+      <FormRow :label="t('live.settings.battery')" :for="ids.liveBattery" :help="t('live.settings.batteryHelp')">
+        <SwitchControl :id="ids.liveBattery" :model-value="g.livePins.slowOnBattery" @update:model-value="(v) => update((s) => (s.general.livePins.slowOnBattery = v))" />
+      </FormRow>
+    </div>
+  </template>
 
   <SectionHead :title="t('settings.general.headNetwork')" />
   <div class="g-group">

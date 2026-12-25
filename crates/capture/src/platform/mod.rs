@@ -8,6 +8,9 @@ pub mod macos;
 /// HDR stills on macOS: the displays showing EDR content and the tone mapping of their captures.
 #[cfg(target_os = "macos")]
 mod macos_hdr;
+/// A window's own stream for live pins and the area watch.
+#[cfg(target_os = "macos")]
+mod macos_live;
 /// The recording stream (screen recording owns it; the screenshot side is `macos`).
 #[cfg(target_os = "macos")]
 pub mod macos_stream;

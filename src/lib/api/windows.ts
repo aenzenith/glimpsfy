@@ -44,7 +44,9 @@ export type ToastKind =
   | "shelfGone"
   | "shelfSaved"
   /** `settings.json` could not be read at launch, so no setting is saved. */
-  | "settingsUnreadable";
+  | "settingsUnreadable"
+  | "livePinLimit"
+  | "livePinIndicator";
 
 /** Why an interval series stopped before its end. */
 export type SeriesStop = "diskFull" | "stalled" | "permission" | "windowGone";
@@ -220,6 +222,8 @@ export type PlatformCapabilities = {
   /** Captures and recordings can leave the desktop icons, notification banners and widgets out
    * (ScreenCaptureKit's filter); macOS only, so the switches are hidden elsewhere. */
   cleanDesktop: boolean;
+  /** A part of a window can be pinned live (⌥⌘P in the overlay, `pin_open_live`); not on Linux. */
+  livePin: boolean;
 };
 
 export type Platform = {
@@ -288,7 +292,46 @@ export type PinInfo = {
   entryId: EntryId | null;
   /** Whether the pin shows on every Space (it does when it opens). */
   allSpaces: boolean;
+  /** The pin follows its window (`pin_live`). */
+  live?: boolean;
 };
+
+/** What a live pin's picture means now (`LiveState` in src-tauri/src/live.rs). */
+export type LiveState =
+  | "starting"
+  | "live"
+  /** The last picture, which may be old: the system stopped drawing the window. */
+  | "stale"
+  | "paused"
+  | "minimised"
+  | "hidden"
+  | "closed"
+  | "locked"
+  | "denied"
+  | "failed";
+
+/** What a live pin draws (`LivePin` in src-tauri/src/pins/live.rs). */
+export type LivePin = {
+  /** Grows with every change; a message that comes late has a smaller one. */
+  version: number;
+  /** Grows with every new picture; 0 while the still of the capture is all there is. */
+  picture: number;
+  state: LiveState;
+  /** Where the newest picture is fetched from, with `&v=<picture>&w=<pixels>` added. */
+  url: string;
+  /** The share of the pinned part the window still covers, from its top-left corner. */
+  width: number;
+  height: number;
+  /** The app whose window this is. */
+  app: string;
+};
+
+/** What `pin_open_live` did: `manyWindows` when the area does not lie in one window, `limit` when
+ * four live pins run already. */
+export type LiveOpening = "opened" | "manyWindows" | "limit";
+
+/** To a live pin: what it shows changed. */
+export const PIN_LIVE = "pin://live";
 
 /** To a locked pin: ⌥ went down or up, so the pin takes the pointer while it is held. */
 export const PIN_OPTION_KEY = "pin://option-key";
@@ -312,5 +355,15 @@ export const pin_copy = () => call<void>("pin_copy");
 export const pin_save = () => call<string>("pin_save");
 /** Opens the pin's history entry in the editor; a pin without `entryId` answers `not_implemented`. */
 export const pin_edit = () => call<void>("pin_edit");
+/** Pins the selection live; the overlay closes its capture itself once this answers `opened`. */
+export const pin_open_live = (selection: Selection) => call<LiveOpening>("pin_open_live", { selection });
+/** What this live pin shows now; `null` for a frozen pin. */
+export const pin_live = () => call<LivePin | null>("pin_live");
+/** Pauses this live pin or lets it go on; `false` when four others run already. */
+export const pin_live_pause = (paused: boolean) => call<boolean>("pin_live_pause", { paused });
+/** Brings the pin's window forward; `false` when it is gone. */
+export const pin_live_source = () => call<boolean>("pin_live_source");
+/** Opens the overlay to select this live pin's part again. */
+export const pin_live_reselect = () => call<void>("pin_live_reselect");
 export const pin_close = () => call<void>("pin_close");
 export const pin_close_all = () => call<void>("pin_close_all");

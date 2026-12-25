@@ -23,6 +23,7 @@ import ProgressRing from "../components/ProgressRing.vue";
 import SizeLabel from "../components/SizeLabel.vue";
 import SizeMenu from "../components/SizeMenu.vue";
 import SendList from "../components/SendList.vue";
+import LivePinMenu from "./LivePinMenu.vue";
 import OptionsStrip from "../annotate/OptionsStrip.vue";
 import RedactionNotice from "../annotate/RedactionNotice.vue";
 import Surface from "../annotate/Surface.vue";
@@ -71,7 +72,7 @@ import { send_copy_path, send_list_targets, send_to_app, type SendTargets } from
 import { output_save_as_rendered } from "../lib/api/render";
 import { subject_copy, subject_copy_rendered } from "../lib/api/subject";
 import { upload_capture } from "../lib/api/upload";
-import { pin_open, window_open_settings } from "../lib/api/windows";
+import { pin_open, pin_open_live, window_open_settings } from "../lib/api/windows";
 import { CAPTURE_CLOSED, CAPTURE_STARTED, OVERLAY_SELECTION_ENDED, OVERLAY_SELECTION_STARTED } from "../lib/events";
 import { t, tp, type Key } from "../lib/i18n";
 import { chord, commandHeld, commandKeyName } from "../lib/keys";
@@ -868,6 +869,11 @@ async function finishByMode(r: Rect, windowId: number | null): Promise<void> {
       busy = false;
       return void startScroll();
     }
+    if (finished === "livePin") {
+      busy = false;
+      await showBars();
+      return void pinLive();
+    }
     if (finished !== "done") void showBars();
   } catch (error) {
     // Copy text without the PP-OCR models (a fresh Linux install) says so and offers Settings.
@@ -952,6 +958,62 @@ async function act(id: ActionId): Promise<void> {
     busy = false;
   }
 }
+
+// ------------------------------------------------------------------------------- live pin
+
+const liveMenu = ref<InstanceType<typeof LivePinMenu> | null>(null);
+
+/** Pins the selection live (⌥⌘P): the pin follows its window, so drawings stay behind. Without a
+ * single window under the selection, or with four live pins, a card offers the frozen pin. */
+async function pinLive(): Promise<void> {
+  const f = frame.value;
+  const r = sel.value;
+  if (!f || !r || busy || mode.value !== "sel" || !can("livePin")) return;
+  busy = true;
+  try {
+    engine.finishText();
+    const opened = await pin_open_live({ captureId: f.captureId, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } });
+    if (opened === "opened") await capture_close(f.captureId, "pinned");
+    else void liveMenu.value?.show(opened);
+  } catch (error) {
+    say(errorText(error));
+  } finally {
+    busy = false;
+  }
+}
+
+/** A press this long on the Pin button opens its menu, as its right button does at once. */
+const HOLD_MS = 350;
+let holdTimer = 0;
+let held = false;
+function pinPress(e: MouseEvent, id: ActionId): void {
+  held = false;
+  clearTimeout(holdTimer);
+  if (id !== "pin" || !can("livePin") || e.button !== 0) return;
+  holdTimer = window.setTimeout(() => {
+    held = true;
+    void liveMenu.value?.show("menu");
+  }, HOLD_MS);
+}
+function pinMenu(e: MouseEvent, id: ActionId): void {
+  if (id !== "pin" || !can("livePin")) return;
+  e.preventDefault();
+  clearTimeout(holdTimer);
+  void liveMenu.value?.show("menu");
+}
+/** A click on the action bar, unless it ends the long press that opened the menu. */
+function barClick(id: ActionId): void {
+  clearTimeout(holdTimer);
+  if (held && id === "pin") return void (held = false);
+  liveMenu.value?.close();
+  void act(id);
+}
+function startAgain(): void {
+  annotations.clear();
+  resetSelection();
+}
+// The menu and the card belong to the selection they opened for.
+watch(sel, () => liveMenu.value?.close());
 
 /** Copy subject (⌥⌘B): every subject in the selection goes to the clipboard as one transparent
  * PNG and the capture closes, as it does for Copy. Vision always looks at the capture under the
@@ -1653,6 +1715,7 @@ function onMouseDown(e: MouseEvent): void {
   if (mode.value === "pick") return pickerEl.value?.press(e.shiftKey);
   // A press beside the open size menu only closes it.
   if (menu.value) return closeMenu();
+  if (liveMenu.value?.open) return liveMenu.value.close();
   // So does a press beside the send list.
   if (sendList.value) return closeSend();
 
@@ -1927,6 +1990,10 @@ function onKeyDown(e: KeyboardEvent): void {
     beautify.toggle();
     return;
   }
+  if (liveMenu.value?.key(e)) {
+    e.preventDefault();
+    return;
+  }
   if (sendList.value) {
     // Esc and Tab only close the send list; ↑↓, Return and 1–9 are its own.
     if (e.key === "Escape" || e.key === "Tab") {
@@ -2045,6 +2112,11 @@ function onKeyDown(e: KeyboardEvent): void {
   if (command && e.altKey && !e.shiftKey && e.code === "KeyC") {
     e.preventDefault();
     void copyPath();
+    return;
+  }
+  if (command && e.altKey && !e.shiftKey && e.code === "KeyP") {
+    e.preventDefault();
+    void pinLive();
     return;
   }
   if (command && e.altKey && !e.shiftKey && e.code === "KeyB") {
@@ -2302,6 +2374,17 @@ onUnmounted(() => {
         @edit="editTargets"
         @permission="openAccessibility"
       />
+      <!-- The Pin button's menu, and why a selection cannot be pinned live. -->
+      <LivePinMenu
+        v-if="sel && mode === 'sel'"
+        ref="liveMenu"
+        :sel="sel"
+        :view="view"
+        :bar="actionsEl"
+        @live="pinLive"
+        @frozen="act('pin')"
+        @again="startAgain"
+      />
       <BeautifyPanel
         v-if="beautifyShown"
         ref="beautifyEl"
@@ -2488,7 +2571,10 @@ onUnmounted(() => {
             :aria-expanded="item.id === 'send' ? !!sendList : item.id === 'beautify' ? beautifyShown : undefined"
             :data-state="(item.id === 'send' && sendList) || (item.id === 'beautify' && beautifyShown) ? 'pressed' : undefined"
             :data-on="item.id === 'beautify' && beautify.on.value ? '' : undefined"
-            @click="act(item.id)"
+            @mousedown="pinPress($event, item.id)"
+            @mouseleave="pinPress($event, 'close')"
+            @contextmenu="pinMenu($event, item.id)"
+            @click="barClick(item.id)"
           >
             <ProgressRing v-if="item.id === 'copy-subject' && subjectSlow" :progress="null" :label="t('editor.subject.working')" :size="18" />
             <GIcon v-else :name="item.icon" />

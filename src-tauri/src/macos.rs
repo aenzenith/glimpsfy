@@ -1318,6 +1318,8 @@ fn stack_of(
 // panel with the camera's live preview), the click and key monitors of a take, the window numbers
 // the capture filter needs, and an exported file on the pasteboard.
 
+pub mod around;
+pub mod raise;
 pub mod scroll;
 pub mod send;
 pub mod shelf;

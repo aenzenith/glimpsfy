@@ -25,6 +25,7 @@
 
 mod audio;
 mod gdi;
+mod live;
 mod monitors;
 mod stream;
 mod sys;
@@ -33,6 +34,7 @@ mod window_list;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::RECT;
@@ -45,6 +47,7 @@ use crate::display::{Display, DisplayId, WindowId, WindowInfo, WindowListOptions
 use crate::error::{CaptureError, Result};
 use crate::frame::{ColorInfo, Frame, PixelFormat};
 use crate::geometry::{PhysicalRect, PhysicalSize};
+use crate::live::{LiveConfig, LiveSink, LiveStream, WindowPresence};
 use crate::platform::windows_convert as convert;
 use crate::stream::{CaptureStream, StreamConfig, StreamSink};
 use crate::window::{finish_window, BodyHint};
@@ -401,5 +404,13 @@ impl CaptureBackend for WindowsBackend {
 
     fn open_stream(&self, config: StreamConfig, sink: Box<dyn StreamSink>) -> Result<Box<dyn CaptureStream>> {
         stream::open(config, sink)
+    }
+
+    fn open_live(&self, config: LiveConfig, sink: Arc<dyn LiveSink>) -> Result<Box<dyn LiveStream>> {
+        live::open(config, sink)
+    }
+
+    fn window_presence(&self, window: WindowId) -> Result<Option<WindowPresence>> {
+        live::presence(window)
     }
 }

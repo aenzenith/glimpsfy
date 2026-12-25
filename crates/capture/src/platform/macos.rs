@@ -28,7 +28,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -59,6 +59,7 @@ use crate::display::{Display, DisplayId, WindowId, WindowInfo, WindowListOptions
 use crate::error::{CaptureError, Result};
 use crate::frame::{ColorInfo, ColorSpace, Frame, PixelFormat};
 use crate::geometry::{LogicalRect, PhysicalRect, PhysicalSize, ScaleFactor};
+use crate::live::{LiveConfig, LiveSink, LiveStream, WindowPresence};
 use crate::stream::{CaptureStream, FilterPlan, ListedWindow, StreamConfig, StreamSink, FINDER};
 use crate::window::{finish_window, BodyHint};
 
@@ -666,6 +667,14 @@ impl CaptureBackend for MacBackend {
     fn open_stream(&self, config: StreamConfig, sink: Box<dyn StreamSink>) -> Result<Box<dyn CaptureStream>> {
         super::macos_stream::open(config, sink)
     }
+
+    fn open_live(&self, config: LiveConfig, sink: Arc<dyn LiveSink>) -> Result<Box<dyn LiveStream>> {
+        super::macos_live::open(config, sink)
+    }
+
+    fn window_presence(&self, window: WindowId) -> Result<Option<WindowPresence>> {
+        Ok(super::macos_live::presence(window))
+    }
 }
 
 fn describe_display(id: CGDirectDisplayID, is_primary: bool, name: Option<String>) -> Display {
@@ -1263,7 +1272,7 @@ fn key(key: &CFString) -> &NSString {
     unsafe { &*(key as *const CFString).cast::<NSString>() }
 }
 
-fn number(dict: &NSDictionary<NSString, AnyObject>, k: &CFString) -> Option<Retained<NSNumber>> {
+pub(super) fn number(dict: &NSDictionary<NSString, AnyObject>, k: &CFString) -> Option<Retained<NSNumber>> {
     dict.objectForKey(key(k))?.downcast::<NSNumber>().ok()
 }
 
@@ -1271,7 +1280,7 @@ fn string(dict: &NSDictionary<NSString, AnyObject>, k: &CFString) -> Option<Stri
     dict.objectForKey(key(k))?.downcast::<NSString>().ok().map(|s| s.to_string())
 }
 
-fn rect(dict: &NSDictionary<NSString, AnyObject>, k: &CFString) -> Option<CGRect> {
+pub(super) fn rect(dict: &NSDictionary<NSString, AnyObject>, k: &CFString) -> Option<CGRect> {
     let value = dict.objectForKey(key(k))?;
     // SAFETY: kCGWindowBounds holds a CFDictionary, toll-free bridged with the object read here.
     let value: &CFDictionary = unsafe { &*(Retained::as_ptr(&value).cast::<CFDictionary>()) };

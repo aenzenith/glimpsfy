@@ -288,6 +288,11 @@ pub enum ToastKind {
     /// `settings.json` could not be read at launch: the app runs on the defaults and saves no
     /// setting. It stays until dismissed.
     SettingsUnreadable,
+    /// Four live pins run already, so a paused one could not go on.
+    LivePinLimit,
+    /// The first live pin opened: macOS shows its recording indicator while one runs. Told once.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    LivePinIndicator,
 }
 
 /// Why an interval series stopped before its end, for a `SeriesStopped` toast.

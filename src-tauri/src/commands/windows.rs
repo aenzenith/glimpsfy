@@ -10,6 +10,8 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, WebviewWindow};
 
 use super::error::{CommandError, CommandResult};
+use crate::commands::capture::Selection;
+use crate::pins::live::{LiveOpening, LivePin};
 use crate::pins::{self, PinInfo, PinSource};
 use crate::popover;
 
@@ -376,6 +378,9 @@ pub struct Capabilities {
     /// out (Settings › Output and Settings › Recording). ScreenCaptureKit's filter does it on
     /// macOS; the other systems have no such filter, so the switches are hidden there.
     pub clean_desktop: bool,
+    /// A part of a window can be pinned live (⌥⌘P in the overlay, `pin_open_live`): the pin
+    /// follows the window itself, under other windows too. Linux has no such stream.
+    pub live_pin: bool,
 }
 
 /// What `app_platform` answers.
@@ -426,6 +431,7 @@ pub fn app_platform() -> Platform {
                 agents: true,
                 scroll_capture: true,
                 clean_desktop: true,
+                live_pin: true,
             },
             video_base: None,
         }
@@ -647,12 +653,12 @@ pub async fn pin_copy(app: AppHandle, window: WebviewWindow) -> CommandResult<()
     let _ = app.run_on_main_thread(move || {
         let _ = tx.send(pins::copy(id));
     });
-    rx.recv_timeout(std::time::Duration::from_secs(5))
+    let (width, height) = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
         .map_err(|_| CommandError::internal("the copy did not finish"))??;
-    let info = pins::info(id)?;
     let mut toast = crate::windows::Toast::new(crate::windows::ToastKind::Copied);
-    toast.width = Some(info.pixel_width);
-    toast.height = Some(info.pixel_height);
+    toast.width = Some(width);
+    toast.height = Some(height);
     crate::windows::toast(&handle, None, toast);
     Ok(())
 }
@@ -677,6 +683,43 @@ pub async fn pin_edit(app: AppHandle, window: WebviewWindow) -> CommandResult<()
         Some(entry_id) => super::history::history_open_in_editor(app, entry_id).await,
         None => super::render::editor_open(app, pins::file(id)?, None).await.map(|_| ()),
     }
+}
+
+/// Opens a live pin of a part of a window. It opens nothing when the area lies over several
+/// windows or four live pins run already, and says which.
+#[tauri::command]
+pub async fn pin_open_live(app: AppHandle, selection: Selection) -> CommandResult<LiveOpening> {
+    pins::live::open(&app, &selection)
+}
+
+/// What this live pin shows now; the page hears of changes with `pin://live`. `None` for a frozen
+/// pin.
+#[tauri::command]
+pub fn pin_live(window: WebviewWindow) -> CommandResult<Option<LivePin>> {
+    pins::live::now(pins::id_of(&window)?)
+}
+
+/// Pauses this live pin or lets it go on. Answers `false` when it may not go on because four
+/// others run; a toast says so.
+#[tauri::command]
+pub async fn pin_live_pause(app: AppHandle, window: WebviewWindow, paused: bool) -> CommandResult<bool> {
+    pins::live::pause(&app, pins::id_of(&window)?, paused)
+}
+
+/// Brings the window this live pin shows to the front. Answers whether it is still there.
+#[tauri::command]
+pub async fn pin_live_source(app: AppHandle, window: WebviewWindow) -> CommandResult<bool> {
+    let id = pins::id_of(&window)?;
+    tauri::async_runtime::spawn_blocking(move || pins::live::go_to_source(&app, id))
+        .await
+        .map_err(|e| CommandError::internal(e.to_string()))?
+}
+
+/// Selects this live pin's part again: the overlay opens, and the pin of its selection takes the
+/// place of this one.
+#[tauri::command]
+pub fn pin_live_reselect(app: AppHandle, window: WebviewWindow) -> CommandResult<()> {
+    pins::live::reselect(&app, pins::id_of(&window)?)
 }
 
 #[tauri::command]

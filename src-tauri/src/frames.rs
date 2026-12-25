@@ -24,7 +24,9 @@
 //! other file through the scheme; a missing one answers 404, which the panel shows as missing.
 //!
 //! A scrolling capture's strip loads its live preview from it as well
-//! (`glimpsfy-frame://scroll/<display>?t=<token>&v=<n>`, a BMP; `scroll.rs`).
+//! (`glimpsfy-frame://scroll/<display>?t=<token>&v=<n>`, a BMP; `scroll.rs`). So does a live pin,
+//! for the newest frame of its window (`glimpsfy-frame://pin/<id>?t=<token>&v=<n>&w=<pixels>`, a
+//! BMP no wider than the page needs; `pins/live.rs`).
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -94,6 +96,7 @@ enum Kind {
     Backdrop,
     Background,
     Scroll,
+    Pin,
 }
 
 impl Kind {
@@ -103,6 +106,7 @@ impl Kind {
             Kind::Backdrop => "backdrop",
             Kind::Background => "background",
             Kind::Scroll => "scroll",
+            Kind::Pin => "pin",
         }
     }
 }
@@ -124,11 +128,13 @@ fn parse(uri: &tauri::http::Uri) -> Option<(Kind, DisplayId, String)> {
         Some("backdrop") => (Kind::Backdrop, path),
         Some("background") => (Kind::Background, path),
         Some("scroll") => (Kind::Scroll, path),
+        Some("pin") => (Kind::Pin, path),
         _ => match path.split_once('/')? {
             ("display", id) => (Kind::Display, id),
             ("backdrop", id) => (Kind::Backdrop, id),
             ("background", id) => (Kind::Background, id),
             ("scroll", id) => (Kind::Scroll, id),
+            ("pin", id) => (Kind::Pin, id),
             _ => return None,
         },
     };
@@ -157,6 +163,11 @@ pub fn set_backdrop(display: DisplayId, frame: Arc<Frame>) -> String {
 /// changes with every new preview, so the page's `<img>` loads the new one.
 pub fn scroll_url(display: DisplayId, token: &str, version: u64) -> String {
     format!("{}&v={version}", url(Kind::Scroll, display, token))
+}
+
+/// The address of a live pin's newest frame. The page adds `&v=<version>&w=<pixels>`.
+pub fn pin_url(pin: u64, token: &str) -> String {
+    url(Kind::Pin, DisplayId(pin as u32), token)
 }
 
 /// Lets the backdrop go when the setup closes; its address answers 404 from then on.
@@ -239,6 +250,19 @@ fn serve(app: &tauri::AppHandle, request: &Request<Vec<u8>>) -> Response<Cow<'st
                 .unwrap_or_else(|_| reply(StatusCode::INTERNAL_SERVER_ERROR)),
             Err(status) => reply(status),
         };
+    }
+    if kind == Kind::Pin {
+        let width = request.uri().query().and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("w=")));
+        let width = width.and_then(|w| w.parse().ok()).unwrap_or(u32::MAX);
+        let Some(bmp) = crate::pins::live::frame_bmp(u64::from(display.0), &token, width) else {
+            return reply(StatusCode::NOT_FOUND);
+        };
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, FrameFormat::Bmp.content_type())
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Cow::Owned(bmp))
+            .unwrap_or_else(|_| reply(StatusCode::INTERNAL_SERVER_ERROR));
     }
     if kind == Kind::Scroll {
         let Some(bmp) = crate::scroll::preview_bmp(display, &token) else {

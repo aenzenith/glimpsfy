@@ -88,7 +88,7 @@ pub(crate) fn nanos(time: CMTime) -> u64 {
 }
 
 /// ScreenCaptureKit and AVFoundation objects that objc2 does not mark `Send`.
-struct Shared<T>(T);
+pub(super) struct Shared<T>(pub(super) T);
 // SAFETY: the wrapped objects (SCStream, SCShareableContent, AVCaptureSession, the output
 // objects) are documented as usable from any thread for the calls made here; each one is used
 // by one thread at a time, behind `&mut self` of the stream that owns it.
@@ -234,7 +234,7 @@ pub(crate) fn cpu_frame(frame: &VideoFrame) -> Result<Frame> {
 }
 
 /// The frame's `SCStreamFrameInfoStatus`, or `None` when the buffer carries no status.
-fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
+pub(super) fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
     // SAFETY: `sample` is valid for the call; the array is retained.
     let array = unsafe { sample.sample_attachments_array(false) }?;
     // SAFETY: CFArray is toll-free bridged with NSArray, and the array lives while `array` does.
@@ -388,7 +388,7 @@ fn interleave(asbd: &AudioStreamBasicDescription, buffers: &[CoreAudioBuffer]) -
 }
 
 /// ScreenCaptureKit's error, or a generic one when it gave none.
-fn sc_error(error: Option<&NSError>) -> CaptureError {
+pub(super) fn sc_error(error: Option<&NSError>) -> CaptureError {
     let Some(error) = error else {
         return CaptureError::Backend("ScreenCaptureKit returned nothing".into());
     };
@@ -399,7 +399,7 @@ fn sc_error(error: Option<&NSError>) -> CaptureError {
 }
 
 /// Waits for a ScreenCaptureKit completion handler that takes an optional error.
-fn wait_for(call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>), what: &str) -> Result<()> {
+pub(super) fn wait_for(call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>), what: &str) -> Result<()> {
     let (tx, rx) = mpsc::sync_channel::<Result<()>>(1);
     let handler = RcBlock::new(move |error: *mut NSError| {
         // SAFETY: the error, when there is one, is valid for the duration of the handler.
@@ -415,7 +415,7 @@ fn wait_for(call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>), what: &s
 }
 
 /// Everything ScreenCaptureKit lists, displays and windows of every app included.
-fn fetch_content() -> Result<Retained<SCShareableContent>> {
+pub(super) fn fetch_content() -> Result<Retained<SCShareableContent>> {
     let (tx, rx) = mpsc::sync_channel::<Result<Shared<Retained<SCShareableContent>>>>(1);
     let handler = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
         // SAFETY: the content and the error, when there are any, are valid for the call; the

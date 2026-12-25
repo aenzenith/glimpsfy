@@ -1,5 +1,6 @@
 //! The trait every platform implements for stills, plus the permission check.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use crate::display::{Display, DisplayId, WindowId, WindowInfo, WindowListOptions
 use crate::error::{CaptureError, Result};
 use crate::frame::Frame;
 use crate::geometry::{selection_to_frame, LogicalRect};
+use crate::live::{LiveConfig, LiveSink, LiveStream, WindowPresence};
 use crate::stream::{CaptureStream, StreamConfig, StreamSink};
 use crate::window::FrozenBody;
 
@@ -199,4 +201,23 @@ pub trait CaptureBackend: Send + Sync {
 
     /// A stream of frames and audio for recording. The stream is created stopped.
     fn open_stream(&self, config: StreamConfig, sink: Box<dyn StreamSink>) -> Result<Box<dyn CaptureStream>>;
+
+    /// A stream bound to one window, which delivers a part of it also while other windows cover
+    /// it. The stream is created stopped. Only macOS and Windows have it.
+    fn open_live(&self, config: LiveConfig, sink: Arc<dyn LiveSink>) -> Result<Box<dyn LiveStream>> {
+        let _ = (config, sink);
+        Err(CaptureError::NotImplemented("a live view of a window on this platform"))
+    }
+
+    /// How `window` stands on the desktop now, or `None` when it no longer exists. Needs no
+    /// permission and never shows a system prompt.
+    fn window_presence(&self, window: WindowId) -> Result<Option<WindowPresence>> {
+        let options = WindowListOptions { on_screen_only: false, exclude_desktop: false, exclude_own: false };
+        Ok(self.windows(options)?.into_iter().find(|w| w.id == window).map(|w| WindowPresence {
+            pid: w.pid,
+            bounds: w.bounds,
+            on_screen: w.is_on_screen,
+            minimised: None,
+        }))
+    }
 }

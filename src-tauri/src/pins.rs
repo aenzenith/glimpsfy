@@ -11,6 +11,8 @@
 //! A locked pin lets every click through to the app below. Holding ⌥ takes the pointer back for
 //! as long as the key is down, so the pin can be unlocked without a menu.
 
+pub mod live;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -94,12 +96,15 @@ pub struct PinInfo {
     pub entry_id: Option<glimpsfy_history::EntryId>,
     /// Whether the pin shows on every Space (it does when it opens).
     pub all_spaces: bool,
+    /// The pin follows its window (`pins/live.rs`).
+    pub live: bool,
 }
 
 struct Pin {
     info: PinInfo,
     file: PathBuf,
     locked: bool,
+    live: Option<live::LivePart>,
 }
 
 /// The open pins by id.
@@ -181,6 +186,21 @@ pub fn open_bytes(
     scale: f64,
     entry_id: Option<glimpsfy_history::EntryId>,
 ) -> CommandResult<PinInfo> {
+    let frozen = None::<fn(u64) -> CommandResult<live::LivePart>>;
+    open_image(app, bytes, name, anchor, scale, entry_id, frozen)
+}
+
+/// [`open_bytes`], with what makes the pin a live one: it runs before the page exists, so the
+/// page finds the live half there when it asks.
+fn open_image(
+    app: &AppHandle,
+    bytes: Vec<u8>,
+    name: String,
+    anchor: Option<LogicalRect>,
+    scale: f64,
+    entry_id: Option<glimpsfy_history::EntryId>,
+    start: Option<impl FnOnce(u64) -> CommandResult<live::LivePart>>,
+) -> CommandResult<PinInfo> {
     let (image_type, pixel_width, pixel_height) = image_size(&bytes).ok_or_else(|| {
         CommandError::invalid(
             "Glimpsfy can pin PNG and JPEG images only, so open this file in Preview and export it as PNG",
@@ -211,8 +231,16 @@ pub fn open_bytes(
         image_type,
         entry_id,
         all_spaces: true,
+        live: start.is_some(),
     };
-    pins().insert(id, Pin { info: info.clone(), file, locked: false });
+    let live = match start.map(|start| start(id)).transpose() {
+        Ok(live) => live,
+        Err(error) => {
+            let _ = std::fs::remove_file(file);
+            return Err(error);
+        }
+    };
+    pins().insert(id, Pin { info: info.clone(), file, locked: false, live });
 
     if let Err(error) = build(app, &info) {
         forget(app, id);
@@ -266,9 +294,23 @@ fn captured_at(app: &AppHandle, selection: &Selection) -> Option<(String, Logica
     Some((crate::output::file_stem(&template, &naming, 1), at))
 }
 
-/// The pin's own copy of its image, for the editor.
+/// The pin's own copy of its image, for the editor. A live pin gives the frame it shows now.
 pub fn file(id: u64) -> CommandResult<PathBuf> {
-    pins().get(&id).map(|pin| pin.file.clone()).ok_or_else(|| CommandError::not_found(format!("pin #{id}")))
+    let (file, frame) = shown(id)?.0;
+    match (frame, file.parent()) {
+        (Some(frame), Some(folder)) => live::write_still(folder, id, &frame),
+        _ => Ok(file),
+    }
+}
+
+/// The pin's file and, of a live pin, the frame it shows now, with the file's type.
+type Shown = ((PathBuf, Option<std::sync::Arc<glimpsfy_capture::Frame>>), ImageType);
+
+fn shown(id: u64) -> CommandResult<Shown> {
+    let pins = pins();
+    let pin = pins.get(&id).ok_or_else(|| CommandError::not_found(format!("pin #{id}")))?;
+    let frame = pin.live.as_ref().map(live::still).transpose()?.flatten();
+    Ok(((pin.file.clone(), frame), pin.info.image_type))
 }
 
 /// The image's first place: where it was captured, or centred on the screen under the pointer and
@@ -372,12 +414,10 @@ pub fn info(id: u64) -> CommandResult<PinInfo> {
 }
 
 pub fn image(id: u64) -> CommandResult<(Vec<u8>, ImageType)> {
-    let (file, kind) = {
-        let pins = pins();
-        let pin = pins.get(&id).ok_or_else(|| CommandError::not_found(format!("pin #{id}")))?;
-        (pin.file.clone(), pin.info.image_type)
-    };
-    Ok((std::fs::read(file)?, kind))
+    match shown(id)? {
+        ((_, Some(frame)), _) => Ok((frame.encode_png(PngEffort::Fast)?, ImageType::Png)),
+        ((file, None), kind) => Ok((std::fs::read(file)?, kind)),
+    }
 }
 
 /// Moves and sizes a pin's window (global top-left points), as the page drags a corner, zooms
@@ -453,18 +493,21 @@ pub fn set_all_spaces(app: &AppHandle, id: u64, all: bool) -> CommandResult<()> 
     Ok(())
 }
 
-pub fn copy(id: u64) -> CommandResult<()> {
+/// Puts the pin's image on the clipboard. Answers its size in pixels.
+pub fn copy(id: u64) -> CommandResult<(u32, u32)> {
     let (bytes, kind) = image(id)?;
+    let (_, width, height) = image_size(&bytes).ok_or_else(|| CommandError::internal("the pin's image is broken"))?;
     #[cfg(target_os = "macos")]
-    return crate::macos::copy_image(&bytes, kind == ImageType::Jpeg).map_err(CommandError::internal);
+    crate::macos::copy_image(&bytes, kind == ImageType::Jpeg).map_err(CommandError::internal)?;
     #[cfg(not(target_os = "macos"))]
-    crate::desktop::copy_image(&bytes, kind == ImageType::Jpeg).map_err(CommandError::internal)
+    crate::desktop::copy_image(&bytes, kind == ImageType::Jpeg).map_err(CommandError::internal)?;
+    Ok((width, height))
 }
 
 /// Saves the pin's image into the save folder under the file name template, never over a file.
 pub fn save(app: &AppHandle, id: u64) -> CommandResult<PathBuf> {
     let (bytes, kind) = image(id)?;
-    let info = info(id)?;
+    let (_, width, height) = image_size(&bytes).ok_or_else(|| CommandError::internal("the pin's image is broken"))?;
     let output = app.state::<AppState>().settings.get().output;
     // The pin's own copy is a quick PNG (or the file it opened); the saved file is made smaller
     // the way a capture's is. A JPEG is written as it is.
@@ -474,8 +517,7 @@ pub fn save(app: &AppHandle, id: u64) -> CommandResult<PathBuf> {
         bytes
     };
     let (date, time) = crate::output::Naming::clock(chrono::Local::now());
-    let naming =
-        crate::output::Naming { date, time, app: None, text: None, width: info.pixel_width, height: info.pixel_height };
+    let naming = crate::output::Naming { date, time, app: None, text: None, width, height };
     let path =
         crate::output::save_unique(&output.save_folder, &output.file_name_template, &naming, kind.extension(), &bytes)?;
     let mut toast = crate::windows::Toast::new(crate::windows::ToastKind::Saved);
@@ -483,8 +525,8 @@ pub fn save(app: &AppHandle, id: u64) -> CommandResult<PathBuf> {
         ImageType::Png => "png",
         ImageType::Jpeg => "jpeg",
     });
-    toast.width = Some(info.pixel_width);
-    toast.height = Some(info.pixel_height);
+    toast.width = Some(width);
+    toast.height = Some(height);
     toast.bytes = Some(bytes.len() as u64);
     toast.folder = Path::new(&path).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
     toast.path = Some(path.to_string_lossy().into_owned());

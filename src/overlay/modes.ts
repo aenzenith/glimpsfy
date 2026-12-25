@@ -21,8 +21,9 @@ import { output_copy, output_save } from "../lib/api/output";
 
 /** `stay`: the bars show and the user goes on; `done`: the capture closed; `empty`: copy text
  * found nothing, so the selection stays for another try and the page says so; `scroll`: the page
- * goes straight into the scrolling capture of the selection. */
-export type Finish = "stay" | "done" | "empty" | "scroll";
+ * goes straight into the scrolling capture of the selection; `livePin`: it pins the selection
+ * live, in place of the live pin whose part is chosen again. */
+export type Finish = "stay" | "done" | "empty" | "scroll" | "livePin";
 
 /**
  * Runs the mode's action on a finished selection. `windowId` is the window the user clicked, if
@@ -76,6 +77,8 @@ export async function finish(
       return "done";
     case "scroll":
       return "scroll";
+    case "livePin":
+      return "livePin";
   }
 }
 

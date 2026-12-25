@@ -34,6 +34,7 @@ mod driver;
 pub mod events;
 mod frames;
 mod i18n;
+mod live;
 #[cfg(target_os = "macos")]
 mod macos;
 mod network;
@@ -226,6 +227,7 @@ pub fn run() {
                 // the GPU before the process ends.
                 recording::transcript::end_for_exit(app);
                 recording::screen_text::end_for_exit(app);
+                pins::live::end_all();
                 if *code != Some(tauri::RESTART_EXIT_CODE) && recording::hold_exit(app) {
                     api.prevent_exit();
                 }

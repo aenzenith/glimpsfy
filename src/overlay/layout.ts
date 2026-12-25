@@ -143,3 +143,14 @@ export function placeLoupe(x: number, y: number, view: Size, size: Size = { w: 1
   if (ly < 8) ly = Math.max(8, Math.min(view.h - 8 - h, y - h / 2));
   return { x: Math.round(lx), y: Math.round(ly) };
 }
+
+/** Where a card about the selection goes: beside it, right first, else inside its top right
+ * corner, always whole on the screen. The action bar stands on the right edge, so the card
+ * leaves room for it. */
+export function besideSelection(sel: Rect, view: Size, card: Size): { x: number; y: number } {
+  const past = G + B + G;
+  const right = sel.x + sel.w + past;
+  const left = sel.x - past - card.w;
+  const x = right + card.w <= view.w - E ? right : left >= E ? left : sel.x + sel.w - card.w - past;
+  return { x: Math.round(clamp(x, E, Math.max(E, view.w - E - card.w))), y: Math.round(clamp(sel.y, E, Math.max(E, view.h - E - card.h))) };
+}

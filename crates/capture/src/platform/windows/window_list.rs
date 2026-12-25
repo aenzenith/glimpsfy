@@ -179,6 +179,21 @@ pub(super) fn is_minimised(window: HWND) -> bool {
     unsafe { IsIconic(window) }.as_bool()
 }
 
+/// Whether the system draws the window on the current desktop: it is shown and not cloaked (on
+/// another virtual desktop, or a suspended Store app).
+pub(super) fn is_drawn(window: HWND) -> bool {
+    // SAFETY: the call checks the handle itself.
+    unsafe { IsWindowVisible(window) }.as_bool() && dwm_value(window, DWMWA_CLOAKED).unwrap_or(0) == 0
+}
+
+/// The process that owns the window, by which a reused handle is told apart.
+pub(super) fn owner(window: HWND) -> i32 {
+    let mut pid = 0u32;
+    // SAFETY: the call writes one u32 and checks the handle itself.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    pid as i32
+}
+
 /// One 32-bit attribute of a window from the compositor.
 fn dwm_value(window: HWND, attribute: DWMWINDOWATTRIBUTE) -> Option<u32> {
     let mut value = 0u32;
