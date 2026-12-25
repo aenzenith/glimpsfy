@@ -258,6 +258,13 @@ pub fn setup(app: &AppHandle) {
                 }
                 Err(error) => trace::log(format!("[glimpsfy] history: the start-up check failed: {error}")),
             }
+            match store.wipe_old_deletions() {
+                Ok(true) => trace::log("[glimpsfy] history: wiped the text older versions deleted"),
+                Ok(false) => {}
+                Err(error) => {
+                    trace::log(format!("[glimpsfy] history: older deletions stay until the next start: {error}"))
+                }
+            }
             if let Err(error) = store.retry_text_now() {
                 trace::log(format!("[glimpsfy] history: {error}"));
             }

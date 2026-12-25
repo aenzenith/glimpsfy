@@ -684,6 +684,48 @@ fn deleted_text_is_gone_from_the_files_too() {
     assert!(!holds(), "a sweep");
 }
 
+/// What an older version deleted leaves the file at the next start, and no entry goes with it.
+#[test]
+fn text_an_older_version_deleted_is_wiped_once_and_no_entry_is_lost() {
+    const SECRET: &str = "Zqxhunterparola";
+    let f = fixture(false);
+    let database = f.store.paths().database();
+    let holds = || {
+        ["history.sqlite3", "history.sqlite3-wal"].iter().any(|name| {
+            let bytes = fs::read(database.with_file_name(name)).unwrap_or_default();
+            String::from_utf8_lossy(&bytes).to_lowercase().contains(&SECRET.to_lowercase())
+        })
+    };
+    let add = |name: &str, word: &str, at: i64| {
+        let mut new = screenshot(name, at);
+        new.kind = Some(EntryKind::Recording);
+        new.saved_path = Some("/nowhere/kayit.mp4".into());
+        let entry = f.store.add(new, OwnFile::None).unwrap();
+        let lines: Vec<Segment> = (0..200)
+            .map(|i| Segment { start_ms: i * 100, end_ms: i * 100 + 90, text: format!("satır {i} {word}{i}") })
+            .collect();
+        f.store.set_speech(&entry.id, Some(&lines)).unwrap()
+    };
+    let kept = [add("Bir", "elma", NOW), add("Üç", "armut", NOW + 2)];
+    let gone = add("İki", SECRET, NOW + 1);
+    // As versions before 0.10 deleted: without secure_delete, and the index left as it was.
+    {
+        let old = rusqlite::Connection::open(&database).unwrap();
+        crate::schema::prepare(&old).unwrap();
+        old.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = OFF;").unwrap();
+        old.execute("DELETE FROM segments WHERE entry_id = ?1", [gone.id.as_str()]).unwrap();
+        old.execute("DELETE FROM entries WHERE id = ?1", [gone.id.as_str()]).unwrap();
+    }
+    assert!(holds(), "the older version left the text behind");
+    assert!(f.store.wipe_old_deletions().unwrap());
+    assert!(!holds());
+    for entry in &kept {
+        assert_eq!(&f.store.get(&entry.id).unwrap(), entry);
+        assert_eq!(f.store.speech(&entry.id).unwrap().len(), 200);
+    }
+    assert!(!f.store.wipe_old_deletions().unwrap(), "it runs once");
+}
+
 /// Writes the fixture of the current schema. Run once when a schema version is added:
 /// `cargo test -p glimpsfy-history -- --ignored write_schema_fixture`.
 #[test]

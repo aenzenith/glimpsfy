@@ -126,6 +126,9 @@ const STILL_CLAIMED: &str = "id = ?1 AND text_state = 'pending' AND file IS ?2 A
 /// The `meta` row that says the older transcripts were handed to the search.
 const OLDER_TEXTS: &str = "older_texts_taken";
 
+/// The `meta` row that says the file was rid of what versions before 0.10 deleted.
+const OLD_DELETIONS: &str = "old_deletions_wiped";
+
 const COLUMNS: &str = "e.id, e.kind, e.name, e.created_at_ms, e.file, e.thumbnail, e.annotations, e.saved_path, \
     e.width, e.height, e.scale, e.duration_ms, e.file_bytes, e.app_name, e.bundle_id, e.window_title, e.display_id, \
     e.display_name, e.text_line_count, e.text_state, e.hosted_provider, e.hosted_url, e.hosted_deletion, \
@@ -155,6 +158,26 @@ impl HistoryStore {
         // Recognised text may hold a password, so what is deleted is overwritten in the file.
         let _on: i64 = conn.query_row("PRAGMA secure_delete = ON", [], |row| row.get(0))?;
         Ok(HistoryStore { paths, writer: Mutex::new(conn), readers: Mutex::new(Vec::new()), trash })
+    }
+
+    /// Once per database: rewrites the file without the text that versions before 0.10 deleted but
+    /// left readable in its free pages. No entry changes. The rewrite is a transaction, so a crash or
+    /// a full disk leaves the database as it was, and the next start tries again. Whether it ran.
+    pub fn wipe_old_deletions(&self) -> Result<bool> {
+        let conn = self.write();
+        let done = conn.query_row("SELECT 1 FROM meta WHERE key = ?1", [OLD_DELETIONS], |_| Ok(())).optional()?;
+        if done.is_some() {
+            return Ok(false);
+        }
+        // The index keeps the words of deleted entries until it merges, so it goes first.
+        conn.execute("INSERT INTO entries_fts (entries_fts) VALUES ('optimize')", [])?;
+        conn.execute_batch("VACUUM")?;
+        // The old pages stay in the file until the log is written back, which a reader can hold up.
+        let held: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        if held == 0 {
+            conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 1)", [OLD_DELETIONS])?;
+        }
+        Ok(held == 0)
     }
 
     pub fn paths(&self) -> &HistoryPaths {
