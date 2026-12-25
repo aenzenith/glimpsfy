@@ -243,9 +243,6 @@ struct Shared {
     microphone_level: AtomicU32,
     system_level: AtomicU32,
     fault: Mutex<Option<Fault>>,
-    /// The latest frame of the countdown. A still screen sends no new frame, so this one opens
-    /// the take the moment it starts.
-    preroll: Mutex<Option<VideoFrame>>,
     inner: Mutex<Inner>,
 }
 
@@ -260,6 +257,11 @@ type FreeBytes = Arc<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
 
 struct Inner {
     timeline: Timeline,
+    /// The latest frame of the countdown or of a pause. A still screen sends no new frame, so this
+    /// one shows the moment the take starts or goes on. Only one is kept: a stream has few buffers.
+    waiting: Option<VideoFrame>,
+    /// Host time at which the take started or last went on; 0 during the countdown.
+    live_since: u64,
     writer: Option<Box<dyn TakeWriter>>,
     size: Option<PhysicalSize>,
     conformers: Vec<Conformer>,
@@ -317,6 +319,58 @@ impl Shared {
         }
     }
 
+    /// The take starts or goes on at `now`, with the picture that is on screen. The caller raises
+    /// the fault once it holds no lock.
+    fn go_live(&self, inner: &mut Inner, now: HostTime) -> Option<Fault> {
+        inner.live_since = now.0;
+        let frame = inner.waiting.take()?;
+        if inner.closed {
+            return None;
+        }
+        let media = inner.timeline.map_shown(now)?;
+        self.write_video(inner, &frame, media).err()
+    }
+
+    /// Writes `frame` at `media`; the first one creates the file. A failure closes the take.
+    fn write_video(&self, inner: &mut Inner, frame: &VideoFrame, media: u64) -> Result<(), Fault> {
+        let written = self.try_write_video(inner, frame, media);
+        written.map_err(|message| {
+            inner.closed = true;
+            Fault { code: "internal", message, disk_full: false }
+        })
+    }
+
+    fn try_write_video(&self, inner: &mut Inner, frame: &VideoFrame, media: u64) -> Result<(), String> {
+        if inner.writer.is_none() {
+            let spec = WriterSpec {
+                path: self.path.clone(),
+                size: frame.size,
+                fps: self.fps,
+                codec: codec_for(self.codec, frame.size),
+                color_space: frame.color_space,
+                audio: self.tracks.clone(),
+                fragment_interval_ms: FRAGMENT_INTERVAL_MS,
+                bits_per_second: None,
+                offline: false,
+            };
+            let writer = self.writers.create(&spec).map_err(|e| e.to_string())?;
+            inner.codec = writer.codec().unwrap_or(spec.codec);
+            inner.audio_tracks = writer.audio_tracks().unwrap_or(spec.audio.len()).min(spec.audio.len());
+            inner.writer = Some(writer);
+            inner.size = Some(frame.size);
+        }
+        let Some(writer) = inner.writer.as_mut() else { return Ok(()) };
+        if writer.append_video(frame, media).map_err(|e| e.to_string())? {
+            inner.frames += 1;
+        }
+        if inner.frames.is_multiple_of(30) {
+            if let Some(reason) = writer.failure() {
+                return Err(reason);
+            }
+        }
+        Ok(())
+    }
+
     fn append_audio(&self, inner: &mut Inner, track: usize, position: u64, samples: &[f32]) {
         let Some(writer) = inner.writer.as_mut() else { return };
         if let Err(e) = writer.append_audio(track, position, samples) {
@@ -330,62 +384,29 @@ struct Sink(Arc<Shared>);
 impl StreamSink for Sink {
     fn video(&self, frame: VideoFrame) {
         let shared = &self.0;
-        if !shared.armed(frame.timestamp) {
-            if shared.armed_at.load(Ordering::SeqCst) == 0 {
-                *lock(&shared.preroll) = Some(frame);
-            }
-            return;
-        }
         let mut inner = lock(&shared.inner);
         if inner.closed {
             return;
         }
-        let Some(media) = inner.timeline.map_video(frame.timestamp) else { return };
-        if inner.writer.is_none() {
-            let spec = WriterSpec {
-                path: shared.path.clone(),
-                size: frame.size,
-                fps: shared.fps,
-                codec: codec_for(shared.codec, frame.size),
-                color_space: frame.color_space,
-                audio: shared.tracks.clone(),
-                fragment_interval_ms: FRAGMENT_INTERVAL_MS,
-                bits_per_second: None,
-                offline: false,
-            };
-            match shared.writers.create(&spec) {
-                Ok(writer) => {
-                    inner.codec = writer.codec().unwrap_or(spec.codec);
-                    inner.audio_tracks = writer.audio_tracks().unwrap_or(spec.audio.len()).min(spec.audio.len());
-                    inner.writer = Some(writer);
-                    inner.size = Some(frame.size);
-                }
-                Err(e) => {
-                    inner.closed = true;
-                    drop(inner);
-                    shared.set_fault("internal", e.to_string(), false);
-                    return;
-                }
-            }
+        // `None` for a frame from before the take, from inside a pause, or before the first one.
+        let timed = inner.timeline.map(frame.timestamp).is_some();
+        if inner.live_since == 0 || (inner.timeline.is_paused() && !timed) {
+            inner.waiting = Some(frame);
+            return;
         }
-        let Some(writer) = inner.writer.as_mut() else { return };
-        match writer.append_video(&frame, media) {
-            Ok(true) => inner.frames += 1,
-            Ok(false) => {}
-            Err(e) => {
-                inner.closed = true;
-                drop(inner);
-                shared.set_fault("internal", e.to_string(), false);
-                return;
-            }
-        }
-        if inner.frames.is_multiple_of(30) {
-            if let Some(reason) = inner.writer.as_ref().and_then(|w| w.failure()) {
-                inner.closed = true;
-                drop(inner);
-                shared.set_fault("internal", reason, false);
-                return;
-            }
+        // The stream sends frames in order, so one that arrives late is still the newest picture,
+        // and on a still screen the only one there will be.
+        let live_since = inner.live_since;
+        let media = if frame.timestamp.0 < live_since && !timed {
+            inner.timeline.map_shown(HostTime(live_since))
+        } else {
+            inner.timeline.map_video(frame.timestamp)
+        };
+        let Some(media) = media else { return };
+        if let Err(fault) = shared.write_video(&mut inner, &frame, media) {
+            drop(inner);
+            shared.set_fault(fault.code, fault.message, fault.disk_full);
+            return;
         }
         shared.check_disk(inner, media);
     }
@@ -648,9 +669,10 @@ impl Recorder {
             microphone_level: AtomicU32::new(0),
             system_level: AtomicU32::new(0),
             fault: Mutex::new(None),
-            preroll: Mutex::new(None),
             inner: Mutex::new(Inner {
                 timeline: Timeline::new(),
+                waiting: None,
+                live_since: 0,
                 writer: None,
                 size: None,
                 conformers: sources.iter().map(|_| Conformer::new()).collect(),
@@ -686,14 +708,19 @@ impl Recorder {
             return Err(RecordError::InvalidState { action: "start recording", state: "opening the stream" });
         }
         inside.machine.started()?;
-        if let Some(take) = &inside.take {
-            let now = self.env.clock.now().0.max(1);
-            take.shared.armed_at.store(now, Ordering::SeqCst);
-            let preroll = lock(&take.shared.preroll).take();
-            if let Some(mut frame) = preroll {
-                frame.timestamp = HostTime(now);
-                Sink(take.shared.clone()).video(frame);
-            }
+        let started = inside.take.as_ref().map(|take| {
+            let shared = take.shared.clone();
+            // Read and armed under the lock the stream writes with, so no frame falls between.
+            let mut inner = lock(&shared.inner);
+            let now = HostTime(self.env.clock.now().0.max(1));
+            shared.armed_at.store(now.0, Ordering::SeqCst);
+            let fault = shared.go_live(&mut inner, now);
+            drop(inner);
+            (shared, fault)
+        });
+        drop(inside);
+        if let Some((shared, Some(fault))) = started {
+            shared.set_fault(fault.code, fault.message, fault.disk_full);
         }
         Ok(())
     }
@@ -733,9 +760,18 @@ impl Recorder {
         inside.machine.resume()?;
         // Resuming answers the question Discard asked, so what it paused is no longer its pause.
         inside.resume_on_keep = false;
-        if let Some(take) = &inside.take {
+        let resumed = inside.take.as_ref().map(|take| {
+            let shared = take.shared.clone();
+            let mut inner = lock(&shared.inner);
             let now = self.env.clock.now();
-            lock(&take.shared.inner).timeline.resume(now);
+            inner.timeline.resume(now);
+            let fault = shared.go_live(&mut inner, now);
+            drop(inner);
+            (shared, fault)
+        });
+        drop(inside);
+        if let Some((shared, Some(fault))) = resumed {
+            shared.set_fault(fault.code, fault.message, fault.disk_full);
         }
         Ok(())
     }
@@ -910,6 +946,8 @@ mod tests {
     use glimpsfy_capture::{DisplayId, NativeBuffer, StreamTarget, VideoBuffer};
     use std::sync::atomic::AtomicUsize;
 
+    const MS: u64 = 1_000_000;
+
     struct FakeClock(AtomicU64);
     impl Clock for FakeClock {
         fn now(&self) -> HostTime {
@@ -959,15 +997,19 @@ mod tests {
     /// Writes one byte per frame to the real file, and fails on demand.
     struct FakeWriters {
         fail_finish: AtomicBool,
+        /// Every written frame's own stamp and its time in the file, both in milliseconds.
+        written: Arc<Mutex<Vec<(u64, u64)>>>,
     }
     struct FakeWriter {
         file: std::fs::File,
         fail_finish: bool,
+        written: Arc<Mutex<Vec<(u64, u64)>>>,
     }
     impl TakeWriter for FakeWriter {
-        fn append_video(&mut self, _: &VideoFrame, _: u64) -> Result<bool> {
+        fn append_video(&mut self, frame: &VideoFrame, media: u64) -> Result<bool> {
             use std::io::Write;
             self.file.write_all(b"f")?;
+            lock(&self.written).push((frame.timestamp.0 / 1_000_000, media / 1_000_000));
             Ok(true)
         }
         fn append_audio(&mut self, _: usize, _: u64, _: &[f32]) -> Result<()> {
@@ -986,7 +1028,8 @@ mod tests {
     impl WriterFactory for FakeWriters {
         fn create(&self, spec: &WriterSpec) -> Result<Box<dyn TakeWriter>> {
             let file = std::fs::File::create(&spec.path)?;
-            Ok(Box::new(FakeWriter { file, fail_finish: self.fail_finish.load(Ordering::SeqCst) }))
+            let fail_finish = self.fail_finish.load(Ordering::SeqCst);
+            Ok(Box::new(FakeWriter { file, fail_finish, written: self.written.clone() }))
         }
     }
 
@@ -1019,7 +1062,7 @@ mod tests {
         let streams = Arc::new(FakeStreams::default());
         let clock = Arc::new(FakeClock(AtomicU64::new(1_000_000_000)));
         let trash = Arc::new(FakeTrash::default());
-        let writers = Arc::new(FakeWriters { fail_finish: AtomicBool::new(false) });
+        let writers = Arc::new(FakeWriters { fail_finish: AtomicBool::new(false), written: Arc::default() });
         let faults = Arc::new(AtomicUsize::new(0));
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("Trash");
@@ -1068,17 +1111,45 @@ mod tests {
         }
 
         fn frames(&self, n: usize) {
-            let sink = lock(&self.streams.sink);
-            let sink = sink.as_ref().unwrap();
             for _ in 0..n {
-                let t = self.clock.0.fetch_add(33_000_000, Ordering::SeqCst) + 33_000_000;
-                sink.video(VideoFrame {
-                    timestamp: HostTime(t),
-                    size: PhysicalSize { width: 4, height: 4 },
-                    format: StreamPixelFormat::Bgra,
-                    color_space: ColorSpace::Srgb,
-                    buffer: VideoBuffer::Native(NativeBuffer(Box::new(()))),
-                });
+                self.frame_at(self.clock.0.fetch_add(33_000_000, Ordering::SeqCst) + 33_000_000);
+            }
+        }
+
+        /// Delivers a frame stamped `t`, whatever the clock says.
+        fn frame_at(&self, t: u64) {
+            lock(&self.streams.sink).as_ref().unwrap().video(VideoFrame {
+                timestamp: HostTime(t),
+                size: PhysicalSize { width: 4, height: 4 },
+                format: StreamPixelFormat::Bgra,
+                color_space: ColorSpace::Srgb,
+                buffer: VideoBuffer::Native(NativeBuffer(Box::new(()))),
+            });
+        }
+
+        /// Begins a take on a still screen, which has sent nothing yet, at clock time `ms`.
+        fn still(&self, name: &str, ms: u64) {
+            self.clock.0.store(ms * MS, Ordering::SeqCst);
+            lock(&self.writers.written).clear();
+            let path = self.dir.path().join(name);
+            self.recorder
+                .begin(RecordingId(name.into()), config(self.dir.path()), path, &OwnWindows::default())
+                .unwrap();
+        }
+
+        fn at(&self, ms: u64) -> &Recorder {
+            self.clock.0.store(ms * MS, Ordering::SeqCst);
+            &self.recorder
+        }
+
+        fn written(&self) -> Vec<(u64, u64)> {
+            lock(&self.writers.written).clone()
+        }
+
+        fn saved_ms(&self, outcome: RecordingOutcome) -> u64 {
+            match outcome {
+                RecordingOutcome::Saved { result } => result.duration_ms,
+                other => panic!("expected a saved take, got {other:?}"),
             }
         }
 
@@ -1216,6 +1287,61 @@ mod tests {
         }
         assert_eq!(rig.streams.running.load(Ordering::SeqCst), 0);
         assert_eq!(rig.files(), vec!["early.mp4"]);
+    }
+
+    /// A still screen's only frame can be on its way while the take starts. It opens the take at
+    /// its start; left out, the take ended without a file.
+    #[test]
+    fn a_frame_on_its_way_at_the_start_opens_the_take() {
+        let rig = rig();
+        rig.still("late.mp4", 1_000);
+        rig.at(1_100).go().unwrap();
+        rig.frame_at(1_090 * MS);
+        assert_eq!(rig.saved_ms(rig.at(6_100).stop().unwrap()), 5_000);
+        assert_eq!(rig.written(), vec![(1_090, 0)]);
+
+        // The countdown's picture opens the take, and the newer one takes its place at once.
+        rig.still("newer.mp4", 10_000);
+        rig.frame_at(10_050 * MS);
+        rig.at(10_100).go().unwrap();
+        rig.frame_at(10_090 * MS);
+        rig.frame_at(10_200 * MS);
+        assert_eq!(rig.saved_ms(rig.at(15_100).stop().unwrap()), 5_000);
+        assert_eq!(rig.written(), vec![(10_050, 0), (10_090, 1), (10_200, 100)]);
+    }
+
+    /// The screen changes during a pause and then stands still: the take goes on with the new
+    /// picture, wherever its frame was when the take went on, and a paused take takes nothing.
+    #[test]
+    fn a_change_during_a_pause_shows_when_the_take_goes_on() {
+        let rig = rig();
+        rig.still("paused.mp4", 1_000);
+        rig.at(1_100).go().unwrap();
+        rig.frame_at(1_100 * MS);
+        rig.at(2_100).pause().unwrap();
+        rig.frame_at(3_000 * MS);
+        rig.frame_at(4_000 * MS);
+        assert_eq!(rig.written(), vec![(1_100, 0)]);
+        rig.at(5_100).resume().unwrap();
+        assert_eq!(rig.written(), vec![(1_100, 0), (4_000, 1_000)]);
+
+        // Delivered after the resume, though it was drawn during the pause.
+        rig.at(6_100).pause().unwrap();
+        rig.at(7_100).resume().unwrap();
+        rig.frame_at(7_090 * MS);
+        assert_eq!(rig.written().last(), Some(&(7_090, 2_000)));
+
+        // The question Discard asks pauses as well, and Keep goes on with the newest picture.
+        rig.at(8_100).ask_discard().unwrap();
+        rig.frame_at(8_500 * MS);
+        rig.at(9_100).keep().unwrap();
+        assert_eq!(rig.written().last(), Some(&(8_500, 3_000)));
+
+        // Stopped while paused, the file ends where the pause began and holds nothing of it.
+        rig.at(10_100).pause().unwrap();
+        rig.frame_at(10_500 * MS);
+        assert_eq!(rig.saved_ms(rig.at(11_100).stop().unwrap()), 4_000);
+        assert_eq!(rig.written().len(), 4);
     }
 
     /// A still screen sends no frames: the sound alone has to notice a filling disk, while the

@@ -634,3 +634,73 @@ fn a_cut_export_keeps_each_kept_frame_once() {
     left.sort();
     assert_eq!(left, vec!["talk 2.mp4", "talk.mp4"]);
 }
+
+/// What a GIF shows, as each picture's number and the time it comes up in milliseconds. The
+/// writer may show a take's last picture once more just before the end, so repeats are left out.
+fn gif_pictures(path: &Path) -> Vec<(u64, u64)> {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = options.read_info(std::fs::File::open(path).unwrap()).unwrap();
+    assert_eq!((decoder.width() as usize, decoder.height() as usize), (W, H));
+    let mut canvas = vec![0u8; W * H * 4];
+    let (mut pictures, mut at) = (Vec::<(u64, u64)>::new(), 0);
+    while let Some(f) = decoder.read_next_frame().unwrap() {
+        assert!(f.delay >= 2, "viewers slow a delay of {} cs down", f.delay);
+        for (i, pixel) in f.buffer.chunks_exact(4).enumerate().filter(|(_, p)| p[3] != 0) {
+            let (x, y) = (f.left as usize + i % f.width as usize, f.top as usize + i / f.width as usize);
+            canvas[(y * W + x) * 4..][..4].copy_from_slice(pixel);
+        }
+        let n = index_of(&canvas);
+        if pictures.last().is_none_or(|(before, _)| *before != n) {
+            pictures.push((n, at));
+        }
+        at += f.delay as u64 * 10;
+    }
+    pictures
+}
+
+/// A GIF's rate leaves pictures out, but never the one the screen then stands still on: that one
+/// comes up at its tick, a part after a cut opens with its own picture and not with the one from
+/// before the cut, and the GIF ends on the take's last picture.
+#[test]
+fn a_gif_shows_the_picture_the_screen_stands_still_on() {
+    if no_encoder_here() {
+        return;
+    }
+    let rig = rig();
+    let path = rig.dir.path().join("still.mp4");
+    let mut silent = config(rig.dir.path(), VideoCodec::H264);
+    silent.audio = AudioConfig { system: false, microphone: None, separate_tracks: false };
+    let id = RecordingId("still".into());
+    rig.recorder.begin(id.clone(), silent, path.clone(), &OwnWindows::default()).unwrap();
+    rig.recorder.go().unwrap();
+    let start = rig.clock.0.load(Ordering::SeqCst);
+    for (n, ms) in [(1, 0), (2, 1_000), (3, 1_040), (4, 4_000), (5, 7_900), (6, 7_960)] {
+        let (format, buffer) = video(n);
+        rig.sink().video(VideoFrame {
+            timestamp: HostTime(start + ms * 1_000_000),
+            size: PhysicalSize { width: W as u32, height: H as u32 },
+            format,
+            color_space: ColorSpace::Srgb,
+            buffer,
+        });
+        std::thread::sleep(Duration::from_nanos(FRAME_NS));
+    }
+    rig.clock.0.store(start + 8_000_000_000, Ordering::SeqCst);
+    let _ = saved(rig.recorder.stop().unwrap());
+
+    let export = |name: &str, cuts: Vec<TrimRange>| {
+        let mut options = options(ExportFormat::Gif { fps: 10, width: None, loop_forever: true }, None);
+        options.cuts = cuts;
+        let wanted = rig.dir.path().join(name);
+        let done = export::export(&id, &path, &options, &wanted, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        gif_pictures(&done.path)
+    };
+    let check = |got: Vec<(u64, u64)>, wanted: &[(u64, u64)]| {
+        let near = got.iter().zip(wanted).all(|(a, b)| a.0 == b.0 && a.1.abs_diff(b.1) <= 20);
+        assert!(got.len() == wanted.len() && near, "the GIF shows {got:?}, not {wanted:?}");
+    };
+    check(export("whole.gif", vec![]), &[(1, 0), (2, 1_000), (3, 1_100), (4, 4_000), (5, 7_900), (6, 7_960)]);
+    let cut = vec![TrimRange { start_ms: 1_020, end_ms: 4_500 }];
+    check(export("cut.gif", cut), &[(1, 0), (2, 1_000), (4, 1_020), (5, 4_420), (6, 4_480)]);
+}

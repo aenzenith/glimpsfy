@@ -574,18 +574,31 @@ fn write_gif(
     let mut gif = GifEncoder::new(std::io::BufWriter::new(file), size.width, size.height, loop_forever)?;
     let length_ns = spans.iter().map(Span::len_ms).sum::<u64>() * 1_000_000;
     let step = 1_000_000_000 / fps as u64;
-    let mut next = 0u64;
+    // A frame a little early still counts for its tick: decoded times wobble by a few microseconds
+    // around the frame grid.
+    const SLACK: u64 = 2_000_000;
+    // The newest picture since the last tick, and its time. A still screen sends no other, so it is
+    // written when its tick comes instead of being left out.
+    let mut held: Option<u64> = None;
+    let mut held_rgba = Vec::new();
     // Each kept part is decoded on its own and placed after the ones before it.
     for span in spans {
         let base = span.output_start_ms * 1_000_000;
+        // The ticks start over, so a part always opens with its own picture.
+        let mut next = base;
         crate::platform::decode_video(source, span.source, size, cancel, &mut |rgba: &[u8], at: u64| {
             let at_ns = base + at;
-            // A frame a little early still counts for its tick: decoded times wobble by a few
-            // microseconds around the frame grid.
-            const SLACK: u64 = 2_000_000;
+            if held.take_if(|_| at_ns > next + SLACK).is_some() {
+                gif.push(Picture { rgba: &held_rgba }, next)?;
+                next += step;
+            }
             if at_ns + SLACK < next {
+                held = Some(at_ns);
+                held_rgba.clear();
+                held_rgba.extend_from_slice(rgba);
                 return Ok(());
             }
+            held = None;
             gif.push(Picture { rgba }, at_ns)?;
             while next <= at_ns + SLACK {
                 next += step;
@@ -593,6 +606,11 @@ fn write_gif(
             report(at_ns as f64 / length_ns.max(1) as f64);
             Ok(())
         })?;
+        // The part's last picture, at its own time when the part ends before its tick.
+        if let Some(at_ns) = held.take() {
+            let end = base + span.len_ms() * 1_000_000;
+            gif.push(Picture { rgba: &held_rgba }, if next < end { next } else { at_ns })?;
+        }
     }
     if cancel.load(Ordering::SeqCst) {
         return Err(RecordError::Cancelled);

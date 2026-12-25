@@ -8,6 +8,10 @@
 
 use glimpsfy_capture::HostTime;
 
+/// How far behind the previous picture one goes that has no later time of its own: too short to
+/// see, and long enough for every container's clock.
+const NEXT_PICTURE_NS: u64 = 1_000_000;
+
 #[derive(Clone, Debug, Default)]
 pub struct Timeline {
     origin: Option<u64>,
@@ -85,6 +89,20 @@ impl Timeline {
         if self.last_video.is_some_and(|last| media <= last) {
             return None;
         }
+        self.last_video = Some(media);
+        Some(media)
+    }
+
+    /// The file time of the picture already on screen at `at`, when the take starts or goes on. Its
+    /// own stamp lies before `at` or inside a pause. The first one sets time 0, and one that
+    /// replaces a picture of the same moment goes right behind it.
+    pub fn map_shown(&mut self, at: HostTime) -> Option<u64> {
+        if self.is_paused() {
+            return None;
+        }
+        self.origin.get_or_insert(at.0);
+        let media = self.map(at)?;
+        let media = self.last_video.map_or(media, |last| media.max(last + NEXT_PICTURE_NS));
         self.last_video = Some(media);
         Some(media)
     }
