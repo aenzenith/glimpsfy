@@ -40,6 +40,8 @@ use crate::geometry::{PhysicalSize, ScaleFactor};
 pub const MAX_HEIGHT: u32 = 32_000;
 /// Rows per compressed strip.
 const STRIP_ROWS: usize = 512;
+/// How many new rows come in before the strips nothing shows any more are freed.
+const SWEEP_ROWS: usize = 8 * STRIP_ROWS;
 /// The smallest overlap of a band with the result; a fifth of the band when that is more.
 const MIN_OVERLAP: usize = 24;
 /// The share of the distinctive rows in the overlap that must match.
@@ -370,10 +372,13 @@ fn edge_rows(before: &[Sig], now: &[Sig], rows: impl Iterator<Item = usize>, cou
 enum Strip {
     Png(Vec<u8>),
     Raw(Vec<u8>),
+    /// No layout refers to any of its rows any more, so their pixels are gone.
+    Freed,
 }
 
 /// Every row any frame brought in, in the order they came, each once: compressed in strips, with
-/// a thumbnail per row. Pieces refer to rows by their number here.
+/// a thumbnail per row. Pieces refer to rows by their number here, so a row keeps its number and
+/// its signature for good, while the pixels of rows nothing refers to any more are freed.
 struct Store {
     width: usize,
     thumb_width: usize,
@@ -381,12 +386,14 @@ struct Store {
     strips: Vec<Strip>,
     /// The RGBA rows of the strip being filled.
     pending: Vec<u8>,
-    /// RGBA, `thumb_width` pixels per row.
-    thumbs: Vec<u8>,
+    /// RGBA, `thumb_width` pixels per row, one block per strip, the one being filled included.
+    thumbs: Vec<Vec<u8>>,
     /// How far inside its band each row was when it was taken, in rows from the nearer edge.
     depth: Vec<u16>,
     /// Whether a later frame showed the row again as it was.
     confirmed: Vec<bool>,
+    /// How many rows there were when unused strips were last freed.
+    swept: usize,
 }
 
 impl Store {
@@ -400,6 +407,7 @@ impl Store {
             thumbs: Vec::new(),
             depth: Vec::new(),
             confirmed: Vec::new(),
+            swept: 0,
         }
     }
 
@@ -412,6 +420,10 @@ impl Store {
             PixelFormat::Bgra8 => swizzle_bgra_rgba(&row[..bytes], &mut self.pending[at..]),
             PixelFormat::Rgba8 => self.pending[at..].copy_from_slice(&row[..bytes]),
         }
+        if at == 0 {
+            self.thumbs.push(Vec::new());
+        }
+        let block = self.thumbs.len() - 1;
         // The thumbnail averages the pixels each of its pixels covers.
         let (w, tw) = (self.width, self.thumb_width);
         let source = &self.pending[at..at + bytes];
@@ -425,7 +437,7 @@ impl Store {
                 }
             }
             let n = (x1 - x0) as u32;
-            self.thumbs.extend(sum.iter().map(|s| ((s + n / 2) / n) as u8));
+            self.thumbs[block].extend(sum.iter().map(|s| ((s + n / 2) / n) as u8));
         }
         let number = self.sigs.len() as u32;
         self.sigs.push(sig);
@@ -459,6 +471,9 @@ impl Store {
         match self.strips.get(i) {
             None => Ok(self.pending.clone()),
             Some(Strip::Raw(rows)) => Ok(rows.clone()),
+            Some(Strip::Freed) => {
+                Err(CaptureError::Backend(format!("strip {i} of the scrolling capture was freed while in use")))
+            }
             Some(Strip::Png(png)) => {
                 let mut reader = png::Decoder::new(Cursor::new(png.as_slice()))
                     .read_info()
@@ -478,6 +493,11 @@ impl Store {
         let mut row = vec![0u8; bytes];
         let mut sigs = Vec::with_capacity(self.sigs.len());
         for i in 0..=self.strips.len() {
+            if matches!(self.strips.get(i), Some(Strip::Freed)) {
+                // Nothing looks at these rows; their signatures only keep the numbers in step.
+                sigs.extend_from_slice(&self.sigs[i * STRIP_ROWS..(i + 1) * STRIP_ROWS]);
+                continue;
+            }
             for source in self.strip(i)?.chunks_exact(bytes) {
                 match format {
                     PixelFormat::Bgra8 => swizzle_bgra_rgba(source, &mut row),
@@ -495,8 +515,27 @@ impl Store {
 
     fn thumb(&self, number: u32) -> &[u8] {
         let size = self.thumb_width * 4;
-        let at = number as usize * size;
-        &self.thumbs[at..at + size]
+        let at = number as usize % STRIP_ROWS * size;
+        &self.thumbs[number as usize / STRIP_ROWS][at..at + size]
+    }
+
+    fn sweep_due(&self) -> bool {
+        self.sigs.len() - self.swept >= SWEEP_ROWS
+    }
+
+    /// Frees every full strip that holds none of the rows in `used`.
+    fn sweep(&mut self, used: impl Iterator<Item = u32>) {
+        let mut keep = vec![false; self.strips.len() + 1];
+        for number in used {
+            keep[number as usize / STRIP_ROWS] = true;
+        }
+        for (i, strip) in self.strips.iter_mut().enumerate() {
+            if !keep[i] {
+                *strip = Strip::Freed;
+                self.thumbs[i] = Vec::new();
+            }
+        }
+        self.swept = self.sigs.len();
     }
 
     fn bytes(&self) -> u64 {
@@ -505,10 +544,12 @@ impl Store {
             .iter()
             .map(|s| match s {
                 Strip::Png(b) | Strip::Raw(b) => b.len(),
+                Strip::Freed => 0,
             })
             .sum();
+        let thumbs: usize = self.thumbs.iter().map(Vec::len).sum();
         let per_row = std::mem::size_of::<Sig>() + std::mem::size_of::<u16>() + std::mem::size_of::<bool>();
-        (strips + self.pending.len() + self.thumbs.len() + self.sigs.len() * per_row) as u64
+        (strips + self.pending.len() + thumbs + self.sigs.len() * per_row) as u64
     }
 }
 
@@ -553,6 +594,14 @@ struct Layout {
     /// The way the content last moved: 1 down the page, -1 up it.
     direction: i8,
     frames: u32,
+}
+
+impl Layout {
+    /// The number of every row the layout shows.
+    fn rows(&self) -> impl Iterator<Item = u32> + '_ {
+        let pieces = self.pieces.iter().flat_map(|piece| &piece.rows);
+        self.header.iter().chain(pieces).chain(&self.footer).copied()
+    }
 }
 
 /// What a frame did.
@@ -694,6 +743,11 @@ impl Stitcher {
         }
         if frame.size != self.size {
             return Step::Ignored;
+        }
+        // A video in the area brings a band of new rows with every frame, and all but the last one
+        // are dropped again, so without this the memory would grow for as long as it plays.
+        if self.store.sweep_due() {
+            self.store.sweep(self.undo.iter().chain([&self.layout]).flat_map(Layout::rows));
         }
         let h = self.size.height as usize;
         let mut sigs = self.sign_frame(frame);
@@ -1631,5 +1685,48 @@ mod tests {
         assert!(gaps.is_empty(), "gaps at {gaps:?}");
         assert_eq!(rows.len(), expected.len());
         assert!(rows == expected, "the rows differ from the page");
+    }
+
+    // A video under the selection fits nowhere on any frame, so each one opened a passing piece whose
+    // rows stayed in memory for good. Freeing them must not take a row the result or an undo shows.
+    #[test]
+    fn a_video_in_the_area_does_not_fill_the_memory_or_cost_a_row() {
+        let content = text(1500, 5, false);
+        let h = 200;
+        let mut stitcher = Stitcher::new(PhysicalSize::new(W as u32, h as u32), 8, ColorInfo::srgb(), ScaleFactor(2.0));
+        let scroll = |stitcher: &mut Stitcher, offsets: &mut dyn Iterator<Item = usize>| {
+            for o in offsets {
+                stitcher.begin_movement();
+                stitcher.push(&frame(&content[o..o + h]));
+            }
+        };
+        let video = |stitcher: &mut Stitcher, frames: Range<u64>| {
+            stitcher.begin_movement();
+            for i in frames {
+                stitcher.push(&frame(&bar(h, 100 + i)));
+            }
+        };
+        let page = |stitcher: &Stitcher, end: usize| {
+            let out = stitcher.finish().unwrap();
+            let width = out.size.width as usize * 4;
+            assert_eq!(out.size.height as usize, end);
+            assert!(out.data.chunks_exact(width).eq(content[..end].iter().map(Vec::as_slice)), "a row differs");
+            stitcher.preview();
+        };
+        scroll(&mut stitcher, &mut (0..=600).step_by(40));
+        video(&mut stitcher, 0..200);
+        let early = stitcher.progress().bytes;
+        video(&mut stitcher, 200..1000);
+        let late = stitcher.progress().bytes;
+        let raw = (800 * h * W * 4) as u64;
+        assert!(late < early + raw / 8, "{early} bytes grew to {late}");
+        // Back on the page: the video's last piece goes, and the page grows on.
+        scroll(&mut stitcher, &mut (600..=1200).step_by(40));
+        page(&stitcher, 1200 + h);
+        // The undo steps still find their rows after the sweeps.
+        for _ in 0..10 {
+            assert!(stitcher.undo());
+        }
+        page(&stitcher, 800 + h);
     }
 }
