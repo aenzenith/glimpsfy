@@ -8,7 +8,7 @@
   <p>
     <a href="https://github.com/aenzenith/glimpsfy/releases/latest"><b>Download</b></a>
   </p>
-  <sub>Free and open source · macOS 14+, with Windows and Linux from the next release · seven languages</sub>
+  <sub>Free and open source · macOS 14+, Windows and Linux · seven languages</sub>
 </div>
 
 <br>
@@ -23,14 +23,19 @@ the result is on your clipboard, on your disk or behind a link within seconds.
 - **Capture** takes an area, a window, a display or all displays, with a loupe, window snapping
   and a delayed mode.
 - **Annotate** draws arrows, shapes, text, numbered steps, blur and pixelate on a toolbar attached
-  to the selection.
+  to the selection. Hold V and speak, and what you said becomes a note at the pointer; the speech
+  is read on your computer and the sound is not kept.
 - **OCR** copies the text of any region and decodes QR codes offline: through Apple's Vision
   engine on macOS, Windows' own engine on Windows, and PaddleOCR models that Glimpsfy downloads
   once on Windows and Linux.
 - **Record** captures the screen with system audio and the microphone, then trims it or exports it
   as a GIF.
 - **Share** copies, saves, pins or uploads a capture to a free image host, an S3 bucket or any
-  ShareX endpoint.
+  ShareX endpoint. The shelf gathers several captures at the edge of the screen, so you can order
+  them and drag, combine or send them together.
+- **Pin live** keeps a part of a window on top of everything else and shows it as it changes.
+- **Agents** can ask for a capture through a local MCP server on macOS, or ask you to mark a place
+  on the screen. Nothing reaches them before you allow it.
 - **History** keeps every capture and makes the text inside them searchable, and what is said in a
   recording too: a result opens the recording at the second the words are spoken. The text on the
   screen in a recording is searched as well once you turn that on.
@@ -45,12 +50,10 @@ Download the latest build from [Releases](https://github.com/aenzenith/glimpsfy/
   the first time, macOS asks whether to open an app downloaded from the internet; click Open. The
   first-run screen then walks you through the Screen Recording, Microphone and Accessibility
   permissions.
-- **Windows 10/11** (`-setup.exe` or `.msi`): the builds are attached to every release from the
-  next one on. The setup installs for the current user without an administrator prompt, and it
-  fetches WebView2 when the machine doesn't have it. The installers aren't signed yet, so
+- **Windows 10/11** (`-setup.exe` or `.msi`): the setup installs for the current user without an
+  administrator prompt, and it fetches WebView2 when the machine doesn't have it. The installers aren't signed yet, so
   SmartScreen stops the first start once: click More info, then Run anyway.
-- **Linux** (`.deb`, `.rpm` or `.AppImage`): the builds are attached to every release from the
-  next one on. `sudo apt install ./Glimpsfy_*.deb` or `sudo dnf install ./Glimpsfy-*.rpm` brings
+- **Linux** (`.deb`, `.rpm` or `.AppImage`): `sudo apt install ./Glimpsfy_*.deb` or `sudo dnf install ./Glimpsfy-*.rpm` brings
   the GStreamer plugins that recording needs. The AppImage carries its own, so you
   `chmod +x Glimpsfy_*.AppImage` and run it; it still needs FUSE to start, xdg-desktop-portal and
   PipeWire to capture on Wayland, and a Secret Service such as GNOME Keyring to keep upload keys.
