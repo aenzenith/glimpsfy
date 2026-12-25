@@ -1380,7 +1380,10 @@ function onKeyDown(e: KeyboardEvent): void {
   }
   // The beautify panel's sliders keep only their own keys (`BeautifyPanel.vue`).
   const slider = target instanceof HTMLInputElement && target.type === "range";
-  if (target && (target.isContentEditable || (!slider && ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)))) return;
+  if (target && (target.isContentEditable || (!slider && ["INPUT", "TEXTAREA"].includes(target.tagName)))) return;
+  // A menu such as the zoom one keeps the focus after its pick; it keeps only the keys that drive
+  // it, so the single-key shortcuts go on working.
+  if (target?.tagName === "SELECT" && /^(Arrow|Page|Home$|End$|Enter$|Tab$|Escape$| $)/.test(e.key)) return;
   // ⌘ on macOS, where ⌃ has always worked too; Ctrl elsewhere, where the Windows key is the system's.
   const command = isMac() ? e.metaKey || e.ctrlKey : e.ctrlKey;
   if (command && e.altKey && e.code === "KeyO") {
