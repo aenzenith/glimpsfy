@@ -395,6 +395,7 @@ impl Update {
             Ok(()) => app.restart(),
             Err(error) => {
                 recording::restart_failed(app);
+                recording::screen_text::resume(app);
                 trace::log(format!("[glimpsfy] update: {error}"));
                 let message = error.to_string();
                 *lock(&self.ready) = Some((update, bytes));

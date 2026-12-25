@@ -7,7 +7,7 @@
 //! database only, and leaves it with the recording.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
+use crate::settings::write_atomically;
 use crate::{trace, AppState};
 
 /// The reading of recordings for on-screen text went on, began or ended. Payload:
@@ -36,6 +37,8 @@ const GRID: PhysicalSize = PhysicalSize { width: 192, height: 108 };
 /// picture is read again. A moved pointer changes fewer.
 const LEVEL: u8 = 5;
 const CELLS: usize = 3;
+/// What the last exit left unread waits this long after the start, until the app has settled.
+const RESUME_AFTER: Duration = Duration::from_secs(20);
 
 /// What Settings shows about the recordings that were never read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -71,6 +74,47 @@ fn on(app: &AppHandle) -> bool {
 
 pub fn setup(app: &AppHandle) {
     app.manage(ScreenText::default());
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(RESUME_AFTER);
+        resume(&handle);
+    });
+}
+
+/// Where the recordings wait that an exit kept from being read.
+fn left_file(app: &AppHandle) -> Option<PathBuf> {
+    Some(crate::paths::data_dir(app).ok()?.join("screen-text-left.json"))
+}
+
+fn left(path: &Path) -> Vec<EntryId> {
+    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// Goes on with what the last exit, or an update that failed to install, interrupted.
+pub fn resume(app: &AppHandle) {
+    let Some(path) = left_file(app) else { return };
+    let ids = left(&path);
+    let _ = std::fs::remove_file(path);
+    if on(app) && !ids.is_empty() {
+        push(app, ids);
+    }
+}
+
+/// Writes down what is being read or waits, for [`resume`]. An exit may ask twice, and the take it
+/// waited for joins the queue in between.
+fn keep_left(app: &AppHandle) {
+    let waiting: Vec<EntryId> = {
+        let work = work(app);
+        let current = work.current.iter().filter(|(_, stop)| !stop.load(Ordering::SeqCst)).map(|(id, _)| id);
+        current.chain(&work.queue).cloned().collect()
+    };
+    let Some(path) = left_file(app).filter(|_| !waiting.is_empty()) else { return };
+    let mut ids = left(&path);
+    ids.extend(waiting.into_iter().filter(|id| !ids.contains(id)).collect::<Vec<_>>());
+    let written = serde_json::to_vec(&ids).map_err(std::io::Error::from).and_then(|b| write_atomically(&path, &b));
+    if let Err(error) = written {
+        trace::log(format!("[glimpsfy] on-screen text: what is left was not kept: {error}"));
+    }
 }
 
 /// A recording was added to the history, or its file was replaced: it is read when the switch
@@ -114,7 +158,10 @@ fn push(app: &AppHandle, ids: Vec<EntryId>) {
     {
         let mut work = work(app);
         for id in ids {
-            let known = work.queue.contains(&id) || work.current.as_ref().is_some_and(|(c, _)| *c == id);
+            // A reading that was stopped writes nothing any more, so its recording waits again; the
+            // one thread takes it up after it has left the stopped reading.
+            let being_read = work.current.as_ref().is_some_and(|(c, stop)| *c == id && !stop.load(Ordering::SeqCst));
+            let known = being_read || work.queue.contains(&id);
             if !known {
                 work.queue.push_back(id);
             }
@@ -161,6 +208,10 @@ pub fn forget_index(app: &AppHandle) -> CommandResult<()> {
     if let Some((_, stop)) = &work.current {
         stop.store(true, Ordering::SeqCst);
     }
+    // What the last exit left unread would bring its text back.
+    if let Some(path) = left_file(app) {
+        let _ = std::fs::remove_file(path);
+    }
     // Under the lock a finished reading writes with, so none lands after the deletion.
     crate::commands::history::store(app)?.forget_moments()?;
     Ok(())
@@ -172,6 +223,7 @@ pub fn end_for_exit(app: &AppHandle) {
     if app.try_state::<ScreenText>().is_none() {
         return;
     }
+    keep_left(app);
     stop(app);
     let deadline = Instant::now() + Duration::from_secs(2);
     while work(app).running && Instant::now() < deadline {
