@@ -601,7 +601,7 @@ fn capture_frozen(
     let pointer_display = displays.iter().find(|d| d.frame.contains(pointer)).map(|d| d.id);
     let front = front_window(&all_windows);
     let agent = if matches!(mode, CaptureMode::Area | CaptureMode::Mark) && interval.is_none() {
-        crate::agents::take_pick()
+        crate::agents::take_pick(mode)
     } else {
         None
     };

@@ -107,8 +107,9 @@ pub struct Agents {
     ticking: AtomicBool,
 }
 
-/// The request a selection opening now belongs to; the capture takes it (`take_pick`).
-static PICK: Mutex<Option<RequestId>> = Mutex::new(None);
+/// The request a selection opening now belongs to and the mode it opens in; the capture takes it
+/// (`take_pick`).
+static PICK: Mutex<Option<(RequestId, CaptureMode)>> = Mutex::new(None);
 
 fn agents(app: &AppHandle) -> tauri::State<'_, Agents> {
     app.state::<Agents>()
@@ -541,9 +542,10 @@ fn command_line_request(
 
 // -------------------------------------------------------------------------- the user's selection
 
-/// The request a capture that is opening now selects for; the capture takes it once.
-pub fn take_pick() -> Option<u64> {
-    PICK.lock().unwrap_or_else(|p| p.into_inner()).take()
+/// The request a capture that is opening now in `mode` selects for; the capture takes it once. One
+/// of another mode is the user's own, started while the request's could not open.
+pub fn take_pick(mode: CaptureMode) -> Option<RequestId> {
+    PICK.lock().unwrap_or_else(|p| p.into_inner()).take_if(|(_, wanted)| *wanted == mode).map(|(request, _)| request)
 }
 
 /// Opens the selection an allowed request asks the user for and waits for it. A request to mark
@@ -562,8 +564,8 @@ fn select(app: &AppHandle, request: RequestId, connection: u64, ask: &Ask) -> Re
         inner.picking = Some(Picking { request, connection, ask: ask.clone(), done });
     }
     arm(app, !agents(app).gate.view().queue.is_empty(), true);
-    *PICK.lock().unwrap_or_else(|p| p.into_inner()) = Some(request);
     let mode = if ask.is_marking() { CaptureMode::Mark } else { CaptureMode::Area };
+    *PICK.lock().unwrap_or_else(|p| p.into_inner()) = Some((request, mode));
     // The screen may have locked between the user's Allow and here.
     let opened = if agents(app).gate.is_locked() {
         Err(ToolError::ScreenLocked)
