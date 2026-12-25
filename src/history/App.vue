@@ -68,6 +68,7 @@ import { language, t, tp } from "../lib/i18n";
 import { ariaKeys, capsText, chord, commandHeld } from "../lib/keys";
 import { uploadsAllowed } from "../lib/network";
 import { codeOf, reasonText } from "../toast/reason";
+import { againText, losesDeletion } from "../upload/again";
 import { prepareUpload } from "../upload/flow";
 import FirstUploadDialog, { type DialogFile } from "../upload/FirstUploadDialog.vue";
 import { failureText } from "../upload/text";
@@ -168,6 +169,8 @@ const confirming = ref<
   // The host deletes on its own page, which is open now; the entries keep their link until the
   // user says the upload is gone there.
   | { kind: "forgetLink"; id: EntryId; host: string }
+  // Some of these entries have a hosted copy whose deletion key a new upload would replace.
+  | { kind: "uploadAgain"; ids: EntryId[]; lost: Entry[] }
   | { kind: "finishDelete"; ids: EntryId[]; host: string; options: DeleteOptions }
   | null
 >(null);
@@ -698,7 +701,9 @@ const act: Actions = {
       const entry = entryOf(id);
       return entry && entry.kind !== "textCopy" && entry.kind !== "series" && uploads.value.get(id)?.state !== "uploading";
     });
-    void uploadAll(wanted);
+    const lost = losesDeletion(wanted.map(entryOf).filter((e): e is Entry => !!e));
+    if (lost.length) confirming.value = { kind: "uploadAgain", ids: wanted, lost };
+    else void uploadAll(wanted);
   },
   cancelUpload(id) {
     const u = uploads.value.get(id);
@@ -1065,6 +1070,8 @@ async function confirmDialog(): Promise<void> {
     } else if (c.kind === "forgetLink") {
       await history_forget_link(c.id);
       toast(t("history.toast.linkForgotten"));
+    } else if (c.kind === "uploadAgain") {
+      void uploadAll(c.ids);
     } else {
       const report = await history_delete(c.ids, c.options);
       const n = report.outcomes.filter((o) => o.removed).length;
@@ -1089,6 +1096,7 @@ const confirmText = computed(() => {
       label: t("history.clear.confirm"),
     };
   }
+  if (c.kind === "uploadAgain") return againText(c.lost, hostName);
   if (c.kind === "forgetLink") {
     return { title: t("history.onPage.title", { host: c.host }), text: t("history.onPage.forgetText", { host: c.host }), label: t("history.onPage.forget") };
   }
@@ -1788,10 +1796,10 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
       :title="confirmText.title"
       :text="confirmText.text"
       :icon="confirming.kind === 'clear' ? 'history' : 'cloud'"
-      tone="danger"
+      :tone="confirming.kind === 'uploadAgain' ? 'warn' : 'danger'"
       :confirm-label="confirmText.label"
       :cancel-label="confirming.kind === 'forgetLink' || confirming.kind === 'finishDelete' ? t('history.onPage.notYet') : t('history.delete.cancel')"
-      destructive
+      :destructive="confirming.kind !== 'uploadAgain'"
       :busy="busy"
       @confirm="confirmDialog"
       @cancel="confirming = null"

@@ -41,6 +41,7 @@ import {
   type RecordingInfo,
   type TrimRange,
 } from "../lib/api/record";
+import { history_get } from "../lib/api/history";
 import { output_reveal } from "../lib/api/output";
 import { settings_get, settings_set } from "../lib/api/settings";
 import { transcript_save_cuts } from "../lib/api/transcript";
@@ -49,6 +50,7 @@ import {
   onUploadFailed,
   onUploadProgress,
   upload_file,
+  upload_providers,
   type ConsentInfo,
   type ProviderId,
   type UploadDone,
@@ -61,6 +63,7 @@ import { uploadsAllowed } from "../lib/network";
 import { can, isMac } from "../lib/platform";
 import type { Settings } from "../lib/settings";
 import FirstUploadDialog, { type DialogFile } from "../upload/FirstUploadDialog.vue";
+import { againText, losesDeletion } from "../upload/again";
 import { prepareUpload } from "../upload/flow";
 import { doneText, failureText, issueText } from "../upload/text";
 import { exportFormat, exportOptions, initialChoice, keptSources, MIN_KEPT_MS, trimOf, withEdge, type ExportChoice } from "./choice";
@@ -121,6 +124,8 @@ const preparing = ref(false);
 const confirming = ref(false);
 const trashing = ref(false);
 const asking = shallowRef<ConsentInfo | null>(null);
+/** The question before an upload that would replace the deletion key of an earlier one. */
+const again = shallowRef<ReturnType<typeof againText> | null>(null);
 /** Save moves the recording to the Trash and puts the MP4 in its place (Settings keep it). */
 const replaceOriginal = ref(false);
 /** The last save, said in the footer while the panel and the trim are as they were for it. */
@@ -286,6 +291,7 @@ function open(next: RecordingInfo): void {
   saved.value = null;
   preparing.value = false;
   asking.value = null;
+  again.value = null;
   confirming.value = false;
   if (job.value && job.value.recordingId !== next.result.id) job.value = null;
   goTo = null;
@@ -579,14 +585,24 @@ function copy(): void {
 
 /** Upload checks the host first, as every Upload does: no host or a broken one sends the user to
  * Settings › Upload before anything is encoded, and a host not confirmed yet asks first. */
-async function startUpload(): Promise<void> {
+async function startUpload(replace = false): Promise<void> {
   // ⌘U does nothing while Settings keep uploads off and the button is hidden.
   const i = info.value;
-  if (!uploadsAllowed.value || !i || job.value || preparing.value || asking.value) return;
+  if (!uploadsAllowed.value || !i || job.value || preparing.value || asking.value || again.value) return;
   problem.value = null;
   note.value = null;
   preparing.value = true;
   try {
+    if (!replace && i.entryId) {
+      // Without its entry nothing can be lost, so an entry that cannot be read asks nothing.
+      const entry = await history_get(i.entryId).catch(() => null);
+      const lost = entry ? losesDeletion([entry]) : [];
+      if (lost.length) {
+        const names = new Map((await upload_providers().catch(() => [])).map((p) => [p.id, p.name]));
+        if (info.value === i) again.value = againText(lost, (id) => names.get(id) ?? id);
+        return;
+      }
+    }
     const ready = await prepareUpload(null);
     // A new take can open in this window while the provider or the encoder is busy.
     if (info.value !== i || !uploadsAllowed.value) return;
@@ -643,7 +659,12 @@ function consentGiven(consent: ConsentInfo): void {
 
 function consentStale(): void {
   asking.value = null;
-  void startUpload();
+  void startUpload(true);
+}
+
+function uploadAgain(): void {
+  again.value = null;
+  void startUpload(true);
 }
 
 function anotherHost(): void {
@@ -683,7 +704,7 @@ async function trash(): Promise<void> {
 // ------------------------------------------------------------------------------ keyboard
 
 function onKeyDown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || confirming.value || asking.value || !info.value) return;
+  if (event.defaultPrevented || confirming.value || asking.value || again.value || !info.value) return;
   const target = event.target as Element | null;
   // ⌘ on macOS, where ⌃ has always worked too; Ctrl elsewhere, where the Windows key is the system's.
   const mod = isMac() ? event.metaKey || event.ctrlKey : event.ctrlKey;
@@ -984,7 +1005,7 @@ onUnmounted(() => {
             </p>
             <div class="r-outputs">
               <TipWrap v-if="uploadsAllowed" :tip="t('record.export.uploadTip')" :caps="['⌘', 'U']" align="start">
-                <button type="button" class="g-button" :disabled="preparing" @click="startUpload">
+                <button type="button" class="g-button" :disabled="preparing" @click="startUpload()">
                   <GIcon name="upload" :size="16" />{{ t("record.export.upload") }}
                 </button>
               </TipWrap>
@@ -1021,6 +1042,17 @@ onUnmounted(() => {
       :busy="trashing"
       @confirm="trash"
       @cancel="confirming = false"
+    />
+    <ConfirmDialog
+      v-if="again"
+      :title="again.title"
+      :text="again.text"
+      icon="cloud"
+      tone="warn"
+      :confirm-label="again.label"
+      :cancel-label="t('record.cancel')"
+      @confirm="uploadAgain"
+      @cancel="again = null"
     />
     <FirstUploadDialog
       v-if="asking"
