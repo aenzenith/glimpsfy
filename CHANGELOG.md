@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.10.0](https://github.com/aenzenith/glimpsfy/compare/v0.9.0...v0.10.0) (2026-12-25)
+
+
+### Features
+
+* **agents:** an agent could ask the user to mark a place on the screen ([0107056](https://github.com/aenzenith/glimpsfy/commit/0107056582f4eb8155742a9851d939d40e5752fb))
+* **annotate:** a note could be spoken while V is held down ([79d043d](https://github.com/aenzenith/glimpsfy/commit/79d043d5ef4e02947320b4b0d0aa3cc15c2cca20))
+* **capture:** an area of the screen could be watched for a change ([501c0ef](https://github.com/aenzenith/glimpsfy/commit/501c0efcbe7b4ee1f71f637dd6854ed23bccffee))
+* **history:** the search could find what is written on the screen in recordings ([382573a](https://github.com/aenzenith/glimpsfy/commit/382573a647f973a7ed2672b5d65f30bc2cace73b))
+* **pin:** a part of a window could be pinned live ([6a28ce0](https://github.com/aenzenith/glimpsfy/commit/6a28ce0d2044eebfdf405ba3d5ffa086e5e201e7))
+* **shelf:** captures could gather on a shelf at the edge of the screen ([1e9e9ad](https://github.com/aenzenith/glimpsfy/commit/1e9e9ad267884ff7bb1c35287cdc5074ea906809))
+
+
+### Bug Fixes
+
+* **agents:** an agent's request could take over a capture of another kind ([9b2e84d](https://github.com/aenzenith/glimpsfy/commit/9b2e84d265d7d58324d4bb67e28c2df096e1326a))
+* **annotate:** a spoken note could be missing from the copied image ([f39b205](https://github.com/aenzenith/glimpsfy/commit/f39b205420c2fbb99a272a622f580d2b2d088995))
+* **capture:** a selection could go to another purpose than its own ([e076644](https://github.com/aenzenith/glimpsfy/commit/e076644a706f66f43b443edecc8c00eec6b22f3c))
+* **capture:** an interval series seemed to run on after its folder could not be written ([ac525f3](https://github.com/aenzenith/glimpsfy/commit/ac525f32560c61a9fd64a992be6eed87b804ce8c))
+* **editor:** Retake named the wrong reason when a text model was missing ([a058012](https://github.com/aenzenith/glimpsfy/commit/a0580129f8016ca3905ea9879842e438f3a0bf89))
+* **editor:** single-key shortcuts did nothing after the zoom menu was used ([f0522fb](https://github.com/aenzenith/glimpsfy/commit/f0522fb4daa97ac736331e6d6691370cbccbd62c))
+* **history:** deleted text stayed readable in the database file ([20fc388](https://github.com/aenzenith/glimpsfy/commit/20fc388b9e17e185dfcba3f935341b79d9334e50))
+* **history:** deletion from the host was offered where the host cannot delete ([f2b1961](https://github.com/aenzenith/glimpsfy/commit/f2b1961621a6a3140ea73956bf8d23055a3897d3))
+* **history:** recordings could stay unread for on-screen text ([667c595](https://github.com/aenzenith/glimpsfy/commit/667c59524a36268d5ce76d155b9ddc0e238d6df7))
+* **ocr:** Smart Redaction missed a secret behind another name on the same line ([d75ad99](https://github.com/aenzenith/glimpsfy/commit/d75ad9942f5c055cc1083997c46ca43b95a4e9ea))
+* **pin:** a live pin stayed old after a quick pause and resume ([7672cc0](https://github.com/aenzenith/glimpsfy/commit/7672cc0ccdb5ac275e63bb918f2ac902f408d604))
+* **record:** a still screen's only picture could be lost ([753175d](https://github.com/aenzenith/glimpsfy/commit/753175d0b5893938da06c2a8e77e2159942980f4))
+* **record:** exports on Linux lost a still picture at a cut ([9cc79cf](https://github.com/aenzenith/glimpsfy/commit/9cc79cf1ddb4ec555add9f71ecaaa13cdb04b6f0))
+* **record:** leaving a word unchanged moved Japanese and Chinese words into the first one ([8cf9f00](https://github.com/aenzenith/glimpsfy/commit/8cf9f00f7225e89129175a74dc2119369a5635aa))
+* **settings:** global shortcuts could stay off after a shortcut was being recorded ([1f31734](https://github.com/aenzenith/glimpsfy/commit/1f31734e2c9234b3b6908b75a4a8013d802a6dea))
+* **shelf:** a dragged image landed wrong when one above it left ([d22357a](https://github.com/aenzenith/glimpsfy/commit/d22357a33be3815bd0cb408f5db148db61307b4d))
+* **shelf:** images dragged out together were deleted when the app quit ([d90413e](https://github.com/aenzenith/glimpsfy/commit/d90413e720df8452a969659b18f4754c6f3a6547))
+* **toast:** a closed upload or export came back with its next progress report ([7a4ad08](https://github.com/aenzenith/glimpsfy/commit/7a4ad0851f1549c7692aad54d42b09854d51f2b3))
+* **update:** a check without an answer was repeated only a day later ([9977291](https://github.com/aenzenith/glimpsfy/commit/9977291cfc6116ce4e69f8e708be7d875e170316))
+* **windows:** Glimpsfy's windows could stay hidden after a capture ([bee9f9d](https://github.com/aenzenith/glimpsfy/commit/bee9f9d211efb0ab98d3dca0f90e37b4a7e46fbf))
+
+
+### Performance
+
+* **record:** the menu bar glyph was drawn again four times a second ([d5322db](https://github.com/aenzenith/glimpsfy/commit/d5322db332f5b8c23945477ef63541aa531232e8))
+
 ## [0.9.0](https://github.com/aenzenith/glimpsfy/compare/v0.8.1...v0.9.0) (2026-12-24)
 
 
