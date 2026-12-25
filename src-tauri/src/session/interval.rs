@@ -247,7 +247,9 @@ pub fn start_area(app: &AppHandle, selection: Selection) -> CommandResult<Interv
         scale: Some(display.scale.0),
     };
     super::close(app, selection.capture_id, CloseReason::Interval);
+    // The overlay is gone, so an answer to its page alone would never be read.
     begin(app, plan, Target::Area { display: display.id, display_frame: display.frame, rect }, about)
+        .inspect_err(|error| windows::toast_failure(app, None, error))
 }
 
 /// Stops the series that runs; its thread writes what is queued and then tells every window.
@@ -441,6 +443,7 @@ impl Series {
                 thumbnail_at: None,
                 queued: queued.clone(),
                 failure: failure.clone(),
+                stop: self.stop.clone(),
             };
             thread::Builder::new().name("glimpsfy-interval-write".into()).spawn(move || writer.run(writer_jobs))
         };
@@ -669,6 +672,7 @@ struct Writer {
     thumbnail_at: Option<Instant>,
     queued: Arc<AtomicUsize>,
     failure: Arc<Mutex<Option<WriteFailure>>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Writer {
@@ -700,6 +704,8 @@ impl Writer {
 
     fn fail(&self, failure: WriteFailure) {
         lock(&self.failure).get_or_insert(failure);
+        // The next tick may be an hour away, and until then the series would seem to run.
+        self.stop.store(true, Ordering::SeqCst);
     }
 
     fn frame(&mut self, index: u32, due_ms: i64, frame: Frame) {
