@@ -293,6 +293,9 @@ pub enum ToastKind {
     /// The first live pin opened: macOS shows its recording indicator while one runs. Told once.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     LivePinIndicator,
+    /// The speech model's download, started from the voice note's card, ended: ready, or with
+    /// `error_code`.
+    SpeechModel,
 }
 
 /// Why an interval series stopped before its end, for a `SeriesStopped` toast.

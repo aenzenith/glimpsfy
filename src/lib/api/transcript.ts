@@ -2,7 +2,7 @@
 // kept with it. Mirrors src-tauri/src/commands/transcript.rs and crates/speech/src/transcript.rs.
 //
 // The speech runs on this machine. The model is downloaded once, and only when the user presses
-// a Download button (the trim window's panel or Settings › Recording). A transcript is kept next
+// a Download button (the trim window's panel, Settings › Recording or a voice note's card). A transcript is kept next
 // to the app's data with the recording's fingerprint, so a recording opened again is not
 // transcribed again; cuts never change the recording, they are applied to the exported file only.
 

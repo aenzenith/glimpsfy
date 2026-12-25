@@ -3,8 +3,8 @@
 //! in `recording/transcript.rs`.
 //!
 //! The speech runs on this machine. The only network traffic is the model download, and only
-//! `transcript_model_download` starts it: the trim window's Download button and the one in
-//! Settings call it, nothing else does (`crates/ocr/tests/network.rs` checks the sources).
+//! `transcript_model_download` starts it: the Download buttons of the trim window, of
+//! Settings and of a voice note's card call it, nothing else does (`crates/ocr/tests/network.rs` checks the sources).
 
 use std::time::{Duration, Instant};
 
@@ -70,8 +70,8 @@ pub async fn transcript_model(app: AppHandle) -> CommandResult<SpeechModelInfo> 
 }
 
 /// Downloads the speech model from the reviewed table, reporting `transcript://model-progress`.
-/// Only a user's click calls this (the trim window's panel, Settings › Recording); nothing in the
-/// app downloads the model on its own. Cancelling deletes the partial file. Fails with `offline`
+/// Only a user's click calls this (the trim window's panel, Settings › Recording, a voice
+/// note's card); nothing in the app downloads the model on its own. Cancelling deletes the partial file. Fails with `offline`
 /// while Settings › General keeps the app offline.
 #[tauri::command]
 pub async fn transcript_model_download(app: AppHandle, job: Option<String>) -> CommandResult<SpeechModelInfo> {
@@ -108,7 +108,12 @@ pub async fn transcript_model_remove(app: AppHandle) -> CommandResult<()> {
     if work::running(&app) || work::downloading(&app) {
         return Err(CommandError::new(ErrorCode::Busy, "the speech model is in use"));
     }
-    off_main(move || Ok(work::model_store(&app)?.remove()?)).await
+    off_main(move || {
+        // A voice note keeps the model in memory for a while.
+        crate::voice_note::let_go(&app)?;
+        Ok(work::model_store(&app)?.remove()?)
+    })
+    .await
 }
 
 /// The saved transcript of a recording, when it still belongs to the file, and the running job.

@@ -31,6 +31,9 @@ import type { ToolId as AnnotateTool } from "../annotate/prefs";
 import { TEXT_LAYER, textLayerComponent, type TextLayerContext } from "../annotate/textLayer";
 import { thumbnail, thumbnailOfPixels, uploadFlow } from "../annotate/upload";
 import { useSnapWords } from "../annotate/useSnapWords";
+import { useVoiceNotes } from "../annotate/useVoiceNotes";
+import VoiceMarks from "../annotate/VoiceMarks.vue";
+import VoiceNote from "../annotate/VoiceNote.vue";
 import { useRecognition } from "../ocr/useRecognition";
 import SensitiveMarks from "../ocr/SensitiveMarks.vue";
 import SensitivePanel from "../ocr/SensitivePanel.vue";
@@ -72,6 +75,7 @@ import { send_copy_path, send_list_targets, send_to_app, type SendTargets } from
 import { output_save_as_rendered } from "../lib/api/render";
 import { subject_copy, subject_copy_rendered } from "../lib/api/subject";
 import { upload_capture } from "../lib/api/upload";
+import { voice_ask_permission, voice_keep_capture, voice_keep_capture_rendered } from "../lib/api/voice";
 import { pin_open, pin_open_live, window_open_settings } from "../lib/api/windows";
 import { CAPTURE_CLOSED, CAPTURE_STARTED, OVERLAY_SELECTION_ENDED, OVERLAY_SELECTION_STARTED } from "../lib/events";
 import { t, tp, type Key } from "../lib/i18n";
@@ -445,6 +449,93 @@ function applySensitive(): void {
   void layoutBars();
 }
 
+// ------------------------------------------------------------------------- the voice notes
+//
+// V held down listens and its release writes a numbered note where the pointer was
+// (`useVoiceNotes.ts`). The pill and the cards stand beyond the tool bar and its strip.
+
+const voice = useVoiceNotes({ engine, say, ready: () => mode.value === "sel" });
+const voiceEl = ref<InstanceType<typeof VoiceNote> | null>(null);
+const voiceBox = ref<HTMLElement | null>(null);
+const voiceAt = ref<Point>({ x: -9999, y: -9999 });
+/** The pointer's last place inside the selection: the button and the bars lie beside it. */
+let lastInside: Point | null = null;
+const tools = computed(() => TOOLS.filter((item) => item?.id !== "voice" || voice.enabled.value));
+watch(tools, () => void layoutBars());
+
+/** Where a note spoken now goes, in frame pixels, or `null` while none can be spoken. */
+function voicePoint(): { x: number; y: number } | null {
+  const r = sel.value;
+  if (!r || mode.value !== "sel" || busy || annotations.busy()) return null;
+  const p = pointer.value && inside(r, pointer.value) ? pointer.value : lastInside;
+  return toFrame(p && inside(r, p) ? p : { x: r.x + r.w / 2, y: r.y + r.h / 2 });
+}
+
+function pressVoice(e: MouseEvent): void {
+  const p = e.button === 0 ? voicePoint() : null;
+  if (p) voice.press(p, "pointer");
+}
+
+/** Puts the pill or the card 8 px beyond the bars, on their side of the selection, or on the
+ * other side of the bars where the screen ends; it never covers them. */
+async function placeVoice(): Promise<void> {
+  await nextTick();
+  const el = voiceBox.value;
+  const p = placement.value;
+  if (!el || !p || !toolsEl.value) return;
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  const strip = stripTool.value ? p.strip : null;
+  const top = Math.min(p.tools.y, strip?.y ?? p.tools.y);
+  const bottom = Math.max(p.tools.y + toolsEl.value.offsetHeight, strip ? strip.y + (stripEl.value?.offsetHeight ?? 36) : 0);
+  const under = bottom + 8;
+  const over = top - 8 - h;
+  const fitsUnder = under + h <= view.h - 8;
+  const y = p.tSide === "below" ? (fitsUnder ? under : over) : over >= 8 ? over : under;
+  voiceAt.value = { x: Math.round(clamp(p.tools.x, 8, view.w - 8 - w)), y: Math.round(clamp(y, 8, view.h - 8 - h)) };
+}
+watch([voice.pill, voice.card, placement, stripTool], ([pill, card]) => {
+  if (pill || card) void placeVoice();
+});
+
+/** Before an output: lets the notes that are still read land in the drawing (3 s at most). */
+async function notesWritten(): Promise<void> {
+  if (busy || !voice.active()) return;
+  busy = true;
+  try {
+    await voice.settled();
+  } finally {
+    busy = false;
+  }
+}
+
+/** The permission card's button. The system's question would open under the overlay, so the
+ * capture closes first: into the history, or into the editor when the history keeps nothing. */
+async function askForVoice(): Promise<void> {
+  const c = voice.card.value;
+  const f = frame.value;
+  const r = sel.value;
+  if (c?.kind !== "noPermission" || !f || !r || busy) return;
+  if (!c.keeps) {
+    if (await handOff()) await voice_ask_permission().catch((error) => console.warn("voice_ask_permission", error));
+    return;
+  }
+  busy = true;
+  try {
+    engine.finishText();
+    const rendered = renderedSelection(f, r);
+    await beautify.settled();
+    if (rendered) {
+      await keepDrawings(f);
+      await voice_keep_capture_rendered(rendered);
+    } else await voice_keep_capture({ captureId: f.captureId, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } });
+  } catch (error) {
+    say(errorText(error));
+  } finally {
+    busy = false;
+  }
+}
+
 // --------------------------------------------------------------------- per-frame painting
 //
 // The parts that follow the pointer (the dim, the selection's edge, the size label, the crosshair
@@ -645,7 +736,7 @@ async function layoutBars(): Promise<void> {
   const tools = toolsEl.value;
   const actions = actionsEl.value;
   const strip = stripEl.value;
-  const active = tools.querySelector<HTMLElement>('.g-btn[aria-pressed="true"]');
+  const active = tools.querySelector<HTMLElement>('.g-btn[aria-pressed="true"]:not([data-id="voice"])');
   const center = active ? active.parentElement!.offsetLeft + active.offsetLeft + active.offsetWidth / 2 : 0;
   const widestTip = Math.max(0, ...[...actions.querySelectorAll<HTMLElement>(".g-tip")].map((e) => e.offsetWidth));
   placement.value = place(
@@ -690,6 +781,8 @@ function resetSelection(): void {
   beautify.open.value = false;
   sensitive.close();
   closeSend();
+  voice.reset();
+  lastInside = null;
   annotations.clear();
 }
 
@@ -929,10 +1022,12 @@ async function act(id: ActionId): Promise<void> {
   if (id === "scroll") return startScroll();
   if (id === "upload") {
     // ⌘U does nothing while the button is hidden.
+    await notesWritten();
     if (uploadsAllowed.value && frame.value && sel.value && !busy && mode.value === "sel") void uploads.start();
     return;
   }
   if (!WORKING_ACTIONS.includes(id)) return say(t("overlay.notReady"));
+  await notesWritten();
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel") return;
@@ -1020,6 +1115,7 @@ watch(sel, () => liveMenu.value?.close());
  * drawings; a selection without a subject says so and stays open. Esc closes the capture, which
  * stops the search. */
 async function copySubject(): Promise<void> {
+  await notesWritten();
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel" || !can("subjectLift")) return;
@@ -1044,6 +1140,7 @@ async function copySubject(): Promise<void> {
 /** Save as (⇧⌘S): the save panel, then a new file in the format of the chosen extension. A
  * cancelled panel brings the overlay back with the selection as it was. */
 async function saveAs(): Promise<void> {
+  await notesWritten();
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel") return;
@@ -1270,6 +1367,7 @@ const saveFormat = () => (beautify.pngOnce.value ? ("png" as const) : null);
  * renders the selection, as Copy does. The capture closes once the target is known to be
  * sendable; a missing target leaves it open and says so. */
 async function sendSelection(target: string | null): Promise<void> {
+  await notesWritten();
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel") return;
@@ -1611,6 +1709,7 @@ const uploadAsk = uploads.asking;
 /** Opens the capture in the editor with its drawings (⌘O); the overlay closes. Answers whether
  * the editor took it. */
 async function handOff(): Promise<boolean> {
+  await notesWritten();
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel") return false;
@@ -1636,6 +1735,7 @@ async function handOff(): Promise<boolean> {
 /** A text action that brings another app forward (A3) leaves the capture first: the drawings go
  * to the editor, and a capture without them closes. Copying never comes here. */
 async function leave(run: () => Promise<void>): Promise<void> {
+  await notesWritten();
   const f = frame.value;
   if (!f) return;
   if (annotations.hasDrawings()) {
@@ -1658,6 +1758,8 @@ function setTool(id: ToolId): void {
   if (id === "undo") return annotations.undo();
   if (id === "redo") return annotations.redo();
   if (id === "sensitive") return toggleSensitive();
+  // The microphone is held (`pressVoice`), so its click chooses nothing.
+  if (id === "voice") return;
   // A drawing tool puts the list of smart redaction away.
   if (sensitive.open.value) sensitive.close();
   tool.value = tool.value === id ? null : id;
@@ -1790,6 +1892,7 @@ function handleMove(e: MouseEvent): void {
   if (!frame.value) return;
   const p = point(e);
   pointer.value = p;
+  if (sel.value && inside(sel.value, p)) lastInside = p;
   if (mode.value === "scroll") {
     cursor.value = "default";
     return;
@@ -1984,6 +2087,8 @@ function onKeyDown(e: KeyboardEvent): void {
     if (pickerEl.value?.key(e)) e.preventDefault();
     return;
   }
+  // V listens while it is held; Return and Esc answer the card, and Esc takes a note back first.
+  if (voiceEl.value?.enter(e) || voice.keyDown(e, voicePoint)) return;
   // F turns beautify on or off for this capture at any moment, during a drag too; ⇧F is free.
   if (keyLetter(e) === "f" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && beautifiable.value) {
     e.preventDefault();
@@ -2181,6 +2286,7 @@ function onKeyDown(e: KeyboardEvent): void {
 
 function onKeyUp(e: KeyboardEvent): void {
   flushMove();
+  voice.keyUp(e);
   if (rulerOn.value) return rulerEl.value?.keyUp(e);
   if (e.key === "Alt") {
     allTips.value = false;
@@ -2413,6 +2519,11 @@ onUnmounted(() => {
         @update="beautify.updatePreset"
         @create="beautify.createPreset"
       />
+      <!-- The voice notes that are still spoken or read, and what they say about it. -->
+      <VoiceMarks v-if="hasSel && mode !== 'scroll'" :engine="engine" :marks="voice.marks.value" :view="annotationView" :area="liveArea" />
+      <div v-if="hasSel && mode === 'sel' && (voice.pill.value || voice.card.value)" ref="voiceBox" class="o-float o-voice" :style="at(voiceAt)" @mousedown.stop @dblclick.stop>
+        <VoiceNote ref="voiceEl" :voice="voice" surface="overlay" @permission="askForVoice" />
+      </div>
       <!-- What smart redaction found, marked over the selection while its list is open. -->
       <div v-if="sensitiveShown" class="o-textlayer">
         <SensitiveMarks :sensitive="sensitive" :view="annotationView" />
@@ -2501,7 +2612,7 @@ onUnmounted(() => {
       :style="at(placement?.tools ?? { x: -9999, y: -9999 })"
       @mousedown.stop
     >
-      <template v-for="(item, i) in TOOLS" :key="item ? item.id : `d${i}`">
+      <template v-for="(item, i) in tools" :key="item ? item.id : `d${i}`">
         <span v-if="!item" class="g-divider" role="separator" />
         <span v-else class="g-tipwrap">
           <button
@@ -2509,8 +2620,9 @@ onUnmounted(() => {
             class="g-btn"
             :data-id="item.id"
             :aria-label="t(item.label)"
-            :aria-pressed="item.momentary ? undefined : tool === item.id || (item.id === 'sensitive' && sensitive.open.value)"
+            :aria-pressed="item.id === 'voice' ? voice.pill.value === 'listening' : item.momentary ? undefined : tool === item.id || (item.id === 'sensitive' && sensitive.open.value)"
             :disabled="(item.id === 'undo' && !undoable) || (item.id === 'redo' && !redoable)"
+            @mousedown="item.id === 'voice' && pressVoice($event)"
             @click="setTool(item.id)"
           >
             <GIcon :name="toolIcon(item.id)" />
@@ -2636,7 +2748,8 @@ onUnmounted(() => {
   bottom: 168px;
 }
 .o-sendlist,
-.o-beautify {
+.o-beautify,
+.o-voice {
   z-index: 13;
 }
 /* Beautify is on for this capture: its button's glyph is iris (B11). */

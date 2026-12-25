@@ -12,6 +12,7 @@ export type ToolId =
   | "highlighter"
   | "text"
   | "step"
+  | "voice"
   | "magnify"
   | "blur"
   | "pixelate"
@@ -47,6 +48,9 @@ export const TOOLS: (Tool | null)[] = [
   null,
   { id: "text", label: "tool.text", key: "T" },
   { id: "step", label: "tool.step", key: "N" },
+  // Held, not chosen: it listens while V or the button is down (`useVoiceNotes.ts`). The pages
+  // leave it out while Settings › Recording keeps voice notes off.
+  { id: "voice", label: "tool.voice", key: "V", momentary: true },
   { id: "magnify", label: "tool.magnify", key: "Z" },
   null,
   { id: "blur", label: "tool.blur", key: "B" },
@@ -99,9 +103,10 @@ export const WORKING_ACTIONS: ActionId[] = [
 
 export const INKS = ["red", "orange", "yellow", "green", "cyan", "blue", "white", "black"] as const;
 
-/** The icon of a tool, which is the tool's id except for the magnifier's loupe. */
+/** The icon of a tool, which is the tool's id except for the magnifier's loupe and the
+ * microphone of voice notes. */
 export function toolIcon(id: string): string {
-  return id === "magnify" ? "loupe" : id;
+  return id === "magnify" ? "loupe" : id === "voice" ? "microphone" : id;
 }
 
 /** A tool's key for the keyboard, or `undefined` when no tool has it. */

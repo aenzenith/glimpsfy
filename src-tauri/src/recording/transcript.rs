@@ -421,8 +421,17 @@ fn run(
         };
         let _ = app.emit(transcript_events::PROGRESS, payload);
     };
-    let analysis = glimpsfy_speech::analyze(&engine, &audio, &options, &mut |p| report(p, false), cancel)
-        .map_err(|e| cancelled(e.into(), cancel))?;
+    let analysis = glimpsfy_speech::analyze(
+        &engine,
+        &audio,
+        &options,
+        &mut |p| {
+            report(p, false);
+            crate::voice_note::give_way(app, cancel);
+        },
+        cancel,
+    )
+    .map_err(|e| cancelled(e.into(), cancel))?;
     drop(engine);
     let total_ms = known.result.duration_ms;
     report(glimpsfy_speech::Progress { done_ms: total_ms, total_ms, words: Vec::new() }, true);

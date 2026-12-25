@@ -17,7 +17,7 @@
 //! 5. finds the silences of at least half a second that no word overlaps.
 //!
 //! Every step after the engine is plain Rust over times and levels, so another engine gets the
-//! same fillers and silences.
+//! same fillers and silences. A note spoken onto a picture takes a shorter way ([`note`]).
 //!
 //! # Threads and cancellation
 //!
@@ -39,6 +39,7 @@ pub mod captions;
 pub mod engine;
 pub mod fillers;
 pub mod model;
+pub mod note;
 pub mod silence;
 mod transcript;
 pub mod whisper;

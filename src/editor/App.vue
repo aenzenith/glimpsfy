@@ -26,6 +26,10 @@ import { defaultPrefs, flushPrefs, loadPrefs, savePrefs, type ToolId as Annotate
 import type { Bytes, PixelRect } from "../annotate/redact";
 import { TEXT_LAYER, textLayerComponent, type TextLayerContext, type View } from "../annotate/textLayer";
 import { useSnapWords } from "../annotate/useSnapWords";
+import { useVoiceNotes } from "../annotate/useVoiceNotes";
+import VoiceMarks from "../annotate/VoiceMarks.vue";
+import VoiceNote from "../annotate/VoiceNote.vue";
+import { voice_ask_permission } from "../lib/api/voice";
 import { thumbnailOfPixels, uploadFlow } from "../annotate/upload";
 import {
   IMAGE_FALLBACK,
@@ -492,6 +496,38 @@ async function createPreset(name: string): Promise<void> {
   }
 }
 
+// ------------------------------------------------------------------------- the voice notes
+//
+// V held down listens and its release writes a numbered note where the pointer was
+// (`useVoiceNotes.ts`); the pill and the cards stand where the page's messages do.
+
+const voice = useVoiceNotes({ engine, say, ready: () => source.value !== null && !cropMode.value });
+const voiceEl = ref<InstanceType<typeof VoiceNote> | null>(null);
+/** The pointer's last place over the exported part of the image. */
+let lastInside: { x: number; y: number } | null = null;
+const tools = computed(() => TOOLS.filter((item) => item?.id !== "voice" || voice.enabled.value));
+
+const within = (r: { x: number; y: number; width: number; height: number }, p: { x: number; y: number }) =>
+  p.x >= r.x && p.y >= r.y && p.x <= r.x + r.width && p.y <= r.y + r.height;
+
+/** Where a note spoken now goes, in image pixels, or `null` while none can be spoken. */
+function voicePoint(): { x: number; y: number } | null {
+  const r = area.value;
+  if (!source.value || !r || cropMode.value || busy.value || pan || engine.busy()) return null;
+  const p = lastPoint && within(r, lastPoint) ? lastPoint : lastInside;
+  return p && within(r, p) ? p : { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+}
+
+function pressVoice(e: MouseEvent): void {
+  const p = e.button === 0 ? voicePoint() : null;
+  if (p) voice.press(p, "pointer");
+}
+
+function askForVoice(): void {
+  voice.cancel();
+  void voice_ask_permission().catch((error) => console.warn("voice_ask_permission", error));
+}
+
 // ------------------------------------------------------------------------------- messages
 
 function say(text: string): void {
@@ -540,6 +576,8 @@ async function show(img: EditorImage): Promise<void> {
       return;
     }
     if (loadingToken !== img.token) return;
+    voice.reset();
+    lastInside = null;
     const previous = image.value;
     const { width, height } = next.pixels;
     image.value = img;
@@ -704,8 +742,9 @@ async function output(kind: "copy" | "save" | "saveAs", format: ImageFormat | nu
   if (busy.value) return false;
   busy.value = true;
   try {
-    // The image without its background may still be on its way.
+    // The image without its background may still be on its way, and a voice note too.
     await baseChain;
+    await voice.settled();
     const r = rendered();
     if (!r) return false;
     // The canvas stays open while the file is written: only what was rendered counts as saved.
@@ -736,6 +775,7 @@ async function staged(then: (path: string) => Promise<unknown>): Promise<void> {
   busy.value = true;
   try {
     await baseChain;
+    await voice.settled();
     const r = rendered();
     if (!r) return;
     await then(await output_stage_rendered(r));
@@ -770,7 +810,8 @@ const uploads = uploadFlow({
 });
 const uploadAsk = uploads.asking;
 /** ⌘U does nothing while Settings keep uploads off and the button is hidden. */
-const upload = () => {
+const upload = async () => {
+  await voice.settled();
   if (uploadsAllowed.value) void uploads.start();
 };
 
@@ -782,6 +823,7 @@ const pin = () => staged((path) => pin_open({ kind: "file", path, scale: scale.v
 async function retake(): Promise<void> {
   const img = image.value;
   if (!img || !source.value) return;
+  await voice.settled();
   engine.finishText();
   try {
     await retake_open({ kind: "editor", token: img.token, document: JSON.stringify(serializeDocument(engine.doc)) });
@@ -1218,6 +1260,7 @@ function onPointerMove(e: PointerEvent): void {
     return;
   }
   lastPoint = p;
+  if (area.value && within(area.value, p)) lastInside = p;
   aim(p, commandHeld(e), e.altKey);
   updateReadout(p);
 }
@@ -1298,6 +1341,8 @@ function chooseTool(id: ToolId): void {
   if (id === "undo") return engine.undo();
   if (id === "redo") return engine.redo();
   if (id === "sensitive") return toggleSensitive();
+  // The microphone is held (`pressVoice`), so its click chooses nothing.
+  if (id === "voice") return;
   // A drawing tool puts the list of smart redaction away.
   if (sensitive.open.value) sensitive.close();
   const next = engine.tool === id ? null : (id as AnnotateTool);
@@ -1348,6 +1393,8 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   if (!source.value) return;
+  // V listens while it is held; Return and Esc answer the card, and Esc takes a note back first.
+  if (voiceEl.value?.enter(e) || voice.keyDown(e, voicePoint)) return;
   if (e.key === "Escape" && lifting.value) {
     e.preventDefault();
     cancelLift();
@@ -1428,6 +1475,7 @@ function onKeyDown(e: KeyboardEvent): void {
 }
 
 function onKeyUp(e: KeyboardEvent): void {
+  voice.keyUp(e);
   if (e.key === commandKeyName() && lastPoint && !pan && !engine.busy()) aim(lastPoint, false, e.altKey);
   if (e.key === "Alt") {
     if (engine.busy()) engine.setFree(false);
@@ -1488,8 +1536,11 @@ onMounted(async () => {
       // While arrivals are asked about or shown the window stays, as a window with a sheet does;
       // closing then would take a capture away that cannot be taken again.
       if (closing || receiving) return;
+      await voice.settled();
       if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
+      if (closing || receiving) return;
       closing = true;
+      voice.reset();
       await release();
       // A window that failed to hide still loads its page again, or it could never close.
       await win.hide().catch(() => {});
@@ -1501,6 +1552,7 @@ onMounted(async () => {
   stops.push(
     await onWindow<EditorLeave>(EDITOR_LEAVE_ASKED, async ({ then }) => {
       if (closing || receiving) return;
+      await voice.settled();
       if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
       try {
         await editor_set_unsaved(false);
@@ -1591,15 +1643,16 @@ onUnmounted(() => {
         :aria-label="t('overlay.tools')"
         :data-scrolls="railScrolls || undefined"
       >
-        <template v-for="(item, i) in TOOLS" :key="item ? item.id : `d${i}`">
+        <template v-for="(item, i) in tools" :key="item ? item.id : `d${i}`">
           <span v-if="!item" class="g-divider" role="separator" />
           <TipWrap v-else :tip="t(item.label)" :caps="caps(item.key)" side="right">
             <button
               type="button"
               class="g-btn"
               :aria-label="t(item.label)"
-              :aria-pressed="item.momentary ? undefined : tool === item.id || (item.id === 'sensitive' && sensitive.open.value)"
+              :aria-pressed="item.id === 'voice' ? voice.pill.value === 'listening' : item.momentary ? undefined : tool === item.id || (item.id === 'sensitive' && sensitive.open.value)"
               :disabled="!source || (item.id === 'undo' && !undoable) || (item.id === 'redo' && !redoable)"
+              @mousedown="item.id === 'voice' && pressVoice($event)"
               @click="chooseTool(item.id)"
             >
               <GIcon :name="toolIcon(item.id)" />
@@ -1642,6 +1695,7 @@ onUnmounted(() => {
         <canvas v-if="ringShown && source" :key="source.colorSpace" ref="ringEl" class="e-ring" aria-hidden="true" />
         <div v-if="halo" class="e-halo" :style="halo.clip" aria-hidden="true"><canvas ref="haloEl" :style="halo.image" /></div>
         <Surface v-if="source" :engine="engine" :source="source" :view="view" :area="area" />
+        <VoiceMarks v-if="source" :engine="engine" :marks="voice.marks.value" :view="view" :area="area" />
         <Overview v-if="overviewShown && source && area" :source="source" :area="area" :view="view" :room="room" @pan="panTo" />
         <div v-if="liftSlow && imageBox" class="e-sweep" :style="imageBox" aria-hidden="true" />
         <div v-if="gridStyle" class="e-pixgrid" :style="gridStyle" aria-hidden="true" />
@@ -1761,6 +1815,9 @@ onUnmounted(() => {
           @create="createPreset"
         />
         <div v-if="message" class="g-hint g-glass e-message" role="status">{{ message }}</div>
+        <div v-else-if="voice.pill.value || voice.card.value" class="e-voice" @pointerdown.stop @mousedown.stop @dblclick.stop @wheel.stop>
+          <VoiceNote ref="voiceEl" :voice="voice" surface="editor" @permission="askForVoice" />
+        </div>
       </div>
       <SensitivePanel
         v-if="sensitive.open.value && source"
@@ -2099,6 +2156,13 @@ onUnmounted(() => {
   bottom: 60px;
   transform: translateX(-50%);
   padding: 0 14px;
+}
+.e-voice {
+  position: absolute;
+  z-index: 25;
+  left: 50%;
+  bottom: 60px;
+  transform: translateX(-50%);
 }
 .e-status .e-facts {
   flex: 0 1 auto;

@@ -231,6 +231,8 @@ export type Recording = Extra & {
   /** The language the trim window reads a recording's speech in: a model code ("tr", "en") or
    * "auto" to detect it. The Text panel's language pop-up sets it. */
   transcriptLanguage: string;
+  /** Whether holding V in the overlay and the editor speaks a note onto the image. */
+  voiceNotes: boolean;
   /** A silence at least this long counts as long for "Shorten": 500, 1000 or 2000. */
   silenceThresholdMs: number;
   /** Whether "Shorten" leaves 0.3 s of a long silence (true) or cuts it whole (false). */

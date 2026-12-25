@@ -46,7 +46,9 @@ export type ToastKind =
   /** `settings.json` could not be read at launch, so no setting is saved. */
   | "settingsUnreadable"
   | "livePinLimit"
-  | "livePinIndicator";
+  | "livePinIndicator"
+  /** The speech model that a voice note's card downloaded is ready, or `errorCode` says why not. */
+  | "speechModel";
 
 /** Why an interval series stopped before its end. */
 export type SeriesStop = "diskFull" | "stalled" | "permission" | "windowGone";

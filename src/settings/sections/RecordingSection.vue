@@ -31,7 +31,7 @@ import {
   type SpeechModelInfo,
   type SpeechModelProgress,
 } from "../../lib/api/transcript";
-import { t, tp } from "../../lib/i18n";
+import { language, t, tp } from "../../lib/i18n";
 import { can } from "../../lib/platform";
 import type { Corner, KeysPosition, RecordingResolution, RingColor, Settings, Size2, Size3, VideoCodec, WebcamShape } from "../../lib/settings";
 import { update } from "../store";
@@ -45,7 +45,7 @@ const cleanDesktopId = uid("clean");
 const ids = {
   codec: uid("codec"), fps: uid("fps"), resolution: uid("res"), system: uid("sys"), mic: uid("mic"), micDevice: uid("micdev"), tracks: uid("tracks"),
   countdown: uid("count"), clicks: uid("clicks"), ring: uid("ring"), ringSize: uid("ringsize"), keys: uid("keys"), keysPosition: uid("keypos"), keysSize: uid("keysize"), keysOnly: uid("keysonly"),
-  camera: uid("cam"), shape: uid("shape"), camSize: uid("camsize"), corner: uid("corner"), gifFps: uid("giffps"), gifWidth: uid("gifw"), screenText: uid("screentext"),
+  camera: uid("cam"), shape: uid("shape"), camSize: uid("camsize"), corner: uid("corner"), gifFps: uid("giffps"), gifWidth: uid("gifw"), screenText: uid("screentext"), speechLanguage: uid("speechlang"), voiceNotes: uid("voicenotes"),
 };
 
 // ------------------------------------------------------------------------------------ devices
@@ -325,6 +325,20 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => stopScreen?.());
 
+/** The languages the trim window offers too (`recorder/Transcript.vue`), and a saved one that is
+ * not among them. */
+const speechLanguages = computed(() => {
+  const codes = ["tr", "en", "de", "es", "ru", "ja", "zh"];
+  const saved = r.value.transcriptLanguage;
+  if (saved && saved !== "auto" && !codes.includes(saved)) codes.push(saved);
+  const names = new Intl.DisplayNames([language.value], { type: "language" });
+  const name = (code: string) => {
+    const text = names.of(code) ?? code;
+    return text.charAt(0).toLocaleUpperCase(language.value) + text.slice(1);
+  };
+  return [{ value: "auto", label: t("record.transcript.auto") }, ...codes.map((code) => ({ value: code, label: name(code) }))];
+});
+
 // ------------------------------------------------------------------------------ ring swatches
 const swatchRow = ref<HTMLElement | null>(null);
 function pickColour(value: RingColor, focus = false): void {
@@ -529,5 +543,16 @@ function swatchKey(event: KeyboardEvent): void {
         <button v-else type="button" class="g-button" :disabled="offline" @click="downloadSpeech">{{ t("settings.recording.speechModelDownload") }}</button>
       </FormRow>
     </template>
+    <FormRow :label="t('settings.recording.speechLanguage')" :for="ids.speechLanguage" :help="t('settings.recording.speechLanguageHelp')">
+      <SelectControl
+        :id="ids.speechLanguage"
+        :model-value="r.transcriptLanguage || 'auto'"
+        :options="speechLanguages"
+        @update:model-value="(v) => update((s) => (s.recording.transcriptLanguage = v))"
+      />
+    </FormRow>
+    <FormRow :label="t('settings.recording.voiceNotes')" :for="ids.voiceNotes" :help="t('settings.recording.voiceNotesHelp')">
+      <SwitchControl :id="ids.voiceNotes" :model-value="r.voiceNotes" @update:model-value="(v) => update((s) => (s.recording.voiceNotes = v))" />
+    </FormRow>
   </div>
 </template>

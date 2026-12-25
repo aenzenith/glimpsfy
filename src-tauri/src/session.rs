@@ -1265,6 +1265,8 @@ pub fn close(app: &AppHandle, id: CaptureId, reason: CloseReason) -> Option<Arc<
     }
     // A scrolling capture of this one stops with it, its result unused.
     crate::scroll::closed(app, id);
+    // So do the voice notes that are not written yet, and their microphone.
+    crate::voice_note::capture_closed(app);
     windows::hide_overlays(app);
     let _ = app.emit(events::CAPTURE_CLOSED, CaptureClosed { capture_id: id, reason });
     *state.sessions.recent.lock().unwrap_or_else(|p| p.into_inner()) = Some(Recent {

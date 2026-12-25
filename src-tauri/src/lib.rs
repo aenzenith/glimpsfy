@@ -15,6 +15,7 @@
 //! - `macos`: AppKit glue (panels, levels, pasteboard, display changes).
 //! - `desktop/`: the same on Windows and Linux: `mod.rs` holds what Tauri's cross-platform API
 //!   does for both, `windows.rs` and `linux.rs` what needs the system itself.
+//! - `voice_note`: the microphone while V is held and the queue that reads what was said.
 //! - `trace`, `dev`: latency marks and the dev-only measurement switches.
 //! - `agents/`: the local MCP server's listener, the approval card's answers and the log; the
 //!   protocol and the gate are `crates/mcp`.
@@ -58,6 +59,7 @@ mod stage;
 mod trace;
 mod tray;
 mod update;
+mod voice_note;
 mod windows;
 
 use std::sync::Arc;
@@ -153,6 +155,7 @@ pub fn run() {
             commands::upload::setup(&handle);
             // Screen recording: the recorder, its windows and the trim window's library.
             recording::setup(&handle);
+            voice_note::setup(&handle);
             // App shell: the icon as Settings has it, the popover, no pins from an earlier run,
             // and the first-run window when it is due.
             tray::set_visible(&handle, app.state::<AppState>().settings.get().general.show_menu_bar_icon);
@@ -228,6 +231,7 @@ pub fn run() {
                 recording::transcript::end_for_exit(app);
                 recording::screen_text::end_for_exit(app);
                 pins::live::end_all();
+                voice_note::end_for_exit(app);
                 if *code != Some(tauri::RESTART_EXIT_CODE) && recording::hold_exit(app) {
                     api.prevent_exit();
                 }

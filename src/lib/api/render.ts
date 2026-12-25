@@ -118,6 +118,8 @@ export const upload_capture_rendered = (image: RenderedImage, providerId: Provid
  * its file's path when it is `null`; the capture closes. */
 export const send_rendered = (image: RenderedImage, sendTarget: string | null) =>
   rendered<Sent>("send_rendered", image, null, { sendTarget });
+/** `voice_keep_capture` with drawings, which stay editable in the history (`voice.ts`). */
+export const voice_keep_capture_rendered = (image: RenderedImage) => rendered<void>("voice_keep_capture_rendered", image);
 
 /** Opens an image file in the editor window (a history entry gives its id). */
 export const editor_open = (path: string, entryId: string | null = null) => call<EditorImage>("editor_open", { path, entryId });

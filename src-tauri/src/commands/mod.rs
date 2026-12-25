@@ -26,6 +26,7 @@ pub mod subject;
 pub mod transcript;
 pub mod update;
 pub mod upload;
+pub mod voice;
 pub mod windows;
 
 /// The one list of commands.
@@ -216,6 +217,13 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         shelf::shelf_pull,
         shelf::shelf_drop,
         shelf::shelf_release,
+        voice::voice_start,
+        voice::voice_stop,
+        voice::voice_cancel,
+        voice::voice_download_model,
+        voice::voice_keep_capture,
+        voice::voice_keep_capture_rendered,
+        voice::voice_ask_permission,
         // agents (the local MCP server)
         agents::agents_state,
         agents::agents_answer,

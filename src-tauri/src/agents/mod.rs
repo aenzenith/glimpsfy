@@ -278,6 +278,9 @@ fn tick(app: &AppHandle) {
 #[cfg(target_os = "macos")]
 fn session_changed(app: &AppHandle, change: crate::macos::approval::SessionChange) {
     use crate::macos::approval::SessionChange;
+    if change != SessionChange::Unlocked {
+        crate::voice_note::screen_gone(app);
+    }
     let state = agents(app);
     match change {
         SessionChange::Locked => state.gate.lock_screen(),

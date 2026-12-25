@@ -10,7 +10,7 @@
   <string>Glimpsfy reads the screen to take the screenshots and recordings you start.</string>
   <!-- Asked the first time a recording uses the microphone. -->
   <key>NSMicrophoneUsageDescription</key>
-  <string>Glimpsfy records your voice with the screen when you turn on the microphone for a recording.</string>
+  <string>Glimpsfy records your voice with the screen when you turn on the microphone for a recording, and listens while you hold V to speak a note onto a screenshot. The sound of a note is never saved.</string>
   <!-- Asked the first time a recording shows the webcam bubble. -->
   <key>NSCameraUsageDescription</key>
   <string>Glimpsfy shows your camera in the webcam bubble of a recording when you turn it on.</string>

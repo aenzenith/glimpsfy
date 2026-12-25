@@ -878,6 +878,10 @@ pub struct Recording {
     /// The language the trim window's text panel reads a recording's speech in, as the speech
     /// model's code ("tr", "en"…), or "auto" to let the model detect it.
     pub transcript_language: String,
+    /// Whether holding V in the overlay and the editor speaks a note onto the image
+    /// (`voice_note.rs`). Off by default where the speech model runs on the CPU and a note takes
+    /// several seconds.
+    pub voice_notes: bool,
     /// A silence counts as long from this many milliseconds: 500, 1000 or 2000 (the Shorten
     /// menu of the text panel).
     pub silence_threshold_ms: u32,
@@ -923,6 +927,7 @@ impl Default for Recording {
             ink_fades: false,
             time_limit_minutes: None,
             transcript_language: "auto".into(),
+            voice_notes: cfg!(target_os = "macos"),
             silence_threshold_ms: 1000,
             silence_shorten: true,
             replace_original: false,

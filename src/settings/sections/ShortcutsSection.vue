@@ -182,6 +182,7 @@ const TOOLS: RefRow[] = [
   { name: "settings.shortcuts.overlay.highlighter", caps: ["H"] },
   { name: "settings.shortcuts.overlay.text", caps: ["T"] },
   { name: "settings.shortcuts.overlay.step", caps: ["N"] },
+  { name: "tool.voice", caps: ["V"] },
   { name: "settings.shortcuts.overlay.blur", caps: ["B"] },
   { name: "settings.shortcuts.overlay.pixelate", caps: ["X"] },
   { name: "settings.shortcuts.overlay.spotlight", caps: ["S"] },

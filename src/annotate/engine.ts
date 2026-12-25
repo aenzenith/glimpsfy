@@ -17,6 +17,7 @@ import type { AnnotationDocument, AnnotationObject, BeautifyStyle, Color, Magnif
 import { textSize } from "./draw";
 import { boxTo, clamp, contains, frameOf, handlesOf, hits, moved, rectFrom, resized, snapAngle, type Handle } from "./geometry";
 import { keepLoupe, keepRing, magnifyPart, placeLoupe, sizeRing, type Magnify, type MagnifyPart } from "./magnify";
+import { placeNote } from "./note";
 import type { AnnotatePrefs, ToolId, ToolOptions } from "./prefs";
 import { endWord, range, shapesFor, snaps, wordAt, type SnapShape, type SnapWord } from "./snap";
 import {
@@ -562,6 +563,26 @@ export class AnnotationEngine {
     this.bump();
   }
 
+  /** A voice note (`useVoiceNotes.ts`): a step with the next number at `p` and `text` beside it,
+   * in the text tool's ink and size, as one undo step. Both are ordinary objects from then on. */
+  addNote(p: Point, text: string): void {
+    const words = text.trim();
+    if (!words) return;
+    this.finishText();
+    const s = this.scale;
+    const o = this.prefs.tools.text;
+    const area = this.exportRect();
+    const diameter = (STEP_BASE + STEP_SIZES[this.prefs.tools.step.width]) * s;
+    const step = { id: newId("step"), hidden: false, locked: false, kind: "step" as const, number: this.nextStep(), color: ink(o.ink), diameter };
+    const blank = { id: newId("text"), hidden: false, locked: false, kind: "text" as const, origin: p, text: words, fontSize: TEXT_SIZES[o.size] * s, color: ink(o.ink), background: null, maxWidth: null };
+    const styled = this.styled(blank, o) as typeof blank;
+    const placed = placeNote(p, diameter, area, s, styled.fontSize, (maxWidth) => textSize({ ...styled, maxWidth }));
+    this.apply((objects) => [...objects, { ...step, center: placed.center }, { ...styled, origin: placed.origin, maxWidth: placed.maxWidth }]);
+    this.selectedId = null;
+    this.groupIds = [];
+    this.bump();
+  }
+
   duplicate(): void {
     const source = this.selected();
     if (!source || source.kind === "crop") return;
@@ -770,7 +791,8 @@ export class AnnotationEngine {
 
   // ------------------------------------------------------------------------- new objects
 
-  private nextStep(): number {
+  /** The number the next step gets, which the placeholder of a voice note shows too. */
+  nextStep(): number {
     return this.doc.objects.reduce((n, o) => (o.kind === "step" ? Math.max(n, o.number) : n), 0) + 1;
   }
 
