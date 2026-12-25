@@ -13,6 +13,7 @@ pub mod capture;
 pub mod color;
 pub mod error;
 pub mod history;
+pub mod marks;
 pub mod ocr;
 pub mod output;
 pub mod permissions;
@@ -234,6 +235,12 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         agents::agents_log,
         agents::agents_clear_log,
         agents::agents_command,
+        // marking for an agent
+        marks::marks_for,
+        marks::marks_confirm,
+        marks::marks_send,
+        marks::marks_copy,
+        marks::marks_delete,
         // settings
         settings::settings_get,
         settings::settings_set,

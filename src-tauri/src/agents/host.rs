@@ -13,8 +13,9 @@ use glimpsfy_mcp::tools::{self, Ask, Content, ToolError};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
+use super::marks::MarkSet;
 use super::{agents, emit_state, log, now_ms};
-use crate::commands::agents::{AgentAskKind, AgentLogEntry, AgentOutcome, AgentToast};
+use crate::commands::agents::{AgentAskKind, AgentLogEntry, AgentOutcome, AgentToast, MarksNews};
 use crate::commands::history::{record_capture, CaptureHandoff};
 use crate::{windows, AppState};
 
@@ -29,6 +30,23 @@ pub struct Card {
     pub boxes: Vec<[f64; 4]>,
     /// The shortcut's action a request from the command line asks to run (`super::ask_first`).
     pub action: Option<crate::shortcuts::Action>,
+    /// What an agent asks the user to mark.
+    pub question: Option<String>,
+}
+
+impl Card {
+    pub fn empty(kind: AgentAskKind) -> Card {
+        Card {
+            kind,
+            target: None,
+            width: None,
+            height: None,
+            thumbnail: None,
+            boxes: Vec::new(),
+            action: None,
+            question: None,
+        }
+    }
 }
 
 pub struct AppHost {
@@ -41,6 +59,7 @@ fn kind_of(ask: &Ask) -> AgentAskKind {
         Ask::Display { .. } | Ask::ListDisplays => AgentAskKind::Display,
         Ask::Area { .. } => AgentAskKind::Area,
         Ask::Text { .. } => AgentAskKind::Text,
+        Ask::Mark { .. } | Ask::Marks => AgentAskKind::Mark,
     }
 }
 
@@ -64,14 +83,15 @@ fn sent_size(size: PhysicalSize, max_edge: u32) -> PhysicalSize {
     )
 }
 
-/// The PNG a request sends: scaled to its long edge, and further until it fits in 5 MB.
-fn png(frame: &Frame, max_edge: u32) -> Result<Vec<u8>, ToolError> {
+/// The PNG a request sends, with its size: scaled to its long edge, and further until it fits in
+/// 5 MB.
+pub(super) fn png(frame: &Frame, max_edge: u32) -> Result<(Vec<u8>, PhysicalSize), ToolError> {
     let mut size = sent_size(frame.size, max_edge);
     loop {
         let scaled = if size == frame.size { frame.clone() } else { frame.resized(size) };
         let bytes = scaled.encode_png(PngEffort::Fast).map_err(capture_error)?;
         if bytes.len() <= tools::MAX_IMAGE_BYTES || size.width.max(size.height) <= tools::MIN_EDGE {
-            return Ok(bytes);
+            return Ok((bytes, size));
         }
         size = PhysicalSize::new((size.width * 3 / 4).max(1), (size.height * 3 / 4).max(1));
     }
@@ -87,9 +107,10 @@ pub(super) fn deliverable(app: &AppHandle, ask: &Ask, frame: Frame) -> Result<Ve
     match ask {
         Ask::Text { .. } => Ok(vec![Content::Text(read(app, frame)?.text)]),
         Ask::Window { max_edge, .. } | Ask::Display { max_edge, .. } | Ask::Area { max_edge, .. } => {
-            Ok(vec![Content::Png(png(&frame, *max_edge)?)])
+            Ok(vec![Content::Png(png(&frame, *max_edge)?.0)])
         }
         Ask::ListDisplays => Err(ToolError::Failed("list_displays sends no image".into())),
+        Ask::Mark { .. } | Ask::Marks => Err(ToolError::Failed("marks leave only as the user drew them".into())),
     }
 }
 
@@ -191,9 +212,11 @@ impl AppHost {
                 });
                 Ok((frame, target))
             }
-            Ask::Area { rect: None, .. } | Ask::Text { rect: None } | Ask::ListDisplays => {
-                Err(ToolError::Failed("this request takes nothing before the user selects".into()))
-            }
+            Ask::Area { rect: None, .. }
+            | Ask::Text { rect: None }
+            | Ask::Mark { .. }
+            | Ask::Marks
+            | Ask::ListDisplays => Err(ToolError::Failed("this request takes nothing before the user selects".into())),
         }
     }
 }
@@ -213,6 +236,11 @@ impl Host for AppHost {
         let state = agents(&self.app);
         if let Some(c) = state.locked().connections.get_mut(&connection) {
             c.connected = false;
+        }
+        // A marking it asked for goes on, and its marks wait for the agent to come back.
+        let asked = state.locked().picking.as_ref().filter(|p| p.connection == connection).map(|p| p.request);
+        if let Some(request) = asked {
+            super::marking::abandoned(&self.app, request);
         }
         emit_state(&self.app);
     }
@@ -243,8 +271,10 @@ impl Host for AppHost {
             return Err(ToolError::PermissionMissing);
         }
         let kind = kind_of(ask);
-        let mut card =
-            Card { kind, target: None, width: None, height: None, thumbnail: None, boxes: Vec::new(), action: None };
+        let mut card = Card::empty(kind);
+        if let Ask::Mark { question, .. } = ask {
+            card.question = Some(question.clone());
+        }
         let content = if ask.is_pick() {
             Vec::new()
         } else {
@@ -269,7 +299,7 @@ impl Host for AppHost {
                     let size = sent_size(frame.size, *max_edge);
                     card.width = Some(size.width);
                     card.height = Some(size.height);
-                    vec![Content::Png(png(&frame, *max_edge)?)]
+                    vec![Content::Png(png(&frame, *max_edge)?.0)]
                 }
                 _ => Vec::new(),
             }
@@ -285,8 +315,37 @@ impl Host for AppHost {
         agents(&self.app).locked().cards.insert(id, card);
     }
 
-    fn select(&self, id: RequestId, _: ConnectionId, ask: &Ask) -> Result<Vec<Content>, ToolError> {
-        super::select(&self.app, id, ask)
+    fn select(&self, id: RequestId, connection: ConnectionId, ask: &Ask) -> Result<Vec<Content>, ToolError> {
+        super::select(&self.app, id, connection, ask)
+    }
+
+    fn marking(&self) -> bool {
+        super::marking::allowed(&self.app)
+    }
+
+    fn marks(&self, connection: ConnectionId) -> Result<Vec<Content>, ToolError> {
+        super::marking::collect(&self.app, connection)
+    }
+
+    fn abandoned(&self, id: RequestId) {
+        super::marking::abandoned(&self.app, id);
+    }
+
+    fn undelivered(&self, connection: ConnectionId, content: Vec<Content>) {
+        let Some(mut set) = MarkSet::from_content(&content) else {
+            return;
+        };
+        let (agent, picture) = {
+            let state = agents(&self.app);
+            let inner = state.locked();
+            let connection = inner.connections.get(&connection);
+            (
+                connection.and_then(|c| c.agent.clone()),
+                connection.and_then(|c| c.last.as_ref()).and_then(|c| c.thumbnail.clone()),
+            )
+        };
+        set.thumbnail = picture;
+        super::marking::keep(&self.app, set, agent, MarksNews::Kept, None);
     }
 
     fn finish(
@@ -314,6 +373,8 @@ impl Host for AppHost {
             (card.or(last), agent)
         };
         let outcome_name = match outcome {
+            // Whatever permission let the request through, the user sent the marks by hand.
+            Outcome::Sent { .. } if ask.is_marking() => AgentOutcome::Allowed,
             Outcome::Sent { granted: true, timed: true } => AgentOutcome::Timed,
             Outcome::Sent { granted: true, timed: false } => AgentOutcome::Always,
             Outcome::Sent { .. } => AgentOutcome::Allowed,
@@ -335,7 +396,11 @@ impl Host for AppHost {
 
         match outcome {
             Outcome::Sent { granted, timed } => {
-                if *granted {
+                if ask.is_marking() {
+                    let count = MarkSet::from_content(content).map_or(0, |set| set.count());
+                    let picture = card.as_ref().and_then(|c| c.thumbnail.clone());
+                    super::marking::tell(app, MarksNews::Sent, agent.clone(), count, picture, None);
+                } else if *granted {
                     let state = agents(app);
                     let minutes = timed
                         .then(|| state.gate.grant_left(connection))
@@ -351,6 +416,7 @@ impl Host for AppHost {
                         always: !timed,
                         count: 1,
                         agents: Vec::new(),
+                        marks: None,
                     });
                     windows::toast(app, None, toast);
                 }
@@ -367,6 +433,7 @@ impl Host for AppHost {
                     always: false,
                     count: 1,
                     agents: Vec::new(),
+                    marks: None,
                 });
                 windows::toast(app, None, toast);
             }
@@ -379,6 +446,9 @@ impl Host for AppHost {
 /// Keeps what went to an agent in the history under the agent's name, when the history is on;
 /// with the history off nothing of it reaches the disk.
 fn record(app: &AppHandle, agent: Option<&str>, card: Option<&Card>, content: &[Content]) {
+    // An image and its notes are one capture to the user, so they make one entry.
+    let marks = MarkSet::from_content(content);
+    let content = if marks.is_some() { &content[..1] } else { content };
     for item in content {
         let mut handoff = CaptureHandoff {
             app_name: agent.map(str::to_string),
@@ -392,6 +462,7 @@ fn record(app: &AppHandle, agent: Option<&str>, card: Option<&Card>, content: &[
                 handoff.width = card.and_then(|c| c.width);
                 handoff.height = card.and_then(|c| c.height);
                 handoff.bytes = Some(png.len() as u64);
+                handoff.text = marks.as_ref().map(|set| set.as_text(None));
             }
             Content::Text(text) => {
                 handoff.kind = Some(EntryKind::TextCopy);

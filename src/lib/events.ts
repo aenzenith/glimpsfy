@@ -8,6 +8,8 @@ export const CAPTURE_CLOSED = "capture://closed";
 export const OVERLAY_SELECTION_STARTED = "overlay://selection-started";
 /** Sent by an overlay page to the others and the core when its display's selection is gone. */
 export const OVERLAY_SELECTION_ENDED = "overlay://selection-ended";
+/** Sent by an overlay page to the others when its selection starts or stops holding marks. */
+export const OVERLAY_MARKS_HELD = "overlay://marks-held";
 
 export const OUTPUT_COPIED = "output://copied";
 export const OUTPUT_SAVED = "output://saved";

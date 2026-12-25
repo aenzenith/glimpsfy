@@ -17,7 +17,7 @@ export const snaps = (tool: ToolId | null): boolean => tool !== null && SNAP_TOO
 
 /** A recognised word in image pixels. `order` is its place in reading order and its index in the
  * list `snapWords` returns; the words of one `line` and `run` make one shape. */
-export type SnapWord = { box: Rect; line: Rect; lineIndex: number; run: number; order: number };
+export type SnapWord = { text: string; box: Rect; line: Rect; lineIndex: number; run: number; order: number };
 
 /** What a snapped drag draws for one run: the highlighter's horizontal bar, as tall as `width`, or
  * the box of a blur, a pixelate or a spotlight. */
@@ -34,7 +34,7 @@ export function snapWords(result: OcrResult, area: Rect): SnapWord[] {
     lineRuns(line).forEach((indices, run) => {
       for (const i of indices) {
         const box = place(line.words[i].bounds);
-        if (box.width > 0 && box.height > 0) words.push({ box, line: lineBox, lineIndex, run, order: words.length });
+        if (box.width > 0 && box.height > 0) words.push({ text: line.words[i].text, box, line: lineBox, lineIndex, run, order: words.length });
       }
     });
   });

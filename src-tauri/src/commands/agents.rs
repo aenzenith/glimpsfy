@@ -20,6 +20,8 @@ pub enum AgentAskKind {
     Area,
     /// The text in an area; no image goes.
     Text,
+    /// Boxes with notes that the user draws on an area.
+    Mark,
 }
 
 /// One request as the card shows it. It never holds what would be sent: the thumbnail is a small
@@ -37,6 +39,8 @@ pub struct AgentRequest {
     pub kind: AgentAskKind,
     /// The user selects the area: the card's Allow becomes Select area.
     pub pick: bool,
+    /// What the agent asks the user to mark, in its own words; at most 300 characters.
+    pub question: Option<String>,
     /// The window, display or app under the area, such as "Terminal · glimpsfy — zsh".
     pub target: Option<String>,
     /// The size of what would be sent: the image in pixels, or a text request's area in points.
@@ -109,6 +113,8 @@ pub struct AgentsState {
     pub command: String,
     pub connections: Vec<AgentConnection>,
     pub queue: AgentQueue,
+    /// The marks that wait for an agent to collect them.
+    pub marks: Option<super::marks::WaitingMarks>,
 }
 
 /// How a request ended, in the log.
@@ -159,6 +165,28 @@ pub struct AgentToast {
     pub count: u32,
     /// The names of the agents whose requests it refused, each once.
     pub agents: Vec<String>,
+    /// What an `agentMarks` toast tells; `count` then counts the notes.
+    pub marks: Option<MarksNews>,
+}
+
+/// What became of marks, for an `agentMarks` toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarksNews {
+    /// They went to the agent.
+    Sent,
+    /// The agent stopped waiting, so they wait for it to collect them.
+    Kept,
+    /// The user marked without being asked, and a connected agent may collect them.
+    Ready,
+    /// The user marked without being asked, and no agent is connected.
+    Alone,
+    /// The screen locked while the user selected or marked for an agent.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Locked,
+    /// The same for a marking the user started.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    LockedOwn,
 }
 
 /// Event names of the agents area and their payloads.

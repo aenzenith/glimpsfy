@@ -71,7 +71,8 @@ export type CombineRequest = {
 };
 export type CombineBackground = "clear" | "white" | "gray" | "dark";
 
-async function rendered<T>(
+/** Sends a rendered image as the raw body of `command`; `extra` joins its header. */
+export async function rendered<T>(
   command: string,
   image: RenderedImage,
   providerId: ProviderId | null = null,

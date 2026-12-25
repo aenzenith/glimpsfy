@@ -60,7 +60,7 @@ export type Selection = { captureId: CaptureId; displayId: DisplayId; rect: Logi
 
 /** `area`, `window` and `copyText` open the overlay, `ruler` opens it to measure without a
  * selection, `pickColor` opens the magnifier alone, and `scrollCapture` opens it for a scrolling
- * capture (macOS); `display`, `allDisplays` and `repeatLastArea` capture and deliver at once;
+ * capture (macOS), and `mark` for boxes with notes for an agent (macOS); `display`, `allDisplays` and `repeatLastArea` capture and deliver at once;
  * `areaDelayed` counts down, then opens it. */
 export type CaptureMode =
   | "area"
@@ -72,15 +72,18 @@ export type CaptureMode =
   | "copyText"
   | "ruler"
   | "pickColor"
-  | "scrollCapture";
+  | "scrollCapture"
+  | "mark";
 
 /** What the overlay does when a selection is finished or a window clicked: stay for annotation,
  * copy and close, save and close, or copy the text in it (`ocr_copy_text`).
  * `interval`: the selection becomes the area of an interval series (`capture_interval_area`).
  * `agent`: an agent asked for an area the user selects, and the selection goes to it
  * (`agents_take_selection`). `scroll`: the selection becomes a scrolling capture
- * (`capture_start_scroll`). `livePin`: a live pin's part is chosen again (`pin_open_live`). */
-export type AfterSelection = "annotate" | "copy" | "save" | "copyText" | "interval" | "agent" | "scroll" | "livePin";
+ * (`capture_start_scroll`). `livePin`: a live pin's part is chosen again (`pin_open_live`).
+ * `mark`: the overlay stays in the marking stage, which ends with
+ * `marks_send` or a cancel (`marking.ts`). */
+export type AfterSelection = "annotate" | "copy" | "save" | "copyText" | "interval" | "agent" | "scroll" | "livePin" | "mark";
 
 /** A window the overlay can snap to, display-local and logical. */
 export type OverlayWindow = {

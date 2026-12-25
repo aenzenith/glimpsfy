@@ -41,7 +41,9 @@ const offered = (action: ShortcutAction) =>
       ? can("globalPointer")
       : action === "scrollCapture"
         ? can("scrollCapture")
-        : true;
+        : action === "markForAgent"
+          ? can("agents")
+          : true;
 const groups = computed(() => SHORTCUT_GROUPS.map((g) => ({ group: g.group, actions: g.actions.filter(offered) })));
 /** The desktop hands no global shortcuts to apps, so the rows show commands instead of recorders. */
 const commandsOnly = !can("globalShortcuts");

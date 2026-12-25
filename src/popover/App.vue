@@ -146,6 +146,7 @@ const OTHERS: Other[] = [
   { id: "ruler", icon: "ruler", label: "popover.capture.measure", shortcut: "measureScreen" },
   { id: "scrollCapture", icon: "chevron-up-down", label: "popover.capture.scroll", shortcut: "scrollCapture" },
   { id: "allDisplays", icon: "displays", label: "popover.capture.allDisplays", shortcut: "captureAllDisplays" },
+  { id: "mark", icon: "step", label: "popover.capture.mark", shortcut: "markForAgent" },
   { id: "interval", icon: "grid", label: "popover.interval.open", shortcut: "intervalCapture" },
   { id: "clipboardEdit", icon: "clipboard", label: "popover.clipboard.edit", shortcut: "openClipboardInEditor", sep: true },
   { id: "clipboardPin", icon: "pin", label: "popover.clipboard.pin", shortcut: "pinClipboard" },
@@ -215,7 +216,7 @@ const moreOpen = ref(false);
 const moreToggle = ref<HTMLElement | null>(null);
 const displayCount = ref(1);
 const others = computed(() =>
-  OTHERS.filter((o) => (o.id !== "scrollCapture" || can("scrollCapture")) && (o.id !== "allDisplays" || displayCount.value > 1)),
+  OTHERS.filter((o) => (o.id !== "scrollCapture" || can("scrollCapture")) && (o.id !== "mark" || can("agents")) && (o.id !== "allDisplays" || displayCount.value > 1)),
 );
 const otherKeys = (o: Other) => capsText(shortcuts.value?.[o.shortcut]);
 

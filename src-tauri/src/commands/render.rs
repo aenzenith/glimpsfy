@@ -88,6 +88,9 @@ pub struct RenderHeader {
     /// For `send_rendered`: the bundle identifier of the target to send to; none copies the path.
     #[serde(default)]
     pub send_target: Option<String>,
+    /// For `marks_send`: the numbered boxes with their notes, in the image's pixels.
+    #[serde(default)]
+    pub marks: Vec<crate::agents::marks::DrawnMark>,
 }
 
 /// A rectangle in the source's pixels. The numbers are `f64` so that a fractional value from the

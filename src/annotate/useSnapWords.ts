@@ -11,7 +11,7 @@ import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
 
 import type { AnnotationEngine } from "./engine";
 import type { PixelRect } from "./redact";
-import { snaps, snapWords } from "./snap";
+import { snapWords } from "./snap";
 import type { TextLayerContext } from "./textLayer";
 
 const areaKey = (r: PixelRect | null | undefined) => (r ? `${r.x},${r.y},${r.width},${r.height}` : "");
@@ -25,7 +25,7 @@ export function useSnapWords(engine: AnnotationEngine, context: TextLayerContext
   let readArea: PixelRect | null = null;
   let pending = 0;
 
-  const snapping = computed(() => (engine.rev.value, snaps(engine.tool)));
+  const snapping = computed(() => (engine.rev.value, engine.usesWords()));
 
   // A reading started, here or in the text layer; it takes the area's pixels in the same tick.
   watch(

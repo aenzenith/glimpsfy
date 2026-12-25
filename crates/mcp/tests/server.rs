@@ -1,5 +1,6 @@
 //! What reaches the agent's side of the socket: nothing a request would send goes out before the
-//! user answers it, and nothing goes out after a denial, a timeout or a lock.
+//! user answers it, and nothing goes out after a denial, a timeout or a lock. Marks go out only
+//! once the user sent them, and to an agent that still waits.
 
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver};
@@ -28,6 +29,11 @@ impl Clock for FakeClock {
 
 struct FakeHost {
     offered: mpsc::Sender<RequestId>,
+    /// The marking that is open: the test plays the user, who sends, cancels or locks the screen.
+    marking: Mutex<Receiver<Result<Vec<Content>, ToolError>>>,
+    opened: mpsc::Sender<RequestId>,
+    abandoned: mpsc::Sender<RequestId>,
+    kept: Mutex<Option<Vec<Content>>>,
 }
 
 impl Host for FakeHost {
@@ -46,8 +52,24 @@ impl Host for FakeHost {
     fn offer(&self, id: RequestId, _: ConnectionId, _: ()) {
         let _ = self.offered.send(id);
     }
-    fn select(&self, _: RequestId, _: ConnectionId, _: &Ask) -> Result<Vec<Content>, ToolError> {
-        Err(ToolError::UserDenied)
+    fn select(&self, id: RequestId, _: ConnectionId, ask: &Ask) -> Result<Vec<Content>, ToolError> {
+        if !ask.is_marking() {
+            return Err(ToolError::UserDenied);
+        }
+        let _ = self.opened.send(id);
+        self.marking.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap_or(Err(ToolError::UserDenied))
+    }
+    fn marking(&self) -> bool {
+        true
+    }
+    fn marks(&self, _: ConnectionId) -> Result<Vec<Content>, ToolError> {
+        self.kept.lock().unwrap().take().ok_or(ToolError::NoMarks)
+    }
+    fn abandoned(&self, id: RequestId) {
+        let _ = self.abandoned.send(id);
+    }
+    fn undelivered(&self, _: ConnectionId, content: Vec<Content>) {
+        *self.kept.lock().unwrap() = Some(content);
     }
     fn finish(&self, _: Option<RequestId>, _: ConnectionId, _: &Ask, _: &Outcome, _: &[Content]) {}
 }
@@ -58,6 +80,10 @@ struct Session {
     input: std::io::PipeWriter,
     lines: Receiver<String>,
     offered: Receiver<RequestId>,
+    /// Ends the open marking as the user would.
+    user: mpsc::Sender<Result<Vec<Content>, ToolError>>,
+    opened: Receiver<RequestId>,
+    abandoned: Receiver<RequestId>,
 }
 
 impl Session {
@@ -65,12 +91,22 @@ impl Session {
         let clock = Arc::new(FakeClock { base: Instant::now(), offset: Mutex::new(Duration::ZERO) });
         let gate = Arc::new(Gate::new(clock.clone(), || {}));
         let (offer_tx, offered) = mpsc::channel();
-        let host = Arc::new(FakeHost { offered: offer_tx });
+        let (user, marking) = mpsc::channel();
+        let (opened_tx, opened) = mpsc::channel();
+        let (abandoned_tx, abandoned) = mpsc::channel();
+        let host = Arc::new(FakeHost {
+            offered: offer_tx,
+            marking: Mutex::new(marking),
+            opened: opened_tx,
+            abandoned: abandoned_tx,
+            kept: Mutex::new(None),
+        });
         let (to_server, input) = std::io::pipe().unwrap();
         let (from_server, output) = std::io::pipe().unwrap();
         let served = gate.clone();
         std::thread::spawn(move || {
-            server::serve(host, served, 1, ServerInfo { version: "test".into() }, to_server, output)
+            let info = ServerInfo { version: "test".into(), progress_every: server::PROGRESS_EVERY };
+            server::serve(host, served, 1, info, to_server, output)
         });
         let (line_tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
@@ -81,7 +117,7 @@ impl Session {
                 }
             }
         });
-        let mut session = Session { gate, clock, input, lines, offered };
+        let mut session = Session { gate, clock, input, lines, offered, user, opened, abandoned };
         session.send(json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "Claude Code", "version": "2" }
         }}));
@@ -201,4 +237,70 @@ fn an_allowed_request_sends_what_the_card_showed() {
     assert_eq!(sent["result"]["isError"], false);
     assert_eq!(sent["result"]["content"][0]["type"], "image");
     assert_eq!(sent["result"]["content"][0]["data"], glimpsfy_mcp::rpc::base64(&PIXELS));
+}
+
+fn drawn() -> Vec<Content> {
+    vec![Content::Png(PIXELS.to_vec()), Content::Text(json!({ "marks": [{ "text": SECRET }] }).to_string())]
+}
+
+impl Session {
+    /// Asks for marks and lets the user allow it; the overlay is open when this returns.
+    fn mark(&mut self, id: u64, input: u64) -> RequestId {
+        let request = self.call(id, "ask_user_to_mark", json!({ "question": "Which parts should change?" }));
+        self.arm(request);
+        let pressed = self.clock.now();
+        self.gate.answer(request, Answer::Allow, Evidence::Click { input, pressed, hardware: true }).unwrap();
+        assert_eq!(self.opened.recv_timeout(Duration::from_secs(5)), Ok(request));
+        request
+    }
+}
+
+#[test]
+fn marks_leave_only_once_the_user_sent_them() {
+    let mut session = Session::start();
+    let denied = session.call(1, "ask_user_to_mark", json!({ "question": "Which one?" }));
+    session.arm(denied);
+    session.gate.answer(denied, Answer::Deny, Evidence::Key { held: true }).unwrap();
+    let answer = session.next();
+    assert_eq!(answer["result"]["isError"], true);
+    assert!(!leaks(&answer.to_string()));
+
+    // The user cancels, and the screen locks, while the marks are being drawn.
+    for (id, ended, code) in [(2, ToolError::UserDenied, "user_denied"), (3, ToolError::ScreenLocked, "screen_locked")]
+    {
+        session.mark(id, id);
+        assert!(!leaks(&session.written()), "the marks wait for Send");
+        session.user.send(Err(ended)).unwrap();
+        let answer = session.next();
+        assert_eq!(answer["id"], id);
+        assert!(answer["result"]["content"][0]["text"].as_str().unwrap().starts_with(code), "{answer}");
+        assert!(!leaks(&answer.to_string()));
+    }
+
+    session.mark(4, 4);
+    session.user.send(Ok(drawn())).unwrap();
+    let sent = session.next();
+    assert_eq!(sent["id"], 4);
+    assert!(leaks(&sent.to_string()), "the sent marks reach the agent: {sent}");
+}
+
+#[test]
+fn marks_sent_after_the_agent_stopped_waiting_are_collected_once() {
+    let mut session = Session::start();
+    let request = session.mark(7, 1);
+    session.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 7 } }));
+    assert_eq!(session.abandoned.recv_timeout(Duration::from_secs(5)), Ok(request));
+    session.user.send(Ok(drawn())).unwrap();
+    assert!(session.written().is_empty(), "a cancelled call gets no response");
+
+    let collect = |session: &mut Session, id: u64| {
+        session.send(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "get_marks" } }));
+        session.next()
+    };
+    session.gate.lock_screen();
+    assert!(!leaks(&collect(&mut session, 8).to_string()), "a locked screen hands nothing out");
+    session.gate.unlock_screen();
+    assert!(leaks(&collect(&mut session, 9).to_string()));
+    let again = collect(&mut session, 10);
+    assert!(again["result"]["content"][0]["text"].as_str().unwrap().starts_with("no_marks"), "{again}");
 }

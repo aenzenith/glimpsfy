@@ -16,6 +16,7 @@ const ASK: Record<AgentAskKind, Key> = {
   display: "agent.ask.display",
   area: "agent.ask.area",
   text: "agent.ask.text",
+  mark: "agent.ask.mark",
 };
 
 /** What the request asks for, as the sentence under the agent's name. A request from the command
@@ -23,6 +24,7 @@ const ASK: Record<AgentAskKind, Key> = {
  * picture. */
 export function askText(request: AgentRequest): string {
   if (request.action) return t("agent.ask.action", { action: t(`settings.shortcuts.action.${request.action}` as Key) });
+  if (request.kind === "mark") return t(ASK.mark);
   if (request.pick) return t(request.kind === "text" ? "agent.ask.textPick" : "agent.ask.areaPick");
   return t(ASK[request.kind]);
 }

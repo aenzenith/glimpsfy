@@ -20,6 +20,7 @@ export type WindowKind = "editor" | "recorder" | "popover" | "history" | "settin
  * `agentSent`: a timed permission sent a capture to an agent; `agent` names it and the minutes left.
  * `agentTimedOut`: nobody answered an agent's request within 60 seconds, so it was denied.
  * `agentLocked`: requests that came while the screen was locked were refused; told once after the unlock.
+ * `agentMarks`: what became of the marks drawn for an agent (`AgentToast.marks`).
  * `clipboardEmpty`: Open clipboard in editor or Pin clipboard to screen found no image on the clipboard. */
 export type ToastKind =
   | "copied"
@@ -36,6 +37,7 @@ export type ToastKind =
   | "agentSent"
   | "agentTimedOut"
   | "agentLocked"
+  | "agentMarks"
   | "clipboardEmpty"
   /** The capture shelf was emptied or images were taken off it, its images exist nowhere else, an
    * image is gone, its images were saved. */

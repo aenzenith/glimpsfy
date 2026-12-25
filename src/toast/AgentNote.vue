@@ -4,7 +4,8 @@
 // `agentTimedOut`, the quiet card of a request nobody answered, which leaves by itself; and
 // `agentLocked`, the quiet card that tells once, after the unlock, which requests the screen lock
 // refused. The quiet cards share the approval card's width and picture (AgentCard.vue) and open
-// the log in Settings › Agents.
+// the log in Settings › Agents. The news about marks (`agentMarks`) has a card of its own
+// (MarksNote.vue).
 import { computed } from "vue";
 
 import GIcon from "../components/GIcon.vue";
@@ -14,6 +15,7 @@ import { agents_revoke } from "../lib/api/agents";
 import { window_open_settings, type Toast } from "../lib/api/windows";
 import { t } from "../lib/i18n";
 import { fitIn } from "./agent";
+import MarksNote from "./MarksNote.vue";
 
 const props = defineProps<{ toast: Toast }>();
 const emit = defineEmits<{ dismiss: [] }>();
@@ -55,8 +57,9 @@ function openSettings(): void {
 </script>
 
 <template>
+  <MarksNote v-if="toast.kind === 'agentMarks'" :toast="toast" @dismiss="emit('dismiss')" />
   <!-- A capture a timed or the permanent permission sent: an ordinary toast row. -->
-  <div v-if="toast.kind === 'agentSent'" class="g-toast" role="status">
+  <div v-else-if="toast.kind === 'agentSent'" class="g-toast" role="status">
     <div class="g-toast-thumb">
       <img v-if="toast.thumbnail" :src="toast.thumbnail" alt="" draggable="false" />
       <span v-else class="ag-icon"><GIcon :name="kindIcon(agent?.kind ?? 'window')" :size="18" /></span>

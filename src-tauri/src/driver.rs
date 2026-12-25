@@ -34,6 +34,7 @@ const EVENTS: &[&str] = &[
     "capture://closed",
     "capture://countdown",
     "overlay://selection-started",
+    "overlay://marks-held",
     "output://copied",
     "output://saved",
     "output://failed",

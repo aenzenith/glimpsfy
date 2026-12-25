@@ -633,6 +633,8 @@ function add(item: Item): void {
 const STAYS: ReadonlySet<Toast["kind"]> = new Set(["failed", "diskFull", "seriesStopped", "agentLocked", "settingsUnreadable"]);
 /** A warning that leaves by itself, and a note that needs the time of two sentences. */
 const SLOW: ReadonlySet<Toast["kind"]> = new Set(["clipboardEmpty", "livePinLimit", "livePinIndicator", "speechModel"]);
+/** Marks that reached the agent need nothing more; the other news about marks do. */
+const stays = (toast: Toast) => STAYS.has(toast.kind) || (toast.kind === "agentMarks" && toast.agent?.marks !== "sent");
 
 function showCapture(toast: Toast): void {
   // An export's result (its saved file, or why it failed) takes the place of its progress.
@@ -645,7 +647,7 @@ function showCapture(toast: Toast): void {
     armSent(key);
     void sentThumb(key);
   } else if (toast.kind === "shelfEmptied") arm(key, STAY_UNDO_MS);
-  else if (!STAYS.has(toast.kind) && !speechModelFailed(toast)) arm(key, toast.fallbackFrom || SLOW.has(toast.kind) || SHELF_WARNS.has(toast.kind) ? STAY_WARN_MS : STAY_MS);
+  else if (!stays(toast) && !speechModelFailed(toast)) arm(key, toast.fallbackFrom || SLOW.has(toast.kind) || SHELF_WARNS.has(toast.kind) ? STAY_WARN_MS : STAY_MS);
 }
 
 // ------------------------------------------------------------------------------ capture shelf
@@ -698,7 +700,7 @@ let queueEvents = 0;
  * pile up above a waiting request. */
 const stacked = computed(() => [...items.value.filter((item) => !item.card), ...items.value.filter((item) => item.card)]);
 
-const AGENT_TOASTS: ReadonlySet<Toast["kind"]> = new Set(["agentSent", "agentTimedOut", "agentLocked"]);
+const AGENT_TOASTS: ReadonlySet<Toast["kind"]> = new Set(["agentSent", "agentTimedOut", "agentLocked", "agentMarks"]);
 const isAgentToast = (item: Item) => !!item.capture && AGENT_TOASTS.has(item.capture.kind);
 
 /** The waiting requests changed: the card comes with the first one, shows the one the core picked,

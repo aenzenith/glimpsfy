@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Settings › Agents (D34): the local MCP server's switch and the command an agent's settings
-// take, the agents that connected since the app started with their timed permissions, and the
-// log of the last 7 days' requests. The server is off until the user turns it on here; the page
+// take, whether agents may ask the user to mark something and the marks that wait for them, the
+// agents that connected since the app started with their timed permissions, and the log of the last 7 days' requests. The server is off until the user turns it on here; the page
 // follows `agents://changed` and `agents://log-changed`. A request is answered on the approval card,
 // never here, unless Allow without asking lets every one through.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -24,6 +24,7 @@ import {
   type AgentOutcome,
   type AgentsState,
 } from "../../lib/api/agents";
+import { marks_delete } from "../../lib/api/marks";
 import { app_copy_text } from "../../lib/api/windows";
 import { language, t, type Key } from "../../lib/i18n";
 import type { Settings } from "../../lib/settings";
@@ -32,9 +33,10 @@ import { describeError, uid } from "../text";
 
 const props = defineProps<{ settings: Settings }>();
 
-const ids = { enable: uid("agents-on"), always: uid("agents-always") };
+const ids = { enable: uid("agents-on"), always: uid("agents-always"), marking: uid("agents-marking") };
 const on = computed(() => props.settings.agents?.enabled ?? false);
 const always = computed(() => props.settings.agents?.withoutAsking ?? false);
+const marking = computed(() => props.settings.agents?.marking ?? true);
 
 const state = ref<AgentsState | null>(null);
 /** When `state` arrived, so the timed permissions count down between the core's reports. */
@@ -52,6 +54,12 @@ function setEnabled(value: boolean): void {
 function setAlways(value: boolean): void {
   void update((s) => {
     s.agents = { ...(s.agents ?? {}), withoutAsking: value };
+  });
+}
+
+function setMarking(value: boolean): void {
+  void update((s) => {
+    s.agents = { ...(s.agents ?? {}), marking: value };
   });
 }
 
@@ -80,17 +88,31 @@ async function copyCommand(): Promise<void> {
 
 const connections = computed(() => state.value?.connections ?? []);
 
-/** Wakes once a minute while a timed permission runs, so its minutes count down here too. */
+/** Wakes once a minute while a timed permission runs or marks wait, so their minutes count down
+ * here too. */
 const now = ref(performance.now());
 let tick: ReturnType<typeof setTimeout> | null = null;
 
 const grantLeft = (c: AgentConnection) => (c.grantLeftMs == null ? 0 : Math.max(0, c.grantLeftMs - (now.value - stateAt.value)));
 
+const marksLeft = () => (state.value?.marks ? Math.max(0, state.value.marks.leftMs - (now.value - stateAt.value)) : 0);
+/** How many marks wait and for how much longer; they may be there with the server off too. */
+const marksHelp = computed(() => {
+  const n = state.value?.marks?.count ?? 0;
+  const left = marksLeft();
+  if (!n || left <= 0) return t("settings.agents.noMarks");
+  const m = Math.ceil(left / 60_000);
+  return n === 1 ? t("settings.agents.waitingMarksHelp.one", { m }) : t("settings.agents.waitingMarksHelp.other", { n, m });
+});
+function deleteMarks(): void {
+  marks_delete().catch((error) => console.warn("marks_delete", error));
+}
+
 function schedule(): void {
   if (tick) clearTimeout(tick);
   tick = null;
   now.value = performance.now();
-  const left = connections.value.map(grantLeft).filter((ms) => ms > 0);
+  const left = [...connections.value.map(grantLeft), marksLeft()].filter((ms) => ms > 0);
   if (!left.length) return;
   tick = setTimeout(schedule, Math.min(...left.map((ms) => ms % 60_000 || 60_000)) + 50);
 }
@@ -233,6 +255,21 @@ onBeforeUnmount(() => {
     </FormRow>
   </div>
   <p v-if="failed && state?.error" class="g-help a-error" :title="state.error">{{ state.error }}</p>
+
+  <SectionHead :title="t('settings.agents.marking')" :desc="t('settings.agents.markingDesc')" />
+  <div class="g-group">
+    <FormRow
+      :label="t('settings.agents.markingAllow')"
+      :for="ids.marking"
+      :help="always ? t('settings.agents.markingAlwaysHelp') : t('settings.agents.markingAllowHelp')"
+      :disabled="!on"
+    >
+      <SwitchControl :id="ids.marking" :model-value="marking" :disabled="!on" @update:model-value="setMarking" />
+    </FormRow>
+    <FormRow :label="t('settings.agents.waitingMarks')" :help="marksHelp">
+      <button v-if="marksLeft() > 0" type="button" class="g-button" @click="deleteMarks">{{ t("settings.agents.deleteMarks") }}</button>
+    </FormRow>
+  </div>
 
   <SectionHead :title="t('settings.agents.connected')" :desc="t('settings.agents.connectedDesc')" />
   <div class="g-group">

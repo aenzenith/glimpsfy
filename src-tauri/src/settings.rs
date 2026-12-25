@@ -339,6 +339,9 @@ pub struct Shortcuts {
     /// planned actions. They come after the scrolling capture in `known_mut`.
     pub open_clipboard_in_editor: Option<String>,
     pub pin_clipboard: Option<String>,
+    /// Marks an area for an agent; macOS only. No default, since marking is mostly asked for by
+    /// the agent. It comes last in `known_mut`.
+    pub mark_for_agent: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -372,6 +375,7 @@ impl Default for Shortcuts {
             scroll_capture: if mac { key("Alt+Shift+Command+S") } else { None },
             open_clipboard_in_editor: None,
             pin_clipboard: None,
+            mark_for_agent: None,
             extra: Map::new(),
         }
     }
@@ -400,10 +404,10 @@ impl Shortcuts {
 
     /// The known actions by their names in the file, in the order of the shortcut table and then
     /// the actions added since (the ruler, the colour picker, drawing, the spotlight, the
-    /// interval capture, the scrolling capture and the clipboard's two), so a newer action's
+    /// interval capture, the scrolling capture, the clipboard's two and marking), so a newer action's
     /// default never takes the keys an older file gave another row. On a clash that no earlier
     /// holder decides, the earlier row keeps the key.
-    fn known_mut(&mut self) -> [(&'static str, &mut Option<String>); 21] {
+    fn known_mut(&mut self) -> [(&'static str, &mut Option<String>); 22] {
         [
             ("captureArea", &mut self.capture_area),
             ("captureWindow", &mut self.capture_window),
@@ -426,6 +430,7 @@ impl Shortcuts {
             ("scrollCapture", &mut self.scroll_capture),
             ("openClipboardInEditor", &mut self.open_clipboard_in_editor),
             ("pinClipboard", &mut self.pin_clipboard),
+            ("markForAgent", &mut self.mark_for_agent),
         ]
     }
 
@@ -1017,7 +1022,7 @@ impl Default for Upload {
 // -------------------------------------------------------------------------------------- agents
 
 /// Settings › Agents: the local MCP server (macOS only). It is off until the user turns it on.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Agents {
     /// Agents may connect and send requests, each of which the user approves unless
@@ -1025,8 +1030,17 @@ pub struct Agents {
     pub enabled: bool,
     /// Every connected agent's requests go without the approval card. Off until the user turns it on.
     pub without_asking: bool,
+    /// Agents may ask the user to mark a place on the screen, and collect the marks the user
+    /// sent. Turning it off leaves their other requests as they are.
+    pub marking: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Agents { enabled: false, without_asking: false, marking: true, extra: Map::new() }
+    }
 }
 
 // ---------------------------------------------------------------------------- load and save

@@ -586,7 +586,8 @@ impl Step {
             | Action::Spotlight
             | Action::OpenHistory
             | Action::OpenClipboardInEditor
-            | Action::PinClipboard => Step::Shortcut(action),
+            | Action::PinClipboard
+            | Action::MarkForAgent => Step::Shortcut(action),
         }
     }
 
@@ -850,6 +851,7 @@ mod tests {
             Action::OpenHistory,
             Action::OpenClipboardInEditor,
             Action::PinClipboard,
+            Action::MarkForAgent,
         ];
         for target in [IntervalTarget::Window, IntervalTarget::Display] {
             let plan = IntervalPlan { target, ..IntervalPlan::default() };

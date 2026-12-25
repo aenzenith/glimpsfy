@@ -18,6 +18,7 @@ import { textSize } from "./draw";
 import { boxTo, clamp, contains, frameOf, handlesOf, hits, moved, rectFrom, resized, snapAngle, type Handle } from "./geometry";
 import { keepLoupe, keepRing, magnifyPart, placeLoupe, sizeRing, type Magnify, type MagnifyPart } from "./magnify";
 import { placeNote } from "./note";
+import { boxAt, fitBox, marksOf, MAX_MARKS, textIn, tieMarks, type Mark } from "./marks";
 import type { AnnotatePrefs, ToolId, ToolOptions } from "./prefs";
 import { endWord, range, shapesFor, snaps, wordAt, type SnapShape, type SnapWord } from "./snap";
 import {
@@ -202,6 +203,12 @@ export class AnnotationEngine {
    * name an image the surface made of it (Remove background). Undo and redo step through it with
    * the drawings, so it is part of the history and not of the document. */
   base: string | null = null;
+  /** The surface marks for an agent: the step tool draws numbered boxes (`marks.ts`). `drawn`
+   * hears of a new mark, and `missed` of a click with no text near it or a box too many. */
+  marking: { drawn: (id: string) => void; missed: (why: "noText" | "full") => void } | null = null;
+  /** The marks' boxes by the id of their step marker. Undone marks stay in it, so a redo brings
+   * the pair back as one. */
+  private badges = new Map<string, string>();
   /** Called when undo, redo or Esc in crop mode changes `base`, so the surface shows that image. */
   onBase: (base: string | null) => void = () => {};
 
@@ -336,6 +343,7 @@ export class AnnotationEngine {
   // ------------------------------------------------------------------------------ changing
 
   private set(objects: Objects): void {
+    objects = tieMarks(objects, this.badges, this.scale, this.areaOf(objects));
     this.doc = { ...this.doc, objects: objects as AnnotationObject[] };
     if (this.selectedId && !this.get(this.selectedId)) this.selectedId = null;
     if (this.groupIds.length) {
@@ -427,6 +435,7 @@ export class AnnotationEngine {
     this.groupIds = [];
     this.editingId = null;
     this.cropSession = null;
+    this.badges.clear();
     this.history.clear();
     this.bump();
   }
@@ -841,6 +850,13 @@ export class AnnotationEngine {
     }
   }
 
+  /** The box of a new mark, in the step tool's colour and weight. */
+  private markBox(p: Point): AnnotationObject {
+    const o = this.prefs.tools.step;
+    const stroke = { color: ink(o.ink), width: STROKE_WIDTHS[o.width] * this.scale };
+    return { id: newId("rectangle"), hidden: false, locked: false, kind: "rectangle", rect: { x: p.x, y: p.y, width: 0, height: 0 }, stroke, fill: null };
+  }
+
   // ------------------------------------------------------------------------------ pointer
 
   private clampToImage(p: Point): Point {
@@ -854,6 +870,8 @@ export class AnnotationEngine {
    * ended snaps the moment they come; a drawing that was let go stays as it is. */
   setWords(words: readonly SnapWord[] | null): void {
     this.words = words?.length ? words : null;
+    // The marks' rows show the text under their boxes.
+    if (this.marking) this.bump();
     const g = this.gesture;
     if (g?.kind !== "draw" || !g.snaps) return;
     g.anchor = this.wordUnder(g.start);
@@ -871,7 +889,56 @@ export class AnnotationEngine {
 
   /** The part of the image the words are cut to: the crop (the overlay's selection), or all of it. */
   private snapArea(): Rect {
-    return this.crop() ?? { x: 0, y: 0, width: this.doc.image.width, height: this.doc.image.height };
+    return this.areaOf(this.doc.objects);
+  }
+
+  private areaOf(objects: Objects): Rect {
+    const crop = objects.find((o) => o.kind === "crop");
+    return crop?.kind === "crop" ? crop.rect : { x: 0, y: 0, width: this.doc.image.width, height: this.doc.image.height };
+  }
+
+  /** Whether the active tool covers words, so the surface reads the text. */
+  usesWords(): boolean {
+    return snaps(this.tool) || this.marksNow();
+  }
+
+  /** The step tool draws a mark for an agent now. */
+  private marksNow(): boolean {
+    return this.marking !== null && this.tool === "step";
+  }
+
+  /** The marks for an agent, in the order of their numbers. */
+  marks(): Mark[] {
+    return marksOf(this.doc.objects, this.badges, this.scale);
+  }
+
+  /** The text under a mark's box, as its row shows it. */
+  markText(mark: Mark): string {
+    return this.words ? textIn(mark.rect, this.words, this.doc.objects) : "";
+  }
+
+  /** Ends the drag or the click of a new mark: the box fits the text under it, and its number
+   * joins it as part of the same undo step. */
+  private finishMark(g: DrawGesture, before: Objects): void {
+    const box = this.get(g.id);
+    if (box?.kind !== "rectangle") return;
+    const area = this.snapArea();
+    const min = 3 * this.scale;
+    const words = this.words ?? [];
+    const small = box.rect.width < min || box.rect.height < min;
+    const rect = small ? boxAt(g.start, words, this.scale, area) : g.free ? box.rect : fitBox(box.rect, words, this.scale, area);
+    const full = this.marks().length >= MAX_MARKS;
+    if (!rect || full) {
+      this.set(before);
+      this.marking?.missed(full ? "full" : "noText");
+      return;
+    }
+    const badge = this.create("step", g.start);
+    this.badges.set(badge.id, box.id);
+    this.set([...before, { ...box, rect }, badge]);
+    this.history.push(this.step(before));
+    this.bump();
+    this.marking?.drawn(badge.id);
   }
 
   /** The word a press at `p` starts on; none outside the area. */
@@ -912,7 +979,8 @@ export class AnnotationEngine {
     for (let i = list.length - 1; i >= 0; i--) {
       const o = list[i];
       if (o.hidden || o.locked || o.kind === "crop") continue;
-      if (hits(o, p, reach, interior, textSize)) return o;
+      // A mark's number picks up its box, which it follows.
+      if (hits(o, p, reach, interior, textSize)) return this.get(this.badges.get(o.id) ?? null) ?? o;
     }
     return null;
   }
@@ -996,7 +1064,7 @@ export class AnnotationEngine {
       return "none";
     }
     const at = this.clampToImage(p);
-    const object = this.create(this.tool, at);
+    const object = this.marksNow() ? this.markBox(at) : this.create(this.tool, at);
     this.before = this.doc.objects;
     if (object.kind === "crop") this.set([object, ...this.doc.objects.filter((o) => o.kind !== "crop")]);
     else this.set([...this.doc.objects, object]);
@@ -1155,6 +1223,7 @@ export class AnnotationEngine {
     const before = this.before;
     this.before = null;
     if (!before) return;
+    if (g.kind === "draw" && g.tool === "step" && this.marking) return this.finishMark(g, before);
     if (g.kind === "draw" && g.snapped) {
       // Covered words are kept once the pointer moved, as a free drawing is; a click without a
       // drag covers nothing.

@@ -10,9 +10,11 @@
 import type { ShortcutAction } from "../keys";
 import type { Selection } from "./capture";
 import { call, on, type EpochMs } from "./core";
+import type { WaitingMarks } from "./marks";
 
-/** What a request asks for; `text` is the text in an area, and no image goes. */
-export type AgentAskKind = "window" | "display" | "area" | "text";
+/** What a request asks for; `text` is the text in an area, and no image goes. `mark` is boxes with
+ * notes that the user draws on an area. */
+export type AgentAskKind = "window" | "display" | "area" | "text" | "mark";
 
 /** One request as the card shows it. */
 export type AgentRequest = {
@@ -25,6 +27,8 @@ export type AgentRequest = {
   kind: AgentAskKind;
   /** The user selects the area: the card's Allow becomes Select area. */
   pick: boolean;
+  /** What the agent asks the user to mark, in its own words; at most 300 characters. */
+  question: string | null;
   /** The window, display or app under the area, such as "Terminal · glimpsfy — zsh". */
   target: string | null;
   /** The size of what would be sent: the image in pixels, or a text request's area in points. */
@@ -86,6 +90,8 @@ export type AgentsState = {
   command: string;
   connections: AgentConnection[];
   queue: AgentQueue;
+  /** The marks that wait for an agent to collect them. */
+  marks: WaitingMarks | null;
 };
 
 /** How a request ended: `allowed` on the card, `timed` by a timed permission, `always` by the
@@ -101,7 +107,12 @@ export type AgentLogEntry = {
   outcome: AgentOutcome;
 };
 
-/** What an agent's toast tells (`agentSent`, `agentTimedOut`, `agentLocked`). */
+/** What became of marks: `sent` to the agent; `kept` because it stopped waiting; `ready` for a
+ * connected agent, or `alone` with none, after a marking the user started; `locked` when the screen
+ * locked during an agent's selection or marking, and `lockedOwn` during the user's own. */
+export type MarksNews = "sent" | "kept" | "ready" | "alone" | "locked" | "lockedOwn";
+
+/** What an agent's toast tells (`agentSent`, `agentTimedOut`, `agentLocked`, `agentMarks`). */
 export type AgentToast = {
   agent: string | null;
   /** The connection whose timed permission the toast's lock button takes back. */
@@ -111,10 +122,12 @@ export type AgentToast = {
   minutesLeft: number | null;
   /** The permanent permission sent it: the toast leads to Settings and has nothing to revoke. */
   always: boolean;
-  /** How many requests the screen lock refused. */
+  /** How many requests the screen lock refused, or how many notes an `agentMarks` toast is about. */
   count: number;
   /** The names of the agents whose requests the lock refused, each once. */
   agents: string[];
+  /** What an `agentMarks` toast tells. */
+  marks: MarksNews | null;
 };
 
 export type AgentAnswer = "allow" | "deny" | "allowTimed";

@@ -142,6 +142,9 @@ fn apply(
     if saved.agents.without_asking != previous.agents.without_asking {
         crate::agents::set_without_asking(app, saved.agents.without_asking);
     }
+    if previous.agents.marking && !saved.agents.marking {
+        crate::agents::marking::delete(app);
+    }
     if saved.agents.enabled != previous.agents.enabled {
         crate::agents::apply(app, saved.agents.enabled);
     }

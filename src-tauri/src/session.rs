@@ -343,6 +343,9 @@ fn after_for(mode: CaptureMode, setting: settings::AfterSelection) -> AfterSelec
     if mode == CaptureMode::ScrollCapture {
         return AfterSelection::Scroll;
     }
+    if mode == CaptureMode::Mark {
+        return AfterSelection::Mark;
+    }
     match setting {
         settings::AfterSelection::Annotate => AfterSelection::Annotate,
         settings::AfterSelection::CopyAndClose => AfterSelection::Copy,
@@ -353,7 +356,8 @@ fn after_for(mode: CaptureMode, setting: settings::AfterSelection) -> AfterSelec
 /// The style a new capture in `mode` starts with: the automatic preset, for the modes that deliver
 /// a screenshot. Copy text, the ruler and the colour picker deliver none.
 fn automatic_beautify(mode: CaptureMode, settings: &settings::Settings) -> Option<BeautifyStyle> {
-    let screenshot = !matches!(mode, CaptureMode::CopyText | CaptureMode::Ruler | CaptureMode::PickColor);
+    let screenshot =
+        !matches!(mode, CaptureMode::CopyText | CaptureMode::Ruler | CaptureMode::PickColor | CaptureMode::Mark);
     screenshot.then(|| settings.beautify.automatic()).flatten()
 }
 
@@ -418,7 +422,8 @@ pub fn start_now(app: &AppHandle, mode: CaptureMode, at: Instant) -> CommandResu
         | CaptureMode::CopyText
         | CaptureMode::Ruler
         | CaptureMode::PickColor
-        | CaptureMode::ScrollCapture => start_overlay(app, mode, at, false, None),
+        | CaptureMode::ScrollCapture
+        | CaptureMode::Mark => start_overlay(app, mode, at, false, None),
         CaptureMode::Display => start_direct(app, Direct::Display, at),
         CaptureMode::AllDisplays => start_direct(app, Direct::AllDisplays, at),
         CaptureMode::RepeatLastArea => {
@@ -595,7 +600,11 @@ fn capture_frozen(
     let pointer = pointer();
     let pointer_display = displays.iter().find(|d| d.frame.contains(pointer)).map(|d| d.id);
     let front = front_window(&all_windows);
-    let agent = if mode == CaptureMode::Area && interval.is_none() { crate::agents::take_pick() } else { None };
+    let agent = if matches!(mode, CaptureMode::Area | CaptureMode::Mark) && interval.is_none() {
+        crate::agents::take_pick()
+    } else {
+        None
+    };
     let live_pin = crate::pins::live::take_reselect().filter(|_| mode == CaptureMode::Area && agent.is_none());
 
     let entries = frames
@@ -635,6 +644,7 @@ fn capture_frozen(
         opened: Instant::now(),
         after: match (&interval, agent) {
             (Some(_), _) => AfterSelection::Interval,
+            (None, Some(_)) if mode == CaptureMode::Mark => AfterSelection::Mark,
             (None, Some(_)) => AfterSelection::Agent,
             (None, None) if live_pin.is_some() => AfterSelection::LivePin,
             (None, None) => after_for(mode, settings.general.after_selection),
@@ -721,6 +731,7 @@ fn publish(app: &AppHandle, session: CaptureSession) {
     }
 
     windows::follow_pointer(app, session.id);
+    crate::agents::marking::opened(app, &session);
 
     // A page that never answers must not leave an invisible session behind. The pages report a
     // failure at once (`overlay_failed`); this catches a page that is not running at all.
@@ -1262,6 +1273,9 @@ pub fn close(app: &AppHandle, id: CaptureId, reason: CloseReason) -> Option<Arc<
     let session = state.sessions.take(id)?;
     if let Some(request) = session.agent.filter(|_| reason != CloseReason::Agent) {
         crate::agents::selection_cancelled(app, request);
+    }
+    if session.mode == CaptureMode::Mark {
+        crate::agents::marking::closed(app, id);
     }
     // A scrolling capture of this one stops with it, its result unused.
     crate::scroll::closed(app, id);

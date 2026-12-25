@@ -64,6 +64,9 @@ pub enum CaptureMode {
     /// Select an area in the overlay and go straight into the scrolling capture (`scroll.rs`),
     /// as ⌘↓ does from the action bar. macOS only (`scroll_capture`).
     ScrollCapture,
+    /// Select an area, draw numbered boxes with notes in it and send them to an agent
+    /// (`commands/marks.rs`). macOS only, where agents connect.
+    Mark,
 }
 
 impl CaptureMode {
@@ -78,6 +81,7 @@ impl CaptureMode {
                 | CaptureMode::Ruler
                 | CaptureMode::PickColor
                 | CaptureMode::ScrollCapture
+                | CaptureMode::Mark
         )
     }
 }
@@ -104,6 +108,8 @@ pub enum AfterSelection {
     Scroll,
     /// Hands the selection to `pin_open_live`: a live pin's part is chosen again.
     LivePin,
+    /// Stays open in the marking stage, which ends with `marks_send` or a cancel.
+    Mark,
 }
 
 /// To one overlay window with `capture://started`: what it shows.

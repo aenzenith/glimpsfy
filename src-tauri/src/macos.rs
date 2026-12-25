@@ -2091,7 +2091,7 @@ pub mod approval {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWorkspace};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace};
     use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID};
     use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSOperationQueue, NSString};
     use tauri::{AppHandle, WebviewWindow};
@@ -2113,6 +2113,11 @@ pub mod approval {
         pub hardware: bool,
         /// The window server's number of the window it went to.
         pub window: isize,
+        /// Where in the window the click's button came up, in points from the top-left corner.
+        pub point: (f64, f64),
+        /// The virtual key code of a key press, and whether ⌘ was down.
+        pub key: u16,
+        pub command: bool,
     }
 
     /// A button that went down and has not come up yet.
@@ -2179,16 +2184,42 @@ pub mod approval {
                                 click: true,
                                 hardware: down.hardware && hardware,
                                 window,
+                                point: from_top_left(ns_event),
+                                key: 0,
+                                command: false,
                             });
                         }
                     }
-                    _ => *last = Some(Input { number: number(), at, pressed: at, click: false, hardware, window }),
+                    _ => {
+                        *last = Some(Input {
+                            number: number(),
+                            at,
+                            pressed: at,
+                            click: false,
+                            hardware,
+                            window,
+                            point: (0.0, 0.0),
+                            key: ns_event.keyCode(),
+                            command: ns_event.modifierFlags().contains(NSEventModifierFlags::Command),
+                        })
+                    }
                 }
                 event.as_ptr()
             });
             // SAFETY: the block hands back the event it was given, a valid pointer.
             *monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) };
         });
+    }
+
+    /// Where `event` happened in its window, from the content's top-left corner, as a page counts.
+    fn from_top_left(event: &NSEvent) -> (f64, f64) {
+        let at = event.locationInWindow();
+        // The monitor's block runs on the main thread, where AppKit delivers events.
+        let height = MainThreadMarker::new()
+            .and_then(|mtm| event.window(mtm))
+            .and_then(|window| window.contentView())
+            .map_or(0.0, |view| view.frame().size.height);
+        (at.x, height - at.y)
     }
 
     /// Takes the last input away, so one click or key press proves at most one answer: a press
@@ -2208,6 +2239,9 @@ pub mod approval {
     pub const KEY_Y: u16 = 0x10;
     pub const KEY_N: u16 = 0x2D;
     pub const KEY_T: u16 = 0x11;
+    /// Return and the keypad's Enter (`kVK_Return`, `kVK_ANSI_KeypadEnter`), which send marks with ⌘.
+    pub const KEY_RETURN: u16 = 0x24;
+    pub const KEY_ENTER: u16 = 0x4C;
 
     /// Whether the keyboard holds `key` down with ⌥⇧⌘ now, in the HID system's own state, which a
     /// posted key press does not change. Callable from any thread.

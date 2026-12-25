@@ -17,7 +17,7 @@ export function monogram(name: string): string {
   return `${(letters[0] ?? "?").toUpperCase()}${letters[1] ?? ""}`;
 }
 
-const KIND_ICON: Record<AgentAskKind, string> = { window: "window", display: "display", area: "area", text: "ocr" };
+const KIND_ICON: Record<AgentAskKind, string> = { window: "window", display: "display", area: "area", text: "ocr", mark: "step" };
 export const kindIcon = (kind: AgentAskKind) => KIND_ICON[kind];
 
 const KIND_NAME: Record<AgentAskKind, Key> = {
@@ -25,6 +25,7 @@ const KIND_NAME: Record<AgentAskKind, Key> = {
   display: "agent.kind.display",
   area: "agent.kind.area",
   text: "agent.kind.text",
+  mark: "agent.kind.mark",
 };
 /** What a request asks for in two words ("Pencere", "Alan metni"), for meta lines and the log. */
 export const kindName = (kind: AgentAskKind) => t(KIND_NAME[kind]);

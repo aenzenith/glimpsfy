@@ -1,7 +1,8 @@
 //! Agents (D34): the local MCP server's place in the app. It owns the listener and its
 //! connections, the cards of the waiting requests, the approval card's answers from clicks and
 //! keys, the selection an agent asks the user for, the timed permissions' minutes in the menu bar,
-//! and the log. The protocol, the tools and the gate itself are `crates/mcp`.
+//! the marks a user draws for an agent (`marking`, `marks`), and the log. The protocol, the tools
+//! and the gate itself are `crates/mcp`.
 //!
 //! Only macOS listens; elsewhere the setting stays off and nothing opens.
 
@@ -9,6 +10,8 @@ mod host;
 #[cfg(target_os = "macos")]
 mod listener;
 pub mod log;
+pub mod marking;
+pub mod marks;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(target_os = "macos")]
 use crate::commands::agents::AgentToast;
 use crate::commands::agents::{events, AgentConnection, AgentKeys, AgentQueue, AgentRequest, AgentsState};
-use crate::commands::capture::{CloseReason, Selection};
+use crate::commands::capture::{CaptureMode, CloseReason, Selection};
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
 use crate::{shortcuts, trace, windows, AppState};
 
@@ -74,6 +77,7 @@ struct Connection {
 /// The selection an allowed request waits for.
 struct Picking {
     request: RequestId,
+    connection: u64,
     ask: Ask,
     done: mpsc::Sender<Result<Vec<Content>, ToolError>>,
 }
@@ -84,6 +88,10 @@ struct Inner {
     connections: BTreeMap<u64, Connection>,
     cards: HashMap<RequestId, Card>,
     picking: Option<Picking>,
+    /// The open markings: at most one with an overlay, and one whose text is still being read.
+    markings: Vec<marking::Marking>,
+    /// The marks no agent has collected yet.
+    waiting: marks::Waiting,
 }
 
 /// The agents' state, managed by Tauri.
@@ -208,7 +216,7 @@ fn changed(app: &AppHandle) {
             windows::toast_follow(display);
         }
     }
-    arm(app, waiting, waiting || picking);
+    arm(app, waiting, waiting || picking || marking::is_open(app));
     if !view.grants.is_empty() {
         tick(app);
     }
@@ -283,8 +291,14 @@ fn session_changed(app: &AppHandle, change: crate::macos::approval::SessionChang
     }
     let state = agents(app);
     match change {
-        SessionChange::Locked => state.gate.lock_screen(),
-        SessionChange::Away => state.gate.sleep(),
+        SessionChange::Locked => {
+            state.gate.lock_screen();
+            marking::ended_by_lock(app);
+        }
+        SessionChange::Away => {
+            state.gate.sleep();
+            marking::ended_by_lock(app);
+        }
         SessionChange::Unlocked => {
             let missed = state.gate.unlock_screen();
             if missed.is_empty() {
@@ -309,6 +323,7 @@ fn session_changed(app: &AppHandle, change: crate::macos::approval::SessionChang
                 always: false,
                 count: missed.len() as u32,
                 agents: names,
+                marks: None,
             });
             windows::toast(app, None, toast);
         }
@@ -477,15 +492,7 @@ fn command_line_request(
         connection.requests.retain(|t| *t >= midnight);
         connection.requests.push(at);
     }
-    let card = Card {
-        kind,
-        target: None,
-        width: None,
-        height: None,
-        thumbnail: None,
-        boxes: Vec::new(),
-        action: Some(action),
-    };
+    let card = Card { action: Some(action), ..Card::empty(kind) };
     let outcome = match state.gate.admit_once(COMMAND_LINE) {
         // `admit_once` never grants; nothing runs without the card.
         Admission::Granted | Admission::Always(_) => AgentOutcome::Failed,
@@ -523,6 +530,7 @@ fn command_line_request(
                 always: false,
                 count: 1,
                 agents: Vec::new(),
+                marks: None,
             });
             windows::toast(app, None, toast);
         }
@@ -538,8 +546,9 @@ pub fn take_pick() -> Option<u64> {
     PICK.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
-/// Opens the selection an allowed request asks the user for and waits for it.
-fn select(app: &AppHandle, request: RequestId, ask: &Ask) -> Result<Vec<Content>, ToolError> {
+/// Opens the selection an allowed request asks the user for and waits for it. A request to mark
+/// opens it too, and its overlay stays until the user sends or cancels the marks.
+fn select(app: &AppHandle, request: RequestId, connection: u64, ask: &Ask) -> Result<Vec<Content>, ToolError> {
     let (done, result) = mpsc::channel();
     {
         let state = agents(app);
@@ -547,19 +556,33 @@ fn select(app: &AppHandle, request: RequestId, ask: &Ask) -> Result<Vec<Content>
         if inner.picking.is_some() {
             return Err(ToolError::Failed("another agent's selection is open".into()));
         }
-        inner.picking = Some(Picking { request, ask: ask.clone(), done });
+        if let Some(marking) = marking::Marking::asked(request, agent_name(&inner, connection), ask) {
+            inner.markings.push(marking);
+        }
+        inner.picking = Some(Picking { request, connection, ask: ask.clone(), done });
     }
     arm(app, !agents(app).gate.view().queue.is_empty(), true);
     *PICK.lock().unwrap_or_else(|p| p.into_inner()) = Some(request);
-    let opened = crate::session::start_now(app, crate::commands::capture::CaptureMode::Area, Instant::now());
+    let mode = if ask.is_marking() { CaptureMode::Mark } else { CaptureMode::Area };
+    // The screen may have locked between the user's Allow and here.
+    let opened = if agents(app).gate.is_locked() {
+        Err(ToolError::ScreenLocked)
+    } else {
+        crate::session::start_now(app, mode, Instant::now()).map_err(|error| ToolError::Failed(error.message))
+    };
     let outcome = match opened {
-        Err(error) => Err(ToolError::Failed(error.message)),
+        Err(error) => Err(error),
         Ok(()) => wait_for_selection(app, request, &result),
     };
     *PICK.lock().unwrap_or_else(|p| p.into_inner()) = None;
     agents(app).locked().picking = None;
+    marking::drop_unopened(app, request);
     changed(app);
     outcome
+}
+
+fn agent_name(inner: &Inner, connection: u64) -> Option<String> {
+    inner.connections.get(&connection).and_then(|c| c.agent.clone())
 }
 
 fn wait_for_selection(
@@ -579,11 +602,18 @@ fn wait_for_selection(
         if !opened && started.elapsed() > PICK_OPENS_WITHIN {
             return Err(ToolError::Failed("the selection could not open; another capture may be open".into()));
         }
-        if opened && !open && started.elapsed() > PICK_OPENS_WITHIN {
-            // The capture closed without telling (it failed): nothing was selected.
-            return Err(ToolError::UserDenied);
+        if opened && !open && !marking::is_sending(app, request) && started.elapsed() > PICK_OPENS_WITHIN {
+            // The capture closed without telling (it failed): nothing was selected. Marks sent since
+            // the wait above are here by now, as `marking::deliver` answers before it lets go.
+            return result.try_recv().unwrap_or(Err(ToolError::UserDenied));
         }
         if started.elapsed() > PICK_LASTS {
+            // Only the call ends: closing the overlay would throw away the notes being written.
+            if marking::outlasts(app, request) {
+                return result.try_recv().unwrap_or(Err(ToolError::Failed(
+                    "The user is still marking. Call get_marks once they say that they sent the marks.".into(),
+                )));
+            }
             if let Some(session) = app.state::<AppState>().sessions.current().filter(|s| s.agent == Some(request)) {
                 crate::session::close(app, session.id, CloseReason::Cancelled);
             }
@@ -600,14 +630,15 @@ pub fn take_selection(app: &AppHandle, selection: Selection) -> CommandResult<()
         .get(selection.capture_id)
         .ok_or_else(|| CommandError::not_found(format!("capture #{}", selection.capture_id.0)))?;
     let request = session.agent.ok_or_else(|| CommandError::invalid("this capture was not opened for an agent"))?;
-    if !selected_by_hand() {
+    if agents(app).gate.is_locked() || !selected_by_hand() {
         return Err(CommandError::new(ErrorCode::NotConfirmed, "the selection did not come from the user's hardware"));
     }
     let ask = {
         let state = agents(app);
         let inner = state.locked();
         match &inner.picking {
-            Some(picking) if picking.request == request => picking.ask.clone(),
+            // Marks leave drawn, through `marking::deliver`, and never as the bare selection.
+            Some(picking) if picking.request == request && !picking.ask.is_marking() => picking.ask.clone(),
             _ => return Err(CommandError::not_found("no agent waits for this selection")),
         }
     };
@@ -662,6 +693,7 @@ fn queue(app: &AppHandle) -> AgentQueue {
                 process: connection.and_then(|c| c.process.clone()),
                 kind: card.kind,
                 pick: pending.pick,
+                question: card.question.clone(),
                 target: card.target.clone(),
                 width: card.width,
                 height: card.height,
@@ -703,6 +735,7 @@ pub fn state(app: &AppHandle) -> AgentsState {
             command: command_line(),
             connections: Vec::new(),
             queue: AgentQueue::default(),
+            marks: None,
         };
     };
     let view = state.gate.view();
@@ -726,6 +759,7 @@ pub fn state(app: &AppHandle) -> AgentsState {
     #[cfg(not(target_os = "macos"))]
     let listening = false;
     let error = state.listen_error.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let marks = marking::waiting(&state.locked());
     AgentsState {
         available: cfg!(target_os = "macos"),
         enabled: app.state::<AppState>().settings.get().agents.enabled,
@@ -734,6 +768,7 @@ pub fn state(app: &AppHandle) -> AgentsState {
         command: command_line(),
         connections,
         queue: queue(app),
+        marks,
     }
 }
 

@@ -17,6 +17,11 @@ pub const OVERLAY_SELECTION_STARTED: &str = "overlay://selection-started";
 /// From an overlay window to the others and the core: this display's selection is gone, so the
 /// keyboard follows the pointer again. Payload: `{ captureId, displayId }`.
 pub const OVERLAY_SELECTION_ENDED: &str = "overlay://selection-ended";
+/// From an overlay window to the others: whether this display's selection holds marks for an
+/// agent, which a press on another display must not throw away with their notes. Payload:
+/// `{ captureId, displayId, held }`.
+#[allow(dead_code)] // Only the pages send and hear it.
+pub const OVERLAY_MARKS_HELD: &str = "overlay://marks-held";
 
 /// The image of a capture reached the clipboard. Payload: `commands::output::OutputDone`.
 pub const OUTPUT_COPIED: &str = "output://copied";

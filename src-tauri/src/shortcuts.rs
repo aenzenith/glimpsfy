@@ -57,10 +57,12 @@ pub enum Action {
     /// Opens the clipboard's image in the editor, or pins it (`clipboard.rs`).
     OpenClipboardInEditor,
     PinClipboard,
+    /// Marks an area for an agent (macOS).
+    MarkForAgent,
 }
 
 /// Every action, for the command line.
-pub(crate) const ACTIONS: [Action; 21] = [
+pub(crate) const ACTIONS: [Action; 22] = [
     Action::CaptureArea,
     Action::CaptureWindow,
     Action::CaptureDisplay,
@@ -82,6 +84,7 @@ pub(crate) const ACTIONS: [Action; 21] = [
     Action::ScrollCapture,
     Action::OpenClipboardInEditor,
     Action::PinClipboard,
+    Action::MarkForAgent,
 ];
 
 impl Action {
@@ -110,6 +113,7 @@ impl Action {
             Action::ScrollCapture => "scroll-capture",
             Action::OpenClipboardInEditor => "open-clipboard-in-editor",
             Action::PinClipboard => "pin-clipboard",
+            Action::MarkForAgent => "mark-for-agent",
         }
     }
 
@@ -144,6 +148,8 @@ impl Action {
             // The scrolling capture streams through ScreenCaptureKit and posts scroll events
             // through Core Graphics, which only the macOS build has.
             Action::ScrollCapture if cfg!(target_os = "macos") => CaptureMode::ScrollCapture,
+            // Agents connect on macOS only.
+            Action::MarkForAgent if cfg!(target_os = "macos") => CaptureMode::Mark,
             _ => return None,
         })
     }
@@ -259,7 +265,7 @@ pub(crate) fn bound() -> Vec<(String, Action)> {
 }
 
 /// Every action with the keys Settings › Shortcuts gives it.
-fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 21] {
+fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 22] {
     [
         (Action::CaptureArea, &shortcuts.capture_area),
         (Action::CaptureWindow, &shortcuts.capture_window),
@@ -282,6 +288,7 @@ fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 21] {
         (Action::ScrollCapture, &shortcuts.scroll_capture),
         (Action::OpenClipboardInEditor, &shortcuts.open_clipboard_in_editor),
         (Action::PinClipboard, &shortcuts.pin_clipboard),
+        (Action::MarkForAgent, &shortcuts.mark_for_agent),
     ]
 }
 

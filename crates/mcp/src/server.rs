@@ -8,7 +8,9 @@
 
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -63,6 +65,15 @@ pub trait Host: Send + Sync + 'static {
     /// Lets the user select the area of an allowed request and takes what it asks there; the
     /// user's cancel denies it.
     fn select(&self, id: RequestId, connection: ConnectionId, ask: &Ask) -> Result<Vec<Content>, ToolError>;
+    /// Whether Settings lets agents ask the user to mark the screen.
+    fn marking(&self) -> bool;
+    /// Hands out the marks that wait for an agent, once.
+    fn marks(&self, connection: ConnectionId) -> Result<Vec<Content>, ToolError>;
+    /// The agent cancelled request `id` after the gate let it go, while the user selects or marks.
+    /// Marks the user finishes later wait for the agent to collect them.
+    fn abandoned(&self, id: RequestId);
+    /// Marks the user sent found no agent at the other end; they wait to be collected.
+    fn undelivered(&self, connection: ConnectionId, content: Vec<Content>);
     /// A request ended; `content` is what went to the agent (empty unless it was sent).
     fn finish(
         &self,
@@ -78,21 +89,30 @@ pub trait Host: Send + Sync + 'static {
 #[derive(Clone, Debug)]
 pub struct ServerInfo {
     pub version: String,
+    /// How often a call that waits for the user tells a client that asked for progress that it is
+    /// still running. Some clients start their timeout over at each of these.
+    pub progress_every: Duration,
 }
 
+/// The pause between two progress notifications, well under the shortest timeout clients document.
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(10);
+
 const INSTRUCTIONS: &str = "Glimpsfy takes screenshots and reads text on this Mac for you. Every capture waits for the user's approval in a card in the corner of the screen, so a call may take up to a minute; a denied, timed-out or locked request returns an error and should not be retried at once. Call list_displays first to learn the displays' frames when you pass a rectangle.";
+/// Added to either text while Settings lets agents ask for marks.
+const INSTRUCTIONS_MARKING: &str = " To learn which part of the screen the user means, call ask_user_to_mark with a short question instead of asking them to describe the place: they draw numbered boxes with notes on their screen, which can take minutes. If that call times out, or the user says they marked something for you, call get_marks.";
 /// The same while the permanent permission is on. A client reads this once, so it also says what
 /// happens when the user turns the permission off while the agent is connected.
 const INSTRUCTIONS_ALWAYS: &str = "Glimpsfy takes screenshots and reads text on this Mac for you. The user lets captures go without asking, so a call answers at once, unless you leave `rect` out and the user selects the area. If the user turns that permission off, a call waits up to a minute for their approval. A denied, timed-out or locked request returns an error and should not be retried at once. Call list_displays first to learn the displays' frames when you pass a rectangle.";
 
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 
-fn send(writer: &Writer, message: &Value) {
+/// Writes one message; `false` when the socket no longer takes it.
+fn send(writer: &Writer, message: &Value) -> bool {
     let mut line = serde_json::to_vec(message).unwrap_or_default();
     line.push(b'\n');
     let mut writer = writer.lock().unwrap_or_else(|p| p.into_inner());
-    // A closed socket ends the session through the reader; nothing to do here.
-    let _ = writer.write_all(&line).and_then(|()| writer.flush());
+    // A closed socket ends the session through the reader; only marks care that it was closed.
+    writer.write_all(&line).and_then(|()| writer.flush()).is_ok()
 }
 
 fn clean(text: Option<&str>, max: usize) -> Option<String> {
@@ -101,9 +121,65 @@ fn clean(text: Option<&str>, max: usize) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// The calls of one connection that are still running, by their JSON-RPC id, with the gate's
-/// request once it has one, so a cancel can withdraw it.
-type Flights = Arc<Mutex<HashMap<String, Option<RequestId>>>>;
+/// A call that is still running.
+#[derive(Clone, Copy, Debug, Default)]
+struct Flight {
+    /// The gate's request once the call has one, so a cancel can withdraw it.
+    request: Option<RequestId>,
+    /// The agent no longer waits for the response.
+    cancelled: bool,
+}
+
+/// The calls of one connection that are still running, by their JSON-RPC id.
+type Flights = Arc<Mutex<HashMap<String, Flight>>>;
+
+fn cancelled(flights: &Flights, key: &str) -> bool {
+    flights.lock().unwrap_or_else(|p| p.into_inner()).get(key).is_some_and(|f| f.cancelled)
+}
+
+fn cancel(flights: &Flights, key: &str) -> Option<RequestId> {
+    let mut flights = flights.lock().unwrap_or_else(|p| p.into_inner());
+    let flight = flights.get_mut(key)?;
+    flight.cancelled = true;
+    flight.request
+}
+
+/// Tells the client that a call still runs, every `every`, until it is dropped. The thread is
+/// joined there, so no notification follows the call's response.
+struct Progress {
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Progress {
+    fn start(writer: Writer, token: Value, every: Duration, message: &'static str) -> Progress {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let thread = std::thread::Builder::new().name("glimpsfy-agent-progress".into()).spawn(move || {
+            let mut progress = 0u64;
+            while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every) {
+                progress += 1;
+                let note = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": { "progressToken": token, "progress": progress, "message": message },
+                });
+                if !send(&writer, &note) {
+                    return;
+                }
+            }
+        });
+        Progress { stop: Some(stop), thread: thread.ok() }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
 
 /// Serves one connection until the client closes it. Blocks the calling thread; each call runs on
 /// a thread of its own, since one may wait a minute for the user.
@@ -140,10 +216,9 @@ pub fn serve<H: Host>(
             Ok(Incoming::Notification { method, params }) => {
                 if method == "notifications/cancelled" {
                     let key = params.get("requestId").map(Value::to_string);
-                    let request =
-                        key.and_then(|k| flights.lock().unwrap_or_else(|p| p.into_inner()).get(&k).copied().flatten());
-                    if let Some(request) = request {
+                    if let Some(request) = key.and_then(|key| cancel(&flights, &key)) {
                         gate.withdraw(request);
+                        host.abandoned(request);
                     }
                 }
                 continue;
@@ -163,6 +238,10 @@ pub fn serve<H: Host>(
                 };
                 host.hello(connection, &client);
                 initialized = true;
+                let mut instructions = if gate.always() { INSTRUCTIONS_ALWAYS } else { INSTRUCTIONS }.to_string();
+                if host.marking() {
+                    instructions.push_str(INSTRUCTIONS_MARKING);
+                }
                 let version = rpc::negotiate(params.get("protocolVersion").and_then(Value::as_str));
                 send(
                     &writer,
@@ -172,16 +251,20 @@ pub fn serve<H: Host>(
                             "protocolVersion": version,
                             "capabilities": { "tools": { "listChanged": false } },
                             "serverInfo": { "name": "glimpsfy", "title": "Glimpsfy", "version": info.version },
-                            "instructions": if gate.always() { INSTRUCTIONS_ALWAYS } else { INSTRUCTIONS },
+                            "instructions": instructions,
                         }),
                     ),
                 );
             }
-            "ping" => send(&writer, &rpc::result(&id, json!({}))),
+            "ping" => {
+                send(&writer, &rpc::result(&id, json!({})));
+            }
             _ if !initialized => {
                 send(&writer, &rpc::error(&id, &RpcError::new(rpc::NOT_INITIALIZED, "initialize comes first")));
             }
-            "tools/list" => send(&writer, &rpc::result(&id, tools::list(gate.always()))),
+            "tools/list" => {
+                send(&writer, &rpc::result(&id, tools::list(gate.always(), host.marking())));
+            }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
                 let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
@@ -204,17 +287,35 @@ pub fn serve<H: Host>(
                         send(&writer, &rpc::result(&id, tools::failure(&ToolError::QueueFull)));
                         continue;
                     }
-                    flights.insert(key.clone(), None);
+                    flights.insert(key.clone(), Flight::default());
                 }
+                // MCP lets a client ask for progress with a token, a string or an integer.
+                let token = params
+                    .pointer("/_meta/progressToken")
+                    .filter(|token| ask.needs_approval() && (token.is_string() || token.is_number()))
+                    .cloned();
+                let every = info.progress_every;
                 let worker = {
                     let (host, gate, writer, flights, id) =
                         (host.clone(), gate.clone(), writer.clone(), flights.clone(), id.clone());
                     std::thread::Builder::new().name("glimpsfy-agent-call".into()).spawn(move || {
+                        let progress = token.map(|token| {
+                            let message = if ask.is_marking() {
+                                "The user is asked to mark the screen in Glimpsfy."
+                            } else {
+                                "Glimpsfy waits for the user."
+                            };
+                            Progress::start(writer.clone(), token, every, message)
+                        });
                         let answer = call(&*host, &gate, connection, &ask, &flights, &key);
+                        drop(progress);
                         flights.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
                         // A cancelled request gets no response, as MCP asks.
-                        if let Some(result) = answer {
-                            send(&writer, &rpc::result(&id, result));
+                        if let Some(answer) = answer {
+                            let sent = send(&writer, &rpc::result(&id, answer.result));
+                            if let (false, Some(marks)) = (sent, answer.marks) {
+                                host.undelivered(connection, marks);
+                            }
                         }
                     })
                 };
@@ -224,7 +325,7 @@ pub fn serve<H: Host>(
                 }
             }
             other => {
-                send(&writer, &rpc::error(&id, &RpcError::new(rpc::METHOD_NOT_FOUND, format!("no method `{other}`"))))
+                send(&writer, &rpc::error(&id, &RpcError::new(rpc::METHOD_NOT_FOUND, format!("no method `{other}`"))));
             }
         }
     }
@@ -235,6 +336,14 @@ pub fn serve<H: Host>(
     host.bye(connection);
 }
 
+/// What a call answers with.
+struct Reply {
+    result: Value,
+    /// The marks in it, which the user drew by hand: when the socket turns out to be closed, they
+    /// wait to be collected instead of being lost.
+    marks: Option<Vec<Content>>,
+}
+
 /// Runs one tool call; `None` when it was cancelled.
 fn call<H: Host>(
     host: &H,
@@ -243,17 +352,24 @@ fn call<H: Host>(
     ask: &Ask,
     flights: &Flights,
     key: &str,
-) -> Option<Value> {
-    if !ask.needs_approval() {
-        return Some(match host.displays() {
+) -> Option<Reply> {
+    let plain = |result| Some(Reply { result, marks: None });
+    if ask.is_marking() && !host.marking() {
+        return plain(tools::failure(&ToolError::MarkingOff));
+    }
+    if *ask == Ask::ListDisplays {
+        return plain(match host.displays() {
             Ok(displays) => tools::success(&[Content::Text(displays.to_string())]),
             Err(error) => tools::failure(&error),
         });
     }
     let end = |id: Option<RequestId>, outcome: Outcome, content: &[Content]| {
         host.finish(id, connection, ask, &outcome, content);
-        Some(match outcome {
-            Outcome::Sent { .. } => tools::success(content),
+        plain(match outcome {
+            Outcome::Sent { .. } => {
+                let marks = ask.is_marking().then(|| content.to_vec());
+                return Some(Reply { result: tools::success(content), marks });
+            }
             Outcome::Denied => tools::failure(&ToolError::UserDenied),
             Outcome::TimedOut => tools::failure(&ToolError::Timeout),
             Outcome::Locked => tools::failure(&ToolError::ScreenLocked),
@@ -262,6 +378,45 @@ fn call<H: Host>(
             Outcome::Failed(error) => tools::failure(&error),
         })
     };
+
+    // How a call ends whose capture or selection gave nothing.
+    let failed = |id: Option<RequestId>, error: ToolError| match error {
+        ToolError::UserDenied => end(id, Outcome::Denied, &[]),
+        ToolError::ScreenLocked => end(id, Outcome::Locked, &[]),
+        ToolError::Gone => end(id, Outcome::Gone, &[]),
+        error => end(id, Outcome::Failed(error), &[]),
+    };
+    // Lets the user select. The agent may have cancelled between the user's Allow and the
+    // selection opening, or while the marks were on their way; those marks are kept.
+    let select = |id: RequestId| {
+        if cancelled(flights, key) {
+            return Err(ToolError::Gone);
+        }
+        let content = host.select(id, connection, ask)?;
+        if ask.is_marking() && cancelled(flights, key) {
+            host.undelivered(connection, content);
+            return Err(ToolError::Gone);
+        }
+        Ok(content)
+    };
+    let assign = |id: RequestId| {
+        if let Some(flight) = flights.lock().unwrap_or_else(|p| p.into_inner()).get_mut(key) {
+            flight.request = Some(id);
+        }
+    };
+
+    if *ask == Ask::Marks {
+        // The box is empty while the screen is locked; asking the gate first keeps that true
+        // whatever order the lock's news arrives in.
+        if gate.is_locked() {
+            return end(None, Outcome::Locked, &[]);
+        }
+        return match host.marks(connection) {
+            Ok(content) => end(None, Outcome::Sent { granted: true, timed: false }, &content),
+            // An empty box is no request the user has to know about.
+            Err(error) => plain(tools::failure(&error)),
+        };
+    }
 
     let id = match gate.admit(connection, ask.is_pick()) {
         Admission::Locked => return end(None, Outcome::Locked, &[]),
@@ -273,24 +428,22 @@ fn call<H: Host>(
             };
         }
         Admission::Always(id) => {
+            assign(id);
             // Preparing comes first for a selection too: it finds a missing permission before the
             // overlay opens.
             let content = match host.prepare(connection, ask) {
-                Ok(_) if ask.is_pick() => host.select(id, connection, ask),
+                Ok(_) if ask.is_pick() => select(id),
                 Ok((content, _)) => Ok(content),
                 Err(error) => Err(error),
             };
             return match content {
                 Ok(content) => end(None, Outcome::Sent { granted: true, timed: false }, &content),
-                Err(ToolError::UserDenied) => end(None, Outcome::Denied, &[]),
-                Err(error) => end(None, Outcome::Failed(error), &[]),
+                Err(error) => failed(None, error),
             };
         }
         Admission::Queued(id) => id,
     };
-    if let Some(flight) = flights.lock().unwrap_or_else(|p| p.into_inner()).get_mut(key) {
-        *flight = Some(id);
-    }
+    assign(id);
     let content = match host.prepare(connection, ask) {
         Ok((content, card)) => {
             host.offer(id, connection, card);
@@ -309,10 +462,9 @@ fn call<H: Host>(
         Decision::Allow | Decision::AllowTimed => {
             let timed = decision == Decision::AllowTimed;
             if ask.is_pick() {
-                match host.select(id, connection, ask) {
+                match select(id) {
                     Ok(content) => end(Some(id), Outcome::Sent { granted: false, timed }, &content),
-                    Err(ToolError::UserDenied) => end(Some(id), Outcome::Denied, &[]),
-                    Err(error) => end(Some(id), Outcome::Failed(error), &[]),
+                    Err(error) => failed(Some(id), error),
                 }
             } else {
                 end(Some(id), Outcome::Sent { granted: false, timed }, &content)

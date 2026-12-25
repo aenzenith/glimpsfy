@@ -11,7 +11,8 @@
 // any moment, and the outputs wait for the style to reach the core (`beautify.ts`). ⌘↓ turns the
 // selection into a scrolling capture (D27, mode "scroll", `ScrollMode.vue`): the frozen frame
 // and the drawings step aside, the selection lets the pointer through to the app under it, and
-// the core stitches what scrolls past; Esc brings the frozen selection back as it was.
+// the core stitches what scrolls past; Esc brings the frozen selection back as it was. A capture
+// for an agent's question stays in the marking stage instead (`marking.ts`, `MarkPanel.vue`).
 //
 // The page waits warm in a hidden window. On `capture://started` it fetches and draws its frame
 // while still invisible, then calls `overlay_ready`, and the core shows the window.
@@ -68,6 +69,7 @@ import {
   type ScrollProgress,
 } from "../lib/api/capture";
 import { ApiError, on, onWindow, send } from "../lib/api/core";
+import { marks_confirm, marks_send } from "../lib/api/marks";
 import { output_copy, output_save, output_save_as } from "../lib/api/output";
 import { permissions_open_settings } from "../lib/api/permissions";
 import { record_setup } from "../lib/api/record";
@@ -77,7 +79,7 @@ import { subject_copy, subject_copy_rendered } from "../lib/api/subject";
 import { upload_capture } from "../lib/api/upload";
 import { voice_ask_permission, voice_keep_capture, voice_keep_capture_rendered } from "../lib/api/voice";
 import { pin_open, pin_open_live, window_open_settings } from "../lib/api/windows";
-import { CAPTURE_CLOSED, CAPTURE_STARTED, OVERLAY_SELECTION_ENDED, OVERLAY_SELECTION_STARTED } from "../lib/events";
+import { CAPTURE_CLOSED, CAPTURE_STARTED, OVERLAY_MARKS_HELD, OVERLAY_SELECTION_ENDED, OVERLAY_SELECTION_STARTED } from "../lib/events";
 import { t, tp, type Key } from "../lib/i18n";
 import { chord, commandHeld, commandKeyName } from "../lib/keys";
 import { can, isMac } from "../lib/platform";
@@ -110,6 +112,8 @@ import { modelsMissing } from "../ocr/models";
 import { jobName } from "../ocr/text";
 import "./overlay.css";
 import * as modes from "./modes";
+import MarkPanel from "./MarkPanel.vue";
+import { MARK_TOOLS, marksWith, payload, placePanel, useMarking } from "./marking";
 import Ruler from "./ruler/Ruler.vue";
 import ColorCard from "./ColorCard.vue";
 import ScrollMode from "./ScrollMode.vue";
@@ -365,6 +369,15 @@ const liveArea = computed(() => (sel.value ? frameRect(sel.value) : null));
 const drawn = computed(() => (engine.rev.value, engine.hasDrawings()));
 const undoable = computed(() => (engine.rev.value, annotations.canUndo()));
 const redoable = computed(() => (engine.rev.value, annotations.canRedo()));
+/** The marking stage of a capture for an agent: its panel, and the tools it leaves in the bar. */
+const marking = useMarking(engine, say);
+/** Another display's selection holds marks, which a press here must not throw away. */
+let marksElsewhere = false;
+const markPanel = ref<InstanceType<typeof MarkPanel> | null>(null);
+const markAt = computed(() => {
+  const at = sel.value && placePanel(sel.value, view, placement.value, placement.value ? (toolsEl.value?.offsetWidth ?? 0) : 0);
+  return at ? { left: `${at.x}px`, top: `${at.y}px`, maxHeight: `${at.maxH}px` } : {};
+});
 /** The strip follows the selected object, or the active tool. */
 const stripTool = computed<AnnotateTool | null>(() => (engine.rev.value, engine.optionsTool()));
 const noticeAt = computed(() => {
@@ -460,13 +473,14 @@ const voiceBox = ref<HTMLElement | null>(null);
 const voiceAt = ref<Point>({ x: -9999, y: -9999 });
 /** The pointer's last place inside the selection: the button and the bars lie beside it. */
 let lastInside: Point | null = null;
-const tools = computed(() => TOOLS.filter((item) => item?.id !== "voice" || voice.enabled.value));
+const tools = computed(() => (marking.open.value ? MARK_TOOLS : TOOLS.filter((item) => item?.id !== "voice" || voice.enabled.value)));
 watch(tools, () => void layoutBars());
 
-/** Where a note spoken now goes, in frame pixels, or `null` while none can be spoken. */
+/** Where a note spoken now goes, in frame pixels, or `null` while none can be spoken. In the
+ * marking stage every note belongs to a box and is typed in the panel. */
 function voicePoint(): { x: number; y: number } | null {
   const r = sel.value;
-  if (!r || mode.value !== "sel" || busy || annotations.busy()) return null;
+  if (!r || mode.value !== "sel" || marking.open.value || busy || annotations.busy()) return null;
   const p = pointer.value && inside(r, pointer.value) ? pointer.value : lastInside;
   return toFrame(p && inside(r, p) ? p : { x: r.x + r.w / 2, y: r.y + r.h / 2 });
 }
@@ -783,12 +797,14 @@ function resetSelection(): void {
   closeSend();
   voice.reset();
   lastInside = null;
+  marking.reset();
   annotations.clear();
 }
 
 function resetAll(): void {
   resetSelection();
   heldElsewhere.value = null;
+  marksElsewhere = false;
   windowMode.value = false;
   tool.value = null;
   annotations.setTool(null);
@@ -967,6 +983,11 @@ async function finishByMode(r: Rect, windowId: number | null): Promise<void> {
       await showBars();
       return void pinLive();
     }
+    if (finished === "mark" && !marking.open.value) {
+      await marking.start(f.captureId);
+      if (frame.value !== f) return;
+      if (tool.value !== "step") setTool("step");
+    }
     if (finished !== "done") void showBars();
   } catch (error) {
     // Copy text without the PP-OCR models (a fresh Linux install) says so and offers Settings.
@@ -986,6 +1007,14 @@ watch(
   (held) => {
     const f = frame.value;
     if (f) void send(held ? OVERLAY_SELECTION_STARTED : OVERLAY_SELECTION_ENDED, { captureId: f.captureId, displayId });
+  },
+);
+
+watch(
+  () => marking.rows.value.length > 0,
+  (held) => {
+    const f = frame.value;
+    if (f) void send(OVERLAY_MARKS_HELD, { captureId: f.captureId, displayId, held });
   },
 );
 
@@ -1188,6 +1217,40 @@ function renderedSelection(f: OverlayFrame, r: Rect): RenderedImage | null {
   const image = annotations.render();
   if (!image) throw new ApiError("invalid_argument", "the selection is empty");
   return { source: { kind: "capture", captureId: f.captureId, displayId }, ...image };
+}
+
+/** Send in the marking stage: the core first checks the click or the key that led here, then the
+ * drawn selection goes to it with the notes, and the capture closes. */
+async function sendMarks(): Promise<void> {
+  const f = frame.value;
+  const r = sel.value;
+  if (!f || !r || busy || mode.value !== "sel" || !marking.rows.value.length || !markPanel.value) return;
+  busy = true;
+  marking.sending.value = true;
+  try {
+    await marks_confirm(f.captureId, markPanel.value.sendRect());
+    engine.finishText();
+    const image = renderedSelection(f, r);
+    if (!image?.area) throw new ApiError("invalid_argument", "there is no mark to send");
+    await marks_send(image, payload(marking.rows.value, image.area, image));
+  } catch (error) {
+    if (frame.value === f) say(error instanceof ApiError && error.code === "not_confirmed" ? t("overlay.mark.pressAgain") : errorText(error));
+  } finally {
+    busy = false;
+    marking.sending.value = false;
+  }
+}
+
+/** The keys the marking stage changes: ⌘↩ sends, Return copies nothing, and no output's chord or
+ * hidden tool's letter works, since what is drawn here leaves only through Send. */
+function markKey(e: KeyboardEvent): boolean {
+  if (e.key === "Enter") {
+    if (commandHeld(e) && !e.shiftKey && !e.altKey && !e.repeat) void sendMarks();
+    return true;
+  }
+  if (commandHeld(e)) return keyLetter(e) !== "z";
+  const match = e.altKey ? undefined : toolForKey(keyLetter(e));
+  return match !== undefined && !marksWith(match.id);
 }
 
 /** Hands the drawings over before a rendered output, so its history entry keeps them editable. The
@@ -1823,6 +1886,8 @@ function onMouseDown(e: MouseEvent): void {
 
   if (mode.value === "sel" && sel.value) {
     const fp = toFrame(p);
+    // A press on the screen ends the note being typed, so the keys go to what it picks up.
+    if (marking.active.value && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     // With ⌘ held a press only draws: inside the selection the tool starts a new object even on
     // top of another one or on a handle, and no object is picked up.
     const over = commandHeld(e);
@@ -1857,11 +1922,14 @@ function onMouseDown(e: MouseEvent): void {
     // drawings away only once it becomes a drag: a stray click cannot be undone.
     if (engine.editingId) return engine.finishText();
     if (engine.hasDrawings()) {
+      // Marks and their notes are not thrown away by a drag: Esc and Cancel do that.
+      if (marking.rows.value.length) return;
       replacing = p;
       return;
     }
   }
 
+  if (marksElsewhere) return;
   // While another display holds the selection, no window shows as hovered here, so a press
   // draws a new selection rather than taking a window the user could not see.
   if (mode.value === "idle" && windowMode.value && heldElsewhere.value === null) {
@@ -2025,6 +2093,7 @@ function onMouseUp(e: MouseEvent): void {
   if (rulerOn.value) return rulerEl.value?.release(p, e);
   if (annotations.busy()) {
     annotations.end();
+    marking.picked();
     void layoutBars();
     return;
   }
@@ -2076,7 +2145,7 @@ function onKeyDown(e: KeyboardEvent): void {
   if (!frame.value || uploadAsk.value || e.defaultPrevented) return;
   // A text being typed takes its own keys, and so do the size label's fields and the size menu's
   // name field.
-  if (e.target instanceof HTMLElement && e.target.isContentEditable) return;
+  if (e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLElement && e.target.isContentEditable)) return;
   // The beautify panel's sliders and switch keep only their own keys (`BeautifyPanel.vue`).
   if (e.target instanceof HTMLInputElement && e.target.type !== "range" && e.target.type !== "checkbox") return;
   // A key that reached this page shows that it holds the keyboard.
@@ -2155,6 +2224,7 @@ function onKeyDown(e: KeyboardEvent): void {
       textLayerVisible.value = false;
       return;
     }
+    if (marking.open.value && !marking.mayLeave()) return;
     return close();
   }
   // I before a selection picks a colour instead.
@@ -2197,6 +2267,10 @@ function onKeyDown(e: KeyboardEvent): void {
 
   // The selected object's keys: delete, duplicate, order, lock, hide, nudge and ⌥C.
   if (annotations.key(e)) {
+    e.preventDefault();
+    return;
+  }
+  if (marking.open.value && markKey(e)) {
     e.preventDefault();
     return;
   }
@@ -2337,6 +2411,11 @@ onMounted(async () => {
       loupeShown.value = false;
       pointer.value = null;
       cursor.value = "default";
+    }),
+  );
+  stops.push(
+    await on<{ captureId: number; displayId: number; held: boolean }>(OVERLAY_MARKS_HELD, (other) => {
+      if (other.displayId !== displayId && other.captureId === frame.value?.captureId) marksElsewhere = other.held;
     }),
   );
   stops.push(
@@ -2661,13 +2740,31 @@ onUnmounted(() => {
       @settings="openModels()"
     />
 
+    <!-- It waits hidden while the selection moves, so its place and its fields stay. -->
+    <MarkPanel
+      v-if="frame && marking.open.value"
+      v-show="mode === 'sel' && barsShown"
+      ref="markPanel"
+      v-model:active="marking.active.value"
+      class="o-bar"
+      :style="markAt"
+      :rows="marking.rows.value"
+      :who="marking.who.value"
+      :sending="marking.sending.value"
+      @write="marking.write"
+      @remove="marking.remove"
+      @point="engine.hovered.value = $event"
+      @cancel="close"
+      @send="sendMarks"
+    />
+
     <div
       ref="actionsEl"
       class="g-bar o-bar o-actions o-live-bar"
       role="toolbar"
       aria-orientation="vertical"
       :aria-label="t('overlay.actions')"
-      :data-shown="barsShown && mode === 'sel' && !sensitive.open.value ? 'true' : 'false'"
+      :data-shown="barsShown && mode === 'sel' && !sensitive.open.value && !marking.open.value ? 'true' : 'false'"
       :data-tips="placement?.actionTips ?? 'right'"
       :style="at(placement?.actions ?? { x: -9999, y: -9999 })"
       @mousedown.stop

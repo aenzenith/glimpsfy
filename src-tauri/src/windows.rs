@@ -273,6 +273,9 @@ pub enum ToastKind {
     /// Only macOS tells the app when the screen locks.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     AgentLocked,
+    /// Marks the user drew for an agent went to it, wait for it, or were dropped by the screen
+    /// lock; `agent` says which (`MarksNews`).
+    AgentMarks,
     /// Open clipboard in editor or Pin clipboard to screen found no image on the clipboard
     /// (`clipboard.rs`); an amber toast that says to copy one.
     ClipboardEmpty,

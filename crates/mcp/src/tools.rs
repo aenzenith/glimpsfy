@@ -14,6 +14,10 @@ pub const MIN_EDGE: u32 = 64;
 /// The largest PNG a call returns; a larger one is scaled down until it fits.
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
+/// The longest question `ask_user_to_mark` takes, in characters; the card and the marking panel
+/// show all of it.
+pub const MAX_QUESTION: usize = 300;
+
 /// A rectangle of the global desktop, in screen points.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Rect {
@@ -37,16 +41,27 @@ pub enum Ask {
     Area { rect: Option<Rect>, max_edge: u32 },
     /// The text in a rectangle, or in one the user selects.
     Text { rect: Option<Rect> },
+    /// An area the user selects, draws numbered boxes in and writes notes to. The answer is the
+    /// drawn image and the notes, and only the user's own Send lets it go.
+    Mark { question: String, max_edge: u32 },
+    /// The marks the user already sent, which wait for an agent to collect them.
+    Marks,
 }
 
 impl Ask {
     /// Whether the user selects the area, which no timed permission covers.
     pub fn is_pick(&self) -> bool {
-        matches!(self, Ask::Area { rect: None, .. } | Ask::Text { rect: None })
+        matches!(self, Ask::Area { rect: None, .. } | Ask::Text { rect: None } | Ask::Mark { .. })
     }
 
+    /// Collecting marks needs no card: the user already sent exactly those, by hand.
     pub fn needs_approval(&self) -> bool {
-        !matches!(self, Ask::ListDisplays)
+        !matches!(self, Ask::ListDisplays | Ask::Marks)
+    }
+
+    /// Whether the call belongs to marking, which Settings can turn off by itself.
+    pub fn is_marking(&self) -> bool {
+        matches!(self, Ask::Mark { .. } | Ask::Marks)
     }
 }
 
@@ -60,6 +75,13 @@ pub enum ToolError {
     QueueFull,
     NotFound(String),
     PermissionMissing,
+    /// The user turned requests to mark off in Settings.
+    MarkingOff,
+    /// `get_marks` found none.
+    NoMarks,
+    /// The agent stopped waiting while the user was selecting or marking. The call it belonged to
+    /// gets no response, so this is never written to the agent.
+    Gone,
     InvalidArguments(String),
     Failed(String),
 }
@@ -73,6 +95,9 @@ impl ToolError {
             ToolError::QueueFull => "queue_full",
             ToolError::NotFound(_) => "not_found",
             ToolError::PermissionMissing => "permission_missing",
+            ToolError::MarkingOff => "marking_off",
+            ToolError::NoMarks => "no_marks",
+            ToolError::Gone => "cancelled",
             ToolError::InvalidArguments(_) => "invalid_arguments",
             ToolError::Failed(_) => "failed",
         }
@@ -92,6 +117,14 @@ impl ToolError {
             ToolError::PermissionMissing => {
                 "Glimpsfy lacks the Screen Recording permission; the user grants it in System Settings.".into()
             }
+            ToolError::MarkingOff => {
+                "The user does not take requests to mark the screen; they allow them in Glimpsfy's Settings › Agents."
+                    .into()
+            }
+            ToolError::NoMarks => {
+                "No marks wait for you. The user may not have sent any, or they expired after 10 minutes, or an agent already collected them; ask_user_to_mark asks for new ones.".into()
+            }
+            ToolError::Gone => "The request was cancelled.".into(),
             ToolError::InvalidArguments(why) => why.clone(),
             ToolError::Failed(why) => why.clone(),
         }
@@ -151,14 +184,42 @@ fn edge_schema() -> Value {
     })
 }
 
-/// The `tools/list` result; `always` when the user's permanent permission is on.
-pub fn list(always: bool) -> Value {
+/// The marking tools, listed only while the user takes requests to mark.
+fn marking_tools(always: bool) -> [Value; 2] {
+    let approval = if always { "" } else { " A card asks the user first, and they may deny it." };
+    [
+        json!({
+            "name": "ask_user_to_mark",
+            "description": format!("Asks the user to show you a place on their screen. Use it when words are not enough to tell which element, line or part of the screen is meant, instead of asking them to describe it. The user selects an area, draws numbered boxes in it and writes a note for each. Returns the drawn PNG and a JSON text: `question`, `image` with its width and height, and `marks`, each with its `number` as drawn on the image, the user's `note` (empty when they wrote none), its `rect` in the image's pixels and the `text` under it. What the user blurred is in neither. Nothing is sent until the user presses Send, which can take minutes; if your call ends before that, get_marks returns the marks for 10 minutes.{approval}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "minLength": 1, "maxLength": MAX_QUESTION, "description": "What the user should mark, as one short question in their language, such as \"Which parts should change?\". They see it in quotes under your name." },
+                    "maxEdge": edge_schema()
+                },
+                "required": ["question"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }),
+        json!({
+            "name": "get_marks",
+            "description": "Returns the marks the user already sent and no agent has collected, as ask_user_to_mark does. Call it when an ask_user_to_mark call timed out or was cancelled, or when the user says they marked something for you. The marks are handed out once and expire 10 minutes after the user sent them; `no_marks` means that none wait. Needs no approval and never waits.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }),
+    ]
+}
+
+/// The `tools/list` result; `always` when the user's permanent permission is on, `marking` while
+/// Settings lets agents ask for marks.
+pub fn list(always: bool, marking: bool) -> Value {
     let approval = if always {
         " The user lets requests go without asking; if they turn that off, each waits for their approval."
     } else {
         " The user approves every request in Glimpsfy before anything is sent, and may deny it."
     };
-    json!({ "tools": [
+    let mut tools = json!([
         {
             "name": "list_displays",
             "description": "Lists the connected displays with their ids, names and frames in screen points. Needs no approval.",
@@ -210,7 +271,11 @@ pub fn list(always: bool) -> Value {
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         }
-    ] })
+    ]);
+    if let (true, Some(tools)) = (marking, tools.as_array_mut()) {
+        tools.extend(marking_tools(always));
+    }
+    json!({ "tools": tools })
 }
 
 fn object(arguments: &Value) -> Result<Map<String, Value>, ToolError> {
@@ -240,6 +305,22 @@ fn text(map: &Map<String, Value>, key: &str, max: usize) -> Result<Option<String
         }
         Some(_) => Err(ToolError::InvalidArguments(format!("`{key}` must be a string"))),
     }
+}
+
+/// A question as the card may show it: one line without control characters, and without the
+/// marks that turn the writing direction around, which could make a quoted text read as something
+/// else.
+fn question(map: &Map<String, Value>) -> Result<String, ToolError> {
+    let asked = text(map, "question", MAX_QUESTION)?
+        .ok_or_else(|| ToolError::InvalidArguments("`question` is required".into()))?;
+    let hidden =
+        |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let shown: String = asked.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    if shown.is_empty() {
+        return Err(ToolError::InvalidArguments(format!("`question` must hold 1 to {MAX_QUESTION} characters")));
+    }
+    Ok(shown)
 }
 
 fn max_edge(map: &Map<String, Value>) -> Result<u32, ToolError> {
@@ -306,6 +387,14 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Ask, ToolError> {
         "read_text" => {
             refuse_unknown(&map, &["rect"])?;
             Ok(Ask::Text { rect: rect(&map)? })
+        }
+        "ask_user_to_mark" => {
+            refuse_unknown(&map, &["question", "maxEdge"])?;
+            Ok(Ask::Mark { question: question(&map)?, max_edge: max_edge(&map)? })
+        }
+        "get_marks" => {
+            refuse_unknown(&map, &[])?;
+            Ok(Ask::Marks)
         }
         other => Err(ToolError::InvalidArguments(format!("no tool is named `{other}`"))),
     }

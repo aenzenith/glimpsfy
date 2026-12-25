@@ -113,8 +113,12 @@ fn accept(
             }
             open.insert(connection, closer);
         }
-        let (host, gate, streams, info) =
-            (host.clone(), gate.clone(), streams.clone(), ServerInfo { version: version.clone() });
+        let (host, gate, streams, info) = (
+            host.clone(),
+            gate.clone(),
+            streams.clone(),
+            ServerInfo { version: version.clone(), progress_every: server::PROGRESS_EVERY },
+        );
         let spawned = std::thread::Builder::new().name(format!("glimpsfy-agent-{connection}")).spawn(move || {
             server::serve(host, gate, connection, info, reader, stream);
             streams.lock().unwrap_or_else(|p| p.into_inner()).remove(&connection);

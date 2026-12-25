@@ -443,7 +443,8 @@ pub fn record_capture(app: &AppHandle, handoff: CaptureHandoff) -> CommandResult
         display: handoff.display_id.map(|id| EntryDisplay { id, name: handoff.display_name.clone() }),
         text: handoff.text.clone(),
         text_lines: None,
-        recognize_text: kind == EntryKind::Screenshot,
+        // The notes of an agent's marks come with their text already read from the image.
+        recognize_text: kind == EntryKind::Screenshot && handoff.text.is_none(),
         hosted: None,
         series_interval_ms: None,
         taken_from: handoff.taken_from.clone().or(edited_from),

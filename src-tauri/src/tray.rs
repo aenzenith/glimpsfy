@@ -31,6 +31,7 @@ const CAPTURE_DELAYED: &str = "capture-area-delayed";
 const COPY_TEXT: &str = "copy-text";
 const PICK_COLOR: &str = "pick-color";
 const SCROLL_CAPTURE: &str = "scroll-capture";
+const MARK_FOR_AGENT: &str = "mark-for-agent";
 const INTERVAL: &str = "interval-capture";
 const OPEN_CLIPBOARD: &str = "open-clipboard-in-editor";
 const PIN_CLIPBOARD: &str = "pin-clipboard";
@@ -171,6 +172,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     // Only the macOS build streams the selection and posts scroll events (`scroll.rs`).
     if cfg!(target_os = "macos") {
         items.push(Box::new(item(app, SCROLL_CAPTURE, word("tray.scroll"), keys.scroll_capture.as_deref())?));
+        // Agents connect on macOS only.
+        items.push(Box::new(item(app, MARK_FOR_AGENT, word("tray.mark"), keys.mark_for_agent.as_deref())?));
     }
     // One key starts and stops a series, so the item says which it does now.
     let interval = if session::interval::is_running() { word("tray.stopInterval") } else { word("tray.interval") };
@@ -262,6 +265,7 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         COPY_TEXT => Some(CaptureMode::CopyText),
         PICK_COLOR => Some(CaptureMode::PickColor),
         SCROLL_CAPTURE => Some(CaptureMode::ScrollCapture),
+        MARK_FOR_AGENT => Some(CaptureMode::Mark),
         _ => None,
     };
     if let Some(mode) = mode {

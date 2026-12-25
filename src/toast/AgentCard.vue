@@ -72,7 +72,7 @@ const caps = (accelerator: string | null) => (accelerator ? capsText(accelerator
   <div v-if="request" class="g-toast ag-card" role="alertdialog" :aria-label="`${name} ${askText(request)}`">
     <div class="ag-top">
       <span class="ag-thumb">
-        <span v-if="request.pick" class="ag-pic" data-ph data-pick><GIcon name="area" :size="20" /></span>
+        <span v-if="request.pick" class="ag-pic" data-ph data-pick><GIcon :name="request.kind === 'mark' ? 'step' : 'area'" :size="20" /></span>
         <span v-else-if="request.thumbnail" class="ag-pic" :data-whole="picture ? undefined : ''" :style="picture ?? undefined">
           <img :src="request.thumbnail" alt="" draggable="false" />
           <span v-if="request.kind === 'text' && request.boxes.length" class="ag-ocr">
@@ -95,19 +95,20 @@ const caps = (accelerator: string | null) => (accelerator ? capsText(accelerator
           </span>
         </div>
         <div class="ag-body">{{ askText(request) }}</div>
-        <div v-if="request.pick || request.target" class="ag-target">
+        <div v-if="request.question" class="ag-question">{{ t("agent.quote", { text: request.question }) }}</div>
+        <div v-else-if="request.pick || request.target" class="ag-target">
           <GIcon :name="kindIcon(request.kind)" :size="14" />
           <span>{{ request.pick ? t("agent.pickTarget") : request.target }}</span>
         </div>
       </div>
     </div>
 
-    <div class="ag-acts">
+    <div class="ag-acts" :data-kind="request.kind">
       <button type="button" class="g-button" @click="answer('deny')">
         <span class="ag-label">{{ t("agent.deny") }}</span><kbd v-if="queue.keys.deny" class="g-kbd">{{ caps(queue.keys.deny) }}</kbd>
       </button>
       <button type="button" class="g-button" data-variant="primary" @click="answer('allow')">
-        <span class="ag-label">{{ request.pick ? t("agent.selectArea") : t("agent.allow") }}</span
+        <span class="ag-label">{{ request.kind === "mark" ? t("agent.startMarking") : request.pick ? t("agent.selectArea") : t("agent.allow") }}</span
         ><kbd v-if="queue.keys.allow" class="g-kbd">{{ caps(queue.keys.allow) }}</kbd>
       </button>
     </div>
@@ -214,6 +215,13 @@ const caps = (accelerator: string | null) => (accelerator ? capsText(accelerator
   margin-top: 1px;
   color: var(--text-muted);
 }
+/* The agent's own words, whole: the user decides by them. */
+.ag-question {
+  margin-top: 4px;
+  font: var(--type-body);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
 /* A long window title takes two lines and no more. */
 .ag-target > span {
   min-width: 0;
@@ -231,6 +239,10 @@ const caps = (accelerator: string | null) => (accelerator ? capsText(accelerator
 .ag-acts > .g-button {
   flex: 1;
   min-width: 0;
+}
+/* Start Marking is a long word in some languages, so the two take what their words need. */
+.ag-acts[data-kind="mark"] > .g-button {
+  flex: 1 1 auto;
 }
 .ag-acts2 {
   display: flex;
