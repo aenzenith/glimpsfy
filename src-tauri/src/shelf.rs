@@ -56,6 +56,8 @@ const UNDO: Duration = Duration::from_secs(60);
 const HISTORY_WAIT: Duration = Duration::from_secs(10);
 /// How long the copies of a drag stay for the app they were dropped on.
 const DRAG_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// Their folder in the shelf's own.
+const DRAGS: &str = "drag";
 
 // ----------------------------------------------------------------------------------- the list
 
@@ -276,11 +278,19 @@ fn dir(app: &AppHandle) -> CommandResult<PathBuf> {
 }
 
 /// Empties the shelf's own folder: a shelf never outlives the run that opened it. At start, for
-/// what a crash left, and at exit.
+/// what a crash left, and at exit. What was dragged out stays its day ([`DRAG_KEEP`]), because the
+/// app it was dropped on may hold nothing but its path.
 pub fn clear_files(app: &AppHandle) {
     if let Ok(data) = crate::paths::data_dir(app) {
-        let _ = std::fs::remove_dir_all(data.join("shelf"));
+        clear(&data.join("shelf"));
     }
+}
+
+fn clear(shelf: &Path) {
+    for file in std::fs::read_dir(shelf).into_iter().flatten().flatten().filter(|f| f.file_name() != DRAGS) {
+        let _ = std::fs::remove_file(file.path());
+    }
+    sweep_drags(&shelf.join(DRAGS));
 }
 
 /// The entries the history's retention must leave alone.
@@ -997,9 +1007,9 @@ pub fn drag_out(app: &AppHandle, window: &WebviewWindow, ids: &[u64]) -> Command
     let files = if images.len() == 1 {
         vec![lasting(app, &images[0])?]
     } else {
-        let drags = dir(app)?.join("drag");
+        let drags = dir(app)?.join(DRAGS);
         sweep_drags(&drags);
-        let folder = drags.join(NEXT.fetch_add(1, Ordering::SeqCst).to_string());
+        let folder = drags.join(format!("{}-{}", since_epoch(), NEXT.fetch_add(1, Ordering::SeqCst)));
         std::fs::create_dir_all(&folder)?;
         number(&folder, images.iter().map(|i| (i.item.name.as_str(), i.file.as_path())))?
     };
@@ -1048,6 +1058,11 @@ fn number<'a>(
 }
 
 /// Deletes the copies of drags that ended long ago.
+/// Milliseconds since the Unix epoch: the folders of an earlier run are still there.
+fn since_epoch() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+}
+
 fn sweep_drags(dir: &Path) {
     for folder in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let age = folder.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
