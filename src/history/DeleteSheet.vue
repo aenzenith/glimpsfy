@@ -34,8 +34,8 @@ const plan = computed(() =>
   }),
 );
 const saved = computed(() => plan.value.saved);
-const uploaded = computed(() => plan.value.uploaded);
-const host = computed(() => plan.value.host);
+const deletable = computed(() => plan.value.deletable);
+const host = computed(() => plan.value.deletableHost);
 
 const dialog = ref<HTMLElement | null>(null);
 const go = ref<HTMLButtonElement | null>(null);
@@ -80,7 +80,7 @@ function confirm(): void {
           </p>
         </div>
       </div>
-      <div v-if="saved.length || uploaded.length" class="hv-choices">
+      <div v-if="saved.length || deletable.length" class="hv-choices">
         <label v-if="saved.length" class="hv-choice">
           <input v-model="file" type="checkbox" class="g-checkbox" />
           <span>
@@ -88,7 +88,7 @@ function confirm(): void {
             <span class="g-help">{{ saved.length > 1 ? tp("history.delete.fileHelpMany") : fileName(saved[0].savedPath) }}</span>
           </span>
         </label>
-        <label v-if="uploaded.length" class="hv-choice">
+        <label v-if="deletable.length" class="hv-choice">
           <input
             type="checkbox"
             class="g-checkbox"
@@ -97,7 +97,7 @@ function confirm(): void {
             @change="hosted = ($event.target as HTMLInputElement).checked"
           />
           <span>
-            <span>{{ uploaded.length > 1 ? t("history.delete.hostChoiceMany", { n: uploaded.length, host }) : t("history.delete.hostChoice", { host }) }}</span>
+            <span>{{ deletable.length > 1 ? t("history.delete.hostChoiceMany", { n: deletable.length, host }) : t("history.delete.hostChoice", { host }) }}</span>
             <span class="g-help" :data-tone="plan.locked ? 'warn' : undefined">{{ plan.locked ?? t("history.delete.hostHelp") }}</span>
           </span>
         </label>

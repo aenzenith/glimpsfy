@@ -310,6 +310,8 @@ function failed(error: unknown, what: string): void {
 
 // --------------------------------------------------------------------------------- loading
 let generation = 0;
+/** What the rows on screen answer: query, filter, sort and scope. */
+let shownFor = "";
 let paging = false;
 async function fetchPage(offset: number, limit: number): Promise<HistoryPage> {
   const q = queryFor(filter.value, effectiveSort.value, offset, limit, searching.value ? scope.value : "all");
@@ -327,6 +329,10 @@ function firstPage(inPlace: boolean): number {
 async function reload(keepScroll = false): Promise<void> {
   clearTimeout(reloadTimer);
   const gen = ++generation;
+  // A change that arrives while a new query is on its way reloads that query, where the old
+  // rows' scroll position means nothing.
+  const asked = JSON.stringify([query.value, filter.value, effectiveSort.value, searching.value ? scope.value : null]);
+  if (asked !== shownFor) keepScroll = false;
   const previous = keepScroll ? items.value.length : 0;
   paging = true;
   try {
@@ -341,6 +347,7 @@ async function reload(keepScroll = false): Promise<void> {
       page.items.push(...next.items);
     }
     items.value = page.items;
+    shownFor = asked;
     total.value = page.total;
     if (page.facets && !searching.value) facets.value = page.facets;
     status.value = "ready";

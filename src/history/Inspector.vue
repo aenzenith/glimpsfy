@@ -404,7 +404,7 @@ const preview = computed(() => (linkOnly.value ? null : (thumbUrl(entry.value) ?
             </button>
           </div>
           <div class="hv-linkmeta"><span>{{ uploadedLine }}</span></div>
-          <div v-if="uploadsAllowed" style="margin-top: 10px">
+          <div v-if="uploadsAllowed && hosted.deletion" style="margin-top: 10px">
             <button type="button" class="g-button" data-variant="destructive" @click="ctx.act.deleteHosted(id)">
               <GIcon name="cloud" :size="16" />{{ t("history.action.deleteHosted") }}
             </button>

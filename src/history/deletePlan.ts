@@ -20,6 +20,10 @@ export type DeleteFacts = {
 export type DeletePlan = {
   saved: Entry[];
   uploaded: Entry[];
+  /** The uploaded ones whose host gave a way to delete them; only these are offered. */
+  deletable: Entry[];
+  /** The hosts of the deletable copies, for their choice. */
+  deletableHost: string;
   host: string;
   /** Why the hosted copies cannot be deleted now (the help under their choice), or null. */
   locked: string | null;
@@ -38,15 +42,20 @@ export function deletePlan(f: DeleteFacts): DeletePlan {
   const oneSeries = !many && entries[0]?.kind === "series";
   const saved = entries.filter((e) => e.savedPath && e.kind !== "series");
   const uploaded = entries.filter((e) => e.hosted);
-  const host = [...new Set(uploaded.map((e) => (e.hosted ? f.hostName(e.hosted.provider) : "")))].filter(Boolean).join(", ");
+  const hostsOf = (list: readonly Entry[]) => [...new Set(list.map((e) => (e.hosted ? f.hostName(e.hosted.provider) : "")))].filter(Boolean).join(", ");
+  // Without a deletion handle (Catbox, Litterbox) the core refuses and keeps the whole entry.
+  const deletable = uploaded.filter((e) => e.hosted?.deletion);
+  const deletableHost = hostsOf(deletable);
   // Deleting a hosted copy asks its host, which Settings › General may forbid; the copies still
   // show, because deleting the entry forgets the only link and key Glimpsfy has for them.
-  const locked = uploaded.length && !f.uploadsAllowed ? t(f.online ? "history.delete.hostLocked" : "history.delete.hostLockedOffline", { host }) : null;
+  const locked = deletable.length && !f.uploadsAllowed ? t(f.online ? "history.delete.hostLocked" : "history.delete.hostLockedOffline", { host: deletableHost }) : null;
 
   const s = saved.length > 0;
   const u = uploaded.length > 0;
   const fileOn = s && f.file;
-  const hostOn = u && f.hosted && locked === null;
+  const hostOn = deletable.length > 0 && f.hosted && locked === null;
+  // The sentences about a deletion name only the hosts that will really delete.
+  const host = hostOn ? deletableHost : hostsOf(uploaded);
 
   function own(): string {
     if (many) {
@@ -82,5 +91,5 @@ export function deletePlan(f: DeleteFacts): DeletePlan {
     return tp("history.delete.label.mac");
   }
 
-  return { saved, uploaded, host, locked, options: { trashSavedFile: fileOn, deleteHostedCopy: hostOn }, summary: summary(), label: label() };
+  return { saved, uploaded, deletable, deletableHost, host, locked, options: { trashSavedFile: fileOn, deleteHostedCopy: hostOn }, summary: summary(), label: label() };
 }
