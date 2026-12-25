@@ -151,8 +151,14 @@ pub fn toast_pointer(app: AppHandle) -> Option<glimpsfy_capture::LogicalPoint> {
     crate::windows::toast_pointer(&app)
 }
 
+/// Quits Glimpsfy, for the popover's Quit and the menu's. While the editor holds unsaved drawings
+/// it asks about them first and calls this again. A logout or a shutdown does not come through
+/// here, so it is never held up by the question.
 #[tauri::command]
 pub fn app_quit(app: AppHandle) {
+    if super::render::editor_asks_first(&app, super::render::Leave::Quit) {
+        return;
+    }
     app.exit(0);
 }
 

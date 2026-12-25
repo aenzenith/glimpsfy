@@ -76,7 +76,7 @@ import { retake_open } from "../lib/api/retake";
 import { settings_get, settings_set } from "../lib/api/settings";
 import { subject_cancel, subject_cut, subject_find } from "../lib/api/subject";
 import { update_install } from "../lib/api/update";
-import { app_choose_file, app_restart, pin_open, window_open_settings } from "../lib/api/windows";
+import { app_choose_file, app_quit, app_restart, pin_open, window_open_settings } from "../lib/api/windows";
 import { SETTINGS_CHANGED } from "../lib/events";
 import { language, t, tp, type Key } from "../lib/i18n";
 import { commandHeld, commandKeyName } from "../lib/keys";
@@ -188,7 +188,7 @@ const zoomValue = computed(() => {
 const count = computed(() => (rev.value, engine.drawings().length));
 const countText = computed(() => (count.value === 1 ? t("editor.count.one") : t("editor.count.other", { n: count.value })));
 const dirty = computed(() => (rev.value, source.value !== null && engine.dirty()));
-// The core asks before a restart only while this is on (`editor://leave-asked`).
+// The core asks before a restart or a quit only while this is on (`editor://leave-asked`).
 watch(dirty, (now) => void editor_set_unsaved(now).catch(() => {}), { immediate: true });
 const subtitle = computed(() => {
   if (!image.value) return t("editor.noImage");
@@ -1552,20 +1552,22 @@ onMounted(async () => {
       location.reload();
     }),
   );
-  // The core never restarts over unsaved drawings: it brings this window forward and asks here,
-  // and the restart goes on from here once the user saved them or let them go.
+  // The core never restarts or quits over unsaved drawings: it brings this window forward and asks
+  // here, and the restart or the quit goes on from here once the user saved them or let them go.
   stops.push(
     await onWindow<EditorLeave>(EDITOR_LEAVE_ASKED, async ({ then }) => {
+      // The core learns that the question arrived; a page that never says so cannot stop a quit.
+      void editor_set_unsaved(dirty.value).catch(() => {});
       if (closing || receiving) return;
       if (!(await voice.settled())) return;
       if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
       try {
         await editor_set_unsaved(false);
-        await (then === "update" ? update_install() : app_restart());
+        await (then === "update" ? update_install() : then === "quit" ? app_quit() : app_restart());
       } catch (error) {
         say(errorText(error));
       }
-      // Only a restart that did not happen comes back here.
+      // A restart that did not happen comes back here, and a quit that is on its way.
       await editor_set_unsaved(dirty.value).catch(() => {});
     }),
   );

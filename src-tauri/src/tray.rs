@@ -377,7 +377,7 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         PIN_CLIPBOARD => crate::clipboard::pin(app),
         HISTORY => windows::open(app, WindowKind::History),
         SETTINGS => windows::open(app, WindowKind::Settings),
-        QUIT => app.exit(0),
+        QUIT => crate::commands::windows::app_quit(app.clone()),
         _ => {}
     }
 }

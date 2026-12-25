@@ -14,11 +14,11 @@ import type { ImageFormat } from "../settings";
 
 /** To the editor window: a new image is open. Payload: `EditorImage`. */
 export const EDITOR_OPENED = "editor://opened";
-/** To the editor window: Glimpsfy is about to restart and the editor holds unsaved drawings.
+/** To the editor window: Glimpsfy is about to restart or quit and the editor holds unsaved drawings.
  * Payload: `EditorLeave`. */
 export const EDITOR_LEAVE_ASKED = "editor://leave-asked";
-/** What goes on once the drawings are saved or let go: `update_install` or `app_restart`. */
-export type EditorLeave = { then: "update" | "restart" };
+/** What goes on once the drawings are saved or let go: `update_install`, `app_restart` or `app_quit`. */
+export type EditorLeave = { then: "update" | "restart" | "quit" };
 
 export type RenderSource = { kind: "capture"; captureId: CaptureId; displayId: DisplayId } | { kind: "editor"; token: string };
 
@@ -137,7 +137,8 @@ export const editor_combine = (request: CombineRequest) => call<EditorImage>("ed
 export const editor_pending = () => call<EditorImage[]>("editor_pending");
 /** The editor image's bytes: RGBA rows or the file's own bytes (see `EditorImage.encoding`). */
 export const editor_image = (token: string) => call<ArrayBuffer>("editor_image", { token });
-/** Tells the core whether the editor holds unsaved drawings, so a restart asks about them first. */
+/** Tells the core whether the editor holds unsaved drawings, so a restart or a quit asks
+ * about them first. Called when that question arrives, too. */
 export const editor_set_unsaved = (unsaved: boolean) => call<void>("editor_set_unsaved", { unsaved });
 /** Forgets the editor's image when its window closes. */
 export const editor_close = (token: string) => call<void>("editor_close", { token });

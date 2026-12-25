@@ -48,7 +48,7 @@ pub mod events {
     /// To the editor window: a new image is open; read its bytes with `editor_image`. Payload:
     /// `EditorImage`.
     pub const EDITOR_OPENED: &str = "editor://opened";
-    /// To the editor window: Glimpsfy is about to restart and the editor holds unsaved drawings.
+    /// To the editor window: Glimpsfy is about to restart or quit and the editor holds unsaved drawings.
     /// Payload: `EditorLeave`.
     pub const EDITOR_LEAVE_ASKED: &str = "editor://leave-asked";
 }
@@ -1488,10 +1488,14 @@ pub async fn editor_image(token: String) -> CommandResult<Response> {
 
 /// Whether the editor's page holds drawings that are not saved.
 static UNSAVED: AtomicBool = AtomicBool::new(false);
+/// A question of [`editor_asks_first`] the page has not reacted to yet.
+static UNHEARD: AtomicBool = AtomicBool::new(false);
 
-/// The editor's page says whether it holds unsaved drawings, so a restart asks about them first.
+/// The editor's page says whether it holds unsaved drawings, so a restart or a quit asks about
+/// them first. The page also calls it when it hears that question.
 #[tauri::command]
 pub fn editor_set_unsaved(unsaved: bool) {
+    UNHEARD.store(false, Ordering::SeqCst);
     UNSAVED.store(unsaved, Ordering::SeqCst);
 }
 
@@ -1503,6 +1507,8 @@ pub enum Leave {
     Update,
     /// `app_restart`.
     Restart,
+    /// `app_quit`.
+    Quit,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -1511,11 +1517,16 @@ struct EditorLeave {
     then: Leave,
 }
 
-/// Before a restart: while the editor holds unsaved drawings, brings it forward with its question
-/// and returns true. The restart then stops here, and the page starts it again (`then`) when the
+/// Before a restart or a quit: while the editor holds unsaved drawings, brings it forward with its question
+/// and returns true. The restart or the quit then stops here, and the page starts it again (`then`) when the
 /// user saved the drawings or let them go, so nothing waits for an answer that never comes.
 pub fn editor_asks_first(app: &AppHandle, then: Leave) -> bool {
     if !UNSAVED.load(Ordering::SeqCst) || app.get_webview_window(WindowKind::Editor.label()).is_none() {
+        return false;
+    }
+    // A page that crashed or hangs never heard the last question, and it must not keep Glimpsfy
+    // from quitting for good, so the second try goes through.
+    if UNHEARD.swap(true, Ordering::SeqCst) {
         return false;
     }
     crate::windows::open(app, WindowKind::Editor);
