@@ -299,6 +299,8 @@ pub enum ToastKind {
     /// The speech model's download, started from the voice note's card, ended: ready, or with
     /// `error_code`.
     SpeechModel,
+    /// What became of an area watch: `watch` says it. It stays until dismissed.
+    Watch,
 }
 
 /// Why an interval series stopped before its end, for a `SeriesStopped` toast.
@@ -366,6 +368,8 @@ pub struct Toast {
     pub agent: Option<crate::commands::agents::AgentToast>,
     /// What a toast of the capture shelf counts.
     pub shelf: Option<crate::commands::shelf::ShelfToast>,
+    /// What a `Watch` toast tells.
+    pub watch: Option<crate::session::watch::WatchNotice>,
 }
 
 impl Toast {
@@ -397,6 +401,7 @@ impl Toast {
             recording_id: None,
             agent: None,
             shelf: None,
+            watch: None,
         }
     }
 }

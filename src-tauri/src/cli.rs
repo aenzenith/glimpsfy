@@ -576,6 +576,7 @@ impl Step {
             | Action::CaptureAreaDelayed
             | Action::CopyText
             | Action::ScrollCapture
+            | Action::WatchArea
             | Action::MeasureScreen
             | Action::PickColor
             | Action::RecordDisplay
@@ -840,6 +841,7 @@ mod tests {
             Action::CaptureAreaDelayed,
             Action::CopyText,
             Action::ScrollCapture,
+            Action::WatchArea,
             Action::MeasureScreen,
             Action::PickColor,
             Action::RecordDisplay,

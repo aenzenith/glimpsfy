@@ -1,5 +1,6 @@
-//! What a live view asks Windows besides the stream (`crate::live::Surroundings`), and going to
-//! its source window. Linux has no live views (`Capabilities::live_pin`), so its half is empty.
+//! What a live view asks the desktop besides the stream (`crate::live::Surroundings`), and going
+//! to its source window. Linux has no live views (`Capabilities::live_pin`), so its half only
+//! answers whether the session is locked, which an area watch asks.
 
 #[cfg(target_os = "windows")]
 mod platform {
@@ -56,8 +57,59 @@ mod platform {
 mod platform {
     use glimpsfy_capture::WindowId;
 
+    use gtk::gio::{BusType, Cancellable, DBusCallFlags};
+    use gtk::glib::{ToVariant, Variant};
+
+    /// The screen savers that lock and do not all tell logind of it; they share one call.
+    const SAVERS: [(&str, &str); 5] = [
+        ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),
+        ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+        ("org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver"),
+        ("org.mate.ScreenSaver", "/org/mate/ScreenSaver"),
+        ("org.xfce.ScreenSaver", "/org/xfce/ScreenSaver"),
+    ];
+    /// Local answers take well under a millisecond; a service that hangs is not waited for long.
+    const ANSWER_MS: i32 = 300;
+
+    fn ask(
+        bus: BusType,
+        name: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+        with: Option<&Variant>,
+    ) -> Option<Variant> {
+        let connection = gtk::gio::bus_get_sync(bus, None::<&Cancellable>).ok()?;
+        let flags = DBusCallFlags::NO_AUTO_START;
+        connection
+            .call_sync(Some(name), path, interface, method, with, None, flags, ANSWER_MS, None::<&Cancellable>)
+            .ok()
+    }
+
+    /// A yes or no of this login session, from logind.
+    fn session(property: &str) -> Option<bool> {
+        let with = ("org.freedesktop.login1.Session", property).to_variant();
+        let path = "/org/freedesktop/login1/session/auto";
+        let answer = ask(
+            BusType::System,
+            "org.freedesktop.login1",
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&with),
+        )?;
+        answer.child_value(0).as_variant()?.get::<bool>()
+    }
+
+    /// Whether the session is locked or another one is in front, as far as the desktop tells:
+    /// logind's hint, or an active screen saver. A bare locker (i3lock) tells nobody.
     pub fn away() -> bool {
-        false
+        session("LockedHint") == Some(true)
+            || session("Active") == Some(false)
+            || SAVERS.iter().any(|(name, path)| {
+                ask(BusType::Session, name, path, name, "GetActive", None)
+                    .is_some_and(|answer| answer.child_value(0).get::<bool>() == Some(true))
+            })
     }
 
     pub fn on_battery() -> bool {

@@ -35,10 +35,17 @@ export type General = Extra & {
   /** The last interval capture's plan, which the popover's form starts from. */
   interval: IntervalPlan;
   livePins: LivePins;
+  /** The last area watch's plan, which the overlay's card starts from. */
+  watch: WatchPlan;
 };
 
 /** How live pins refresh (`LivePins` in settings.rs): 5, 10 or 30 frames per second. */
 export type LivePins = { framesPerSecond: number; slowOnBattery: boolean; indicatorTold: boolean };
+
+/** What an area watch waits for and does then (`WatchPlan` in settings.rs). `text` has at most 120
+ * characters, `stillSeconds` runs from 5 to 3600. */
+export type WatchCondition = "text" | "change" | "still";
+export type WatchPlan = { condition: WatchCondition; text: string; stillSeconds: number; capture: boolean; sound: boolean };
 
 export type IntervalTarget = "area" | "window" | "display";
 export type IntervalEnd = "frames" | "minutes" | "manual";
@@ -78,6 +85,8 @@ export type Shortcuts = Extra & {
   /** The clipboard's image in the editor or pinned to the screen; no default. */
   openClipboardInEditor: string | null;
   pinClipboard: string | null;
+  /** Selects an area and watches it; no default. */
+  watchArea: string | null;
 };
 
 export type ImageFormat = "png" | "jpeg" | "webp";

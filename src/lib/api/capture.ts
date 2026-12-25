@@ -8,7 +8,7 @@
 
 import { call } from "./core";
 import type { EditorImage } from "./render";
-import type { IntervalPlan, IntervalTarget } from "../settings";
+import type { IntervalPlan, IntervalTarget, WatchCondition, WatchPlan } from "../settings";
 
 export type CaptureId = number;
 export type DisplayId = number;
@@ -82,8 +82,9 @@ export type CaptureMode =
  * (`agents_take_selection`). `scroll`: the selection becomes a scrolling capture
  * (`capture_start_scroll`). `livePin`: a live pin's part is chosen again (`pin_open_live`).
  * `mark`: the overlay stays in the marking stage, which ends with
- * `marks_send` or a cancel (`marking.ts`). */
-export type AfterSelection = "annotate" | "copy" | "save" | "copyText" | "interval" | "agent" | "scroll" | "livePin" | "mark";
+ * `marks_send` or a cancel (`marking.ts`).
+ * `watch`: the card of an area watch opens for the selection (`capture_watch_start`). */
+export type AfterSelection = "annotate" | "copy" | "save" | "copyText" | "interval" | "agent" | "scroll" | "livePin" | "mark" | "watch";
 
 /** A window the overlay can snap to, display-local and logical. */
 export type OverlayWindow = {
@@ -138,6 +139,8 @@ export type CloseReason =
   | "recording"
   | "pinned"
   | "interval"
+  /** The selection became the area of a watch (`capture_watch_start`). */
+  | "watch"
   /** The selection went to the agent that asked for it (`agents_take_selection`). */
   | "agent";
 
@@ -225,6 +228,73 @@ export const capture_interval_area = (selection: Selection) =>
 export const capture_stop_interval = () => call<boolean>("capture_stop_interval");
 export const capture_interval = () => call<IntervalState>("capture_interval");
 
+/** Why a watched area cannot be looked at now (`Blind` in session/watch/engine.rs). */
+export type WatchBlind = "locked" | "minimised" | "hidden" | "outside" | "noPicture" | "display";
+/** Why a watch ended without what it waited for (`End` there). */
+export type WatchEnd = "timeUp" | "closed" | "restless" | "permission" | "reading";
+
+/** The area watch that runs (`WatchState` in session/watch.rs), the payload of
+ * `capture://watch`. An idle state has `running` false. */
+export type WatchState = {
+  running: boolean;
+  condition: WatchCondition;
+  /** The text waited for; empty for the other conditions. */
+  text: string;
+  stillSeconds: number;
+  /** The window's app, or the display's name. */
+  label: string;
+  /** The area is bound to a window, and other windows may cover it. */
+  inWindow: boolean;
+  startedAtMs: number;
+  blind: WatchBlind | null;
+  /** The text is on the screen already and has to go first. */
+  textIsThere: boolean;
+};
+
+/** What a watch's toast tells (`WatchNotice` there): it happened, the area cannot be looked at
+ * for now, the screen was locked for a while, or the watch ended without it. */
+export type WatchNotice = {
+  what: "met" | "paused" | "unlocked" | "ended";
+  condition: WatchCondition;
+  text: string;
+  stillSeconds: number;
+  label: string;
+  inWindow: boolean;
+  /** How long the watch ran, or, for `unlocked`, how long the screen was locked. */
+  seconds: number;
+  blind: WatchBlind | null;
+  end: WatchEnd | null;
+  /** The moment was captured and can be copied. */
+  captured: boolean;
+  /** The moment's entry in the history. */
+  entryId: string | null;
+};
+
+/** What the watch's tag draws, in points of its window: the outline while it shows, and the
+ * tag's distance to the window's right edge and top. */
+export type WatchTagView = { outline: LogicalRect | null; right: number; top: number };
+
+/** Opens the overlay to choose an area to watch. */
+export const capture_watch_open = () => call<void>("capture_watch_open");
+/** Watches the selection with `plan` (kept in Settings) and closes the capture. Throws `busy`
+ * while another watch runs, unless `replace` ends that one. */
+export const capture_watch_start = (selection: Selection, plan: WatchPlan, replace: boolean) =>
+  call<WatchState>("capture_watch_start", { selection, plan, replace });
+/** Starts the last watch again. */
+export const capture_watch_again = () => call<WatchState>("capture_watch_again");
+export const capture_watch = () => call<WatchState>("capture_watch");
+/** Stops the watch that runs. Answers whether one ran. */
+export const capture_watch_stop = () => call<boolean>("capture_watch_stop");
+/** Copies the picture of the moment the last watch captured. */
+export const capture_watch_copy = () => call<void>("capture_watch_copy");
+/** Brings the last watch's window forward. Answers whether it is still there. */
+export const capture_watch_source = () => call<boolean>("capture_watch_source");
+/** The watch's notice was closed, so its picture leaves the memory. */
+export const capture_watch_done = () => call<void>("capture_watch_done");
+export const capture_watch_tag = () => call<WatchTagView | null>("capture_watch_tag");
+/** The tag's page measured the tag. */
+export const capture_watch_fit = (width: number) => call<void>("capture_watch_fit", { width });
+
 /** The state of a scrolling capture, with `capture://scroll` and from every `capture_*_scroll`
  * command. Sizes are physical pixels of the result. */
 export type ScrollProgress = {
@@ -281,3 +351,7 @@ export const CAPTURE_SCROLL = "capture://scroll";
 export const CAPTURE_COUNTDOWN = "capture://countdown";
 /** An interval series started, took or skipped a frame, or ended. Payload: `IntervalState`. */
 export const CAPTURE_INTERVAL = "capture://interval";
+/** An area watch started, changed or ended. Payload: `WatchState`. */
+export const CAPTURE_WATCH = "capture://watch";
+/** To the watch's tag: what it draws. Payload: `WatchTagView`. */
+export const CAPTURE_WATCH_TAG = "capture://watch-tag";

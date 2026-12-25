@@ -59,10 +59,12 @@ pub enum Action {
     PinClipboard,
     /// Marks an area for an agent (macOS).
     MarkForAgent,
+    /// Selects an area and watches it (`session/watch.rs`).
+    WatchArea,
 }
 
 /// Every action, for the command line.
-pub(crate) const ACTIONS: [Action; 22] = [
+pub(crate) const ACTIONS: [Action; 23] = [
     Action::CaptureArea,
     Action::CaptureWindow,
     Action::CaptureDisplay,
@@ -85,6 +87,7 @@ pub(crate) const ACTIONS: [Action; 22] = [
     Action::OpenClipboardInEditor,
     Action::PinClipboard,
     Action::MarkForAgent,
+    Action::WatchArea,
 ];
 
 impl Action {
@@ -114,6 +117,7 @@ impl Action {
             Action::OpenClipboardInEditor => "open-clipboard-in-editor",
             Action::PinClipboard => "pin-clipboard",
             Action::MarkForAgent => "mark-for-agent",
+            Action::WatchArea => "watch-area",
         }
     }
 
@@ -124,6 +128,7 @@ impl Action {
                 self,
                 Action::OpenHistory | Action::IntervalCapture | Action::OpenClipboardInEditor | Action::PinClipboard
             )
+            || (self == Action::WatchArea && session::watch::offered())
             || crate::recording::handles(self)
     }
 
@@ -244,6 +249,7 @@ pub(crate) fn run(app: &AppHandle, action: Action, at: Instant) {
             crate::clipboard::pin(app);
             Ok(())
         }
+        (Action::WatchArea, None) => session::watch::open(app),
         (recording, None) if crate::recording::handles(recording) => {
             crate::recording::shortcut(app, recording);
             Ok(())
@@ -265,7 +271,7 @@ pub(crate) fn bound() -> Vec<(String, Action)> {
 }
 
 /// Every action with the keys Settings › Shortcuts gives it.
-fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 22] {
+fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 23] {
     [
         (Action::CaptureArea, &shortcuts.capture_area),
         (Action::CaptureWindow, &shortcuts.capture_window),
@@ -289,6 +295,7 @@ fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 22] {
         (Action::OpenClipboardInEditor, &shortcuts.open_clipboard_in_editor),
         (Action::PinClipboard, &shortcuts.pin_clipboard),
         (Action::MarkForAgent, &shortcuts.mark_for_agent),
+        (Action::WatchArea, &shortcuts.watch_area),
     ]
 }
 

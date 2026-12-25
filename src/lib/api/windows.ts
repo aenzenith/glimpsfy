@@ -2,7 +2,7 @@
 // quitting. Mirrors src-tauri/src/commands/windows.rs, the toast payload of
 // src-tauri/src/windows.rs and the pin types of src-tauri/src/pins.rs.
 
-import type { CaptureId, LogicalPoint, LogicalRect, Selection } from "./capture";
+import type { CaptureId, LogicalPoint, LogicalRect, Selection, WatchNotice } from "./capture";
 import type { AgentToast } from "./agents";
 import type { ErrorCode } from "./core";
 import { call } from "./core";
@@ -50,7 +50,9 @@ export type ToastKind =
   | "livePinLimit"
   | "livePinIndicator"
   /** The speech model that a voice note's card downloaded is ready, or `errorCode` says why not. */
-  | "speechModel";
+  | "speechModel"
+  /** What became of an area watch; `watch` says it. It stays until it is dismissed. */
+  | "watch";
 
 /** Why an interval series stopped before its end. */
 export type SeriesStop = "diskFull" | "stalled" | "permission" | "windowGone";
@@ -102,6 +104,8 @@ export type Toast = {
   agent?: AgentToast | null;
   /** What a toast of the capture shelf counts. */
   shelf?: ShelfToast | null;
+  /** What a `watch` toast tells. */
+  watch?: WatchNotice | null;
 };
 
 export const window_open = (kind: WindowKind) => call<void>("window_open", { kind });
@@ -228,6 +232,8 @@ export type PlatformCapabilities = {
   cleanDesktop: boolean;
   /** A part of a window can be pinned live (⌥⌘P in the overlay, `pin_open_live`); not on Linux. */
   livePin: boolean;
+  /** An area can be watched for a text, a change or the end of a movement. */
+  areaWatch: boolean;
 };
 
 export type Platform = {

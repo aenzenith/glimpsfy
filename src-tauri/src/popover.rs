@@ -36,14 +36,14 @@ pub fn tray_event(app: &AppHandle, event: &TrayIconEvent) {
     let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event else {
         return;
     };
-    // ⌥-click stops a take (or ends its countdown), or else an interval series, without opening
-    // anything over the screen being captured. The click event carries no modifiers, so AppKit's
-    // current flags are read.
+    // ⌥-click stops a take (or ends its countdown), or else an interval series or an area watch,
+    // without opening anything over the screen being captured. The click event carries no
+    // modifiers, so AppKit's current flags are read.
     #[cfg(target_os = "macos")]
     let option = crate::macos::option_key_down();
     #[cfg(not(target_os = "macos"))]
     let option = crate::desktop::option_key_down();
-    if option && (crate::recording::stop_from_tray(app) || session::interval::stop(app)) {
+    if option && (crate::recording::stop_from_tray(app) || session::interval::stop(app) || session::watch::stop(app)) {
         return;
     }
     match app.state::<AppState>().settings.get().general.icon_click {

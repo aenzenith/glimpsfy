@@ -25,6 +25,7 @@ import SizeLabel from "../components/SizeLabel.vue";
 import SizeMenu from "../components/SizeMenu.vue";
 import SendList from "../components/SendList.vue";
 import LivePinMenu from "./LivePinMenu.vue";
+import WatchCard from "./WatchCard.vue";
 import OptionsStrip from "../annotate/OptionsStrip.vue";
 import RedactionNotice from "../annotate/RedactionNotice.vue";
 import Surface from "../annotate/Surface.vue";
@@ -989,6 +990,11 @@ async function finishByMode(r: Rect, windowId: number | null): Promise<void> {
       if (frame.value !== f) return;
       if (tool.value !== "step") setTool("step");
     }
+    if (finished === "watch") {
+      busy = false;
+      await showBars();
+      return openWatch();
+    }
     if (finished !== "done") void showBars();
   } catch (error) {
     // Copy text without the PP-OCR models (a fresh Linux install) says so and offers Settings.
@@ -1137,8 +1143,35 @@ function startAgain(): void {
   annotations.clear();
   resetSelection();
 }
-// The menu and the card belong to the selection they opened for.
-watch(sel, () => liveMenu.value?.close());
+// The menu and the cards belong to the selection they opened for.
+watch(sel, () => {
+  liveMenu.value?.close();
+  watchCard.value?.close();
+});
+
+// ------------------------------------------------------------------------------ area watch
+
+const watchCard = ref<InstanceType<typeof WatchCard> | null>(null);
+
+/** Asks what to wait for in the selection (W); the card starts the watch, which closes the
+ * capture. */
+function openWatch(): void {
+  if (!sel.value || busy || mode.value !== "sel" || marking.open.value || !can("areaWatch")) return;
+  engine.finishText();
+  liveMenu.value?.close();
+  closeMenu();
+  closeSend();
+  void watchCard.value?.show();
+}
+/** Cancel in the card goes back to the bars, or closes a capture that was opened to watch. */
+function leaveWatch(): void {
+  if (frame.value?.afterSelection === "watch") close();
+}
+/** Without the text models (a fresh Linux install) a text cannot be waited for. */
+async function watchFailed(error: unknown): Promise<void> {
+  if (await modelsMissing(error)) noModels.value = true;
+  else say(errorText(error));
+}
 
 /** Copy subject (⌥⌘B): every subject in the selection goes to the clipboard as one transparent
  * PNG and the capture closes, as it does for Copy. Vision always looks at the capture under the
@@ -1883,6 +1916,7 @@ function onMouseDown(e: MouseEvent): void {
   // A press beside the open size menu only closes it.
   if (menu.value) return closeMenu();
   if (liveMenu.value?.open) return liveMenu.value.close();
+  if (watchCard.value?.open) return watchCard.value.close();
   // So does a press beside the send list.
   if (sendList.value) return closeSend();
 
@@ -2158,6 +2192,10 @@ function onKeyDown(e: KeyboardEvent): void {
     if (pickerEl.value?.key(e)) e.preventDefault();
     return;
   }
+  if (watchCard.value?.open) {
+    if (watchCard.value.key(e)) e.preventDefault();
+    return;
+  }
   // V listens while it is held; Return and Esc answer the card, and Esc takes a note back first.
   if (voiceEl.value?.enter(e) || voice.keyDown(e, voicePoint)) return;
   // F turns beautify on or off for this capture at any moment, during a drag too; ⇧F is free.
@@ -2298,6 +2336,12 @@ function onKeyDown(e: KeyboardEvent): void {
   if (command && e.altKey && !e.shiftKey && e.code === "KeyP") {
     e.preventDefault();
     void pinLive();
+    return;
+  }
+  // W asks what to wait for in the selected area.
+  if (keyLetter(e) === "w" && !command && !e.metaKey && !e.altKey && !e.shiftKey && can("areaWatch")) {
+    e.preventDefault();
+    openWatch();
     return;
   }
   if (command && e.altKey && !e.shiftKey && e.code === "KeyB") {
@@ -2572,6 +2616,8 @@ onUnmounted(() => {
         @frozen="act('pin')"
         @again="startAgain"
       />
+      <!-- What the area watch waits for in the selection. -->
+      <WatchCard v-if="frame && sel && mode === 'sel'" ref="watchCard" :sel="sel" :view="view" :capture-id="frame.captureId" :display-id="displayId" :windows="frame.windows" @cancel="leaveWatch" @failed="watchFailed" />
       <BeautifyPanel
         v-if="beautifyShown"
         ref="beautifyEl"

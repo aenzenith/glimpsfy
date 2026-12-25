@@ -19,6 +19,7 @@
 //!   streams; Linux uses X11 (also under XWayland) and the desktop portals on Wayland.
 
 pub mod backend;
+pub mod compare;
 pub mod desktop;
 pub mod display;
 pub mod encode;

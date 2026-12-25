@@ -381,6 +381,10 @@ pub struct Capabilities {
     /// A part of a window can be pinned live (⌥⌘P in the overlay, `pin_open_live`): the pin
     /// follows the window itself, under other windows too. Linux has no such stream.
     pub live_pin: bool,
+    /// An area can be watched until something happens in it (`capture_watch_start`). Without
+    /// `live_pin` the area is always a part of the screen. A Wayland desktop asks for every
+    /// capture, so nothing can be watched there.
+    pub area_watch: bool,
 }
 
 /// What `app_platform` answers.
@@ -432,6 +436,7 @@ pub fn app_platform() -> Platform {
                 scroll_capture: true,
                 clean_desktop: true,
                 live_pin: true,
+                area_watch: true,
             },
             video_base: None,
         }

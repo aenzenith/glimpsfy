@@ -43,7 +43,9 @@ const offered = (action: ShortcutAction) =>
         ? can("scrollCapture")
         : action === "markForAgent"
           ? can("agents")
-          : true;
+          : action === "watchArea"
+            ? can("areaWatch")
+            : true;
 const groups = computed(() => SHORTCUT_GROUPS.map((g) => ({ group: g.group, actions: g.actions.filter(offered) })));
 /** The desktop hands no global shortcuts to apps, so the rows show commands instead of recorders. */
 const commandsOnly = !can("globalShortcuts");
@@ -202,6 +204,7 @@ const ACTIONS: RefRow[] = [
   { name: "settings.shortcuts.overlay.copyText", caps: ["⇧", "⌘", "C"] },
   { name: "settings.shortcuts.overlay.pin", caps: ["⌘", "P"] },
   ...(can("livePin") ? [{ name: "live.pin", caps: ["⌥", "⌘", "P"] } as RefRow] : []),
+  ...(can("areaWatch") ? [{ name: "watch.key", caps: ["W"] } as RefRow] : []),
   ...(can("scrollCapture") ? [{ name: "settings.shortcuts.overlay.scroll", caps: ["⌘", "↓"] } as RefRow] : []),
   { name: "settings.shortcuts.overlay.record", caps: ["⌘", "R"] },
   { name: "settings.shortcuts.overlay.close", caps: ["Esc"] },

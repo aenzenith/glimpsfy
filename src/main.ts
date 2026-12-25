@@ -28,6 +28,7 @@ function pageFor(label: string): Page {
   if (label === "toast") return { load: () => import("./toast/App.vue"), floating: true };
   if (label === "shelf") return { load: () => import("./shelf/App.vue"), floating: true };
   if (label.startsWith("pin-")) return { load: () => import("./pin/App.vue"), floating: true };
+  if (label === "watch-tag") return { load: () => import("./watch/Tag.vue"), floating: true };
   if (label.startsWith("rec-")) return { load: () => import("./recorder/Panels.vue"), floating: true };
   switch (label) {
     case "editor":

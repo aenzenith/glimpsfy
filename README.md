@@ -34,6 +34,8 @@ the result is on your clipboard, on your disk or behind a link within seconds.
   ShareX endpoint. The shelf gathers several captures at the edge of the screen, so you can order
   them and drag, combine or send them together.
 - **Pin live** keeps a part of a window on top of everything else and shows it as it changes.
+- **Watch an area** tells you when a text appears, when the area changes or when its movement
+  stops, so nobody has to stare at a build. A watch runs on your computer alone.
 - **Agents** can ask for a capture through a local MCP server on macOS, or ask you to mark a place
   on the screen. Nothing reaches them before you allow it.
 - **History** keeps every capture and makes the text inside them searchable, and what is said in a

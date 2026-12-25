@@ -14,7 +14,9 @@ use tauri::{AppHandle, State};
 use super::error::{CommandError, CommandResult};
 use crate::frames::FrameFormat;
 use crate::retake::CaptureDrawing;
-use crate::settings::{IntervalPlan, IntervalTarget};
+use crate::session::watch::tag::TagView;
+use crate::session::watch::WatchState;
+use crate::settings::{IntervalPlan, IntervalTarget, WatchPlan};
 use crate::{session, AppState};
 use glimpsfy_history::EntryId;
 
@@ -110,6 +112,8 @@ pub enum AfterSelection {
     LivePin,
     /// Stays open in the marking stage, which ends with `marks_send` or a cancel.
     Mark,
+    /// Opens the area watch's card for the selection (`capture_watch_start`).
+    Watch,
 }
 
 /// To one overlay window with `capture://started`: what it shows.
@@ -170,6 +174,8 @@ pub enum CloseReason {
     Pinned,
     /// The selection became the area of an interval series (`capture_interval_area`).
     Interval,
+    /// The selection became the area of a watch (`capture_watch_start`).
+    Watch,
     /// The selection went to the agent that asked for it (`agents_take_selection`).
     Agent,
 }
@@ -425,6 +431,82 @@ pub fn capture_stop_interval(app: AppHandle) -> bool {
 #[tauri::command]
 pub fn capture_interval() -> IntervalState {
     session::interval::state()
+}
+
+/// Opens the overlay to choose an area to watch (the panel's More list).
+#[tauri::command]
+pub fn capture_watch_open(app: AppHandle) -> CommandResult<()> {
+    session::watch::open(&app)
+}
+
+/// Watches the overlay's selection with `plan`, which Settings keep for the next time; the
+/// capture closes as `watch`. Fails with `busy` while another watch runs, unless `replace` ends
+/// that one first. A refused plan leaves the capture open.
+#[tauri::command]
+pub async fn capture_watch_start(
+    app: AppHandle,
+    selection: Selection,
+    plan: WatchPlan,
+    replace: bool,
+) -> CommandResult<WatchState> {
+    tauri::async_runtime::spawn_blocking(move || session::watch::start(&app, selection, plan, replace))
+        .await
+        .map_err(|e| CommandError::internal(e.to_string()))?
+}
+
+/// Starts the last watch again (its notice's Try again).
+#[tauri::command]
+pub async fn capture_watch_again(app: AppHandle) -> CommandResult<WatchState> {
+    tauri::async_runtime::spawn_blocking(move || session::watch::again(&app))
+        .await
+        .map_err(|e| CommandError::internal(e.to_string()))?
+}
+
+/// The watch that runs, if any.
+#[tauri::command]
+pub fn capture_watch() -> WatchState {
+    session::watch::state()
+}
+
+/// Stops the watch that runs. Answers whether one ran.
+#[tauri::command]
+pub async fn capture_watch_stop(app: AppHandle) -> bool {
+    session::watch::stop(&app)
+}
+
+/// Copies the picture of the moment the last watch captured.
+#[tauri::command]
+pub async fn capture_watch_copy(app: AppHandle) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || session::watch::copy(&app))
+        .await
+        .map_err(|e| CommandError::internal(e.to_string()))?
+}
+
+/// Brings the window of the last watch forward. Answers whether it is still there.
+#[tauri::command]
+pub async fn capture_watch_source(app: AppHandle) -> CommandResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || session::watch::go_to_source(&app))
+        .await
+        .map_err(|e| CommandError::internal(e.to_string()))?
+}
+
+/// The watch's notice was closed: the picture it could copy leaves the memory.
+#[tauri::command]
+pub fn capture_watch_done() {
+    session::watch::forget_moment();
+}
+
+/// What the watch's tag draws now, for its page; the page hears of changes with
+/// `capture://watch-tag`.
+#[tauri::command]
+pub fn capture_watch_tag() -> Option<TagView> {
+    session::watch::tag::view()
+}
+
+/// The tag's page measured the tag, so its window can be as wide as it.
+#[tauri::command]
+pub fn capture_watch_fit(app: AppHandle, width: f64) {
+    session::watch::tag::fit(&app, width);
 }
 
 /// Turns the overlay's selection into a scrolling capture (`scroll.rs`): the selection streams

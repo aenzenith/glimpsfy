@@ -33,6 +33,7 @@ const PICK_COLOR: &str = "pick-color";
 const SCROLL_CAPTURE: &str = "scroll-capture";
 const MARK_FOR_AGENT: &str = "mark-for-agent";
 const INTERVAL: &str = "interval-capture";
+const WATCH_AREA: &str = "watch-area";
 const OPEN_CLIPBOARD: &str = "open-clipboard-in-editor";
 const PIN_CLIPBOARD: &str = "pin-clipboard";
 const CANCEL_DELAY: &str = "cancel-delay";
@@ -61,7 +62,7 @@ const ICON: &[u8] = include_bytes!("../icons/tray.png");
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let menu = build_menu(app)?;
     #[cfg(target_os = "macos")]
-    let glyph = Image::from_bytes(ICON)?;
+    let glyph = Image::from_bytes(glyph())?;
     #[cfg(not(target_os = "macos"))]
     let glyph = crate::desktop::tray_image(false)
         .ok_or_else(|| tauri::Error::InvalidIcon(std::io::Error::other("the tray glyph")))?;
@@ -104,6 +105,37 @@ pub fn refresh(app: &AppHandle) {
 pub fn show_series(app: &AppHandle, count: Option<String>) {
     *SERIES.lock().unwrap_or_else(|p| p.into_inner()) = count;
     show_title(app);
+}
+
+/// The menu bar's eye, drawn as the glyph is: a template image that macOS tints.
+#[cfg(target_os = "macos")]
+const EYE: &[u8] = include_bytes!("../icons/tray-eye.png");
+
+/// What the icon is while no take records: the eye while an area is watched, or the glyph.
+#[cfg(target_os = "macos")]
+pub(crate) fn glyph() -> &'static [u8] {
+    if session::watch::is_running() {
+        EYE
+    } else {
+        ICON
+    }
+}
+
+/// Shows an eye in the menu bar while an area is watched, and the glyph again afterwards. A take
+/// keeps its red icon and shows the right one when it ends (`recording::tray`).
+pub fn show_watch(app: &AppHandle, watching: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = watching;
+        if crate::recording::is_recording(app) {
+            return;
+        }
+        if let (Some(tray), Ok(image)) = (app.tray_by_id(TRAY_ID), Image::from_bytes(glyph())) {
+            let _ = tray.set_icon_with_as_template(Some(image), true);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    crate::desktop::tray_watch(app, watching);
 }
 
 /// What the text beside the icon says: a countdown's seconds, an interval series' count, or the
@@ -178,6 +210,10 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     // One key starts and stops a series, so the item says which it does now.
     let interval = if session::interval::is_running() { word("tray.stopInterval") } else { word("tray.interval") };
     items.push(Box::new(item(app, INTERVAL, interval, keys.interval_capture.as_deref())?));
+    if session::watch::offered() {
+        let watch = if session::watch::is_running() { word("watch.tray.stop") } else { word("watch.tray.open") };
+        items.push(Box::new(item(app, WATCH_AREA, watch, keys.watch_area.as_deref())?));
+    }
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
 
     // The clipboard's image, in the editor or on the screen (`clipboard.rs`).
@@ -304,6 +340,18 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 session::interval::toggle(&app);
             });
+        }
+        WATCH_AREA => {
+            if !session::watch::stop(app) {
+                // As the captures do, once the menu has faded.
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    if let Err(error) = session::watch::open(&app) {
+                        trace::log(format!("[glimpsfy] area watch from the menu: {error}"));
+                    }
+                });
+            }
         }
         OPEN_CLIPBOARD => crate::clipboard::open_in_editor(app),
         PIN_CLIPBOARD => crate::clipboard::pin(app),

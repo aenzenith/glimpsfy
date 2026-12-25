@@ -464,6 +464,27 @@ pub(crate) fn read_first_line(app: &AppHandle, frame: Arc<Frame>, cancel: Cancel
     crate::output::first_line(result.lines.iter().map(|line| line.text.as_str()))
 }
 
+/// The text of `frame` for the area watch: the engine and the languages of Settings, no job of a
+/// page, and `cancel` ends it.
+pub(crate) fn read_quietly(app: &AppHandle, frame: Arc<Frame>, cancel: CancelToken) -> CommandResult<OcrResult> {
+    let settings = app.state::<AppState>().settings.read(|s| s.ocr.clone());
+    let engine = engine(app)?;
+    let mut request = OcrRequest::new(frame);
+    request.languages = settings.languages.iter().map(|l| LanguageTag::new(l.clone())).collect();
+    request.detect_language = settings.detect_language;
+    request.cancel = cancel;
+    Ok(glimpsfy_ocr::recognize(engine.as_ref(), &request)?)
+}
+
+/// Fails, with the reason Copy text would give, when the engine of Settings cannot read now: its
+/// model is not downloaded.
+pub(crate) fn ready_to_read(app: &AppHandle) -> CommandResult<()> {
+    let color = ColorInfo::srgb();
+    let size = PhysicalSize::new(32, 32);
+    let blank = Frame::new(size, 32 * 4, PixelFormat::Rgba8, color, ScaleFactor(1.0), vec![255; 32 * 32 * 4])?;
+    read_quietly(app, Arc::new(blank), CancelToken::new()).map(|_| ())
+}
+
 fn detect(
     app: &AppHandle,
     frame: Arc<Frame>,

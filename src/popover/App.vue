@@ -29,6 +29,7 @@ import { keyLetter } from "../lib/key-letter";
 import {
   CAPTURE_COUNTDOWN,
   CAPTURE_INTERVAL,
+  CAPTURE_WATCH,
   capture_cancel_delay,
   capture_delay,
   capture_displays,
@@ -37,10 +38,14 @@ import {
   capture_start,
   capture_start_interval,
   capture_stop_interval,
+  capture_watch,
+  capture_watch_open,
+  capture_watch_stop,
   type CaptureMode,
   type DelayState,
   type Display,
   type IntervalState,
+  type WatchState,
 } from "../lib/api/capture";
 import { on } from "../lib/api/core";
 import {
@@ -109,6 +114,7 @@ import { codeOf, reasonText } from "../toast/reason";
 import FirstUploadDialog, { type DialogFile } from "../upload/FirstUploadDialog.vue";
 import IntervalForm from "./IntervalForm.vue";
 import IntervalRun from "./IntervalRun.vue";
+import WatchRow from "./WatchRow.vue";
 import { prepareUpload } from "../upload/flow";
 
 /** How many captures the strip shows. */
@@ -134,7 +140,7 @@ const MORE = ROWS.length;
 /** The More menu's items: a capture mode, the interval form, or the clipboard's image in the
  * editor or on a pin. `sep` draws a line before the item. */
 type Other = {
-  id: Exclude<CaptureMode, "area" | "window" | "display" | "repeatLastArea" | "areaDelayed"> | "interval" | "clipboardEdit" | "clipboardPin";
+  id: Exclude<CaptureMode, "area" | "window" | "display" | "repeatLastArea" | "areaDelayed"> | "interval" | "watch" | "clipboardEdit" | "clipboardPin";
   icon: string;
   label: Key;
   shortcut: ShortcutAction;
@@ -148,6 +154,7 @@ const OTHERS: Other[] = [
   { id: "allDisplays", icon: "displays", label: "popover.capture.allDisplays", shortcut: "captureAllDisplays" },
   { id: "mark", icon: "step", label: "popover.capture.mark", shortcut: "markForAgent" },
   { id: "interval", icon: "grid", label: "popover.interval.open", shortcut: "intervalCapture" },
+  { id: "watch", icon: "eye", label: "watch.open", shortcut: "watchArea" },
   { id: "clipboardEdit", icon: "clipboard", label: "popover.clipboard.edit", shortcut: "openClipboardInEditor", sep: true },
   { id: "clipboardPin", icon: "pin", label: "popover.clipboard.pin", shortcut: "pinClipboard" },
 ];
@@ -170,6 +177,8 @@ const recording = ref<RecordingState>({ kind: "idle" });
 /** The interval series that runs (`capture://interval`), its form, and the plan the form starts
  * from (Settings › general.interval). */
 const interval = ref<IntervalState | null>(null);
+/** The area watch that runs (`capture://watch`). */
+const watching = ref<WatchState | null>(null);
 const intervalPlan = ref<IntervalPlan | null>(null);
 const formOpen = ref(false);
 const startingInterval = ref(false);
@@ -216,7 +225,7 @@ const moreOpen = ref(false);
 const moreToggle = ref<HTMLElement | null>(null);
 const displayCount = ref(1);
 const others = computed(() =>
-  OTHERS.filter((o) => (o.id !== "scrollCapture" || can("scrollCapture")) && (o.id !== "mark" || can("agents")) && (o.id !== "allDisplays" || displayCount.value > 1)),
+  OTHERS.filter((o) => (o.id !== "scrollCapture" || can("scrollCapture")) && (o.id !== "mark" || can("agents")) && (o.id !== "watch" || can("areaWatch")) && (o.id !== "allDisplays" || displayCount.value > 1)),
 );
 const otherKeys = (o: Other) => capsText(shortcuts.value?.[o.shortcut]);
 
@@ -299,6 +308,25 @@ async function loadInterval(): Promise<void> {
   }
 }
 
+async function loadWatch(): Promise<void> {
+  if (!can("areaWatch")) return;
+  try {
+    watching.value = await capture_watch();
+  } catch (error) {
+    console.warn("capture_watch", error);
+  }
+}
+
+async function stopWatch(): Promise<void> {
+  try {
+    await capture_watch_stop();
+    await loadWatch();
+    root.value?.focus({ preventScroll: true });
+  } catch (error) {
+    fail(error);
+  }
+}
+
 async function opened(): Promise<void> {
   quietUntil = performance.now() + 400;
   notice.value = null;
@@ -309,7 +337,7 @@ async function opened(): Promise<void> {
   formOpen.value = false;
   pointMode.value = null;
   sel.value = 0;
-  await Promise.all([loadSettings(), loadHistory(), loadPermissions(), loadDelay(), loadRecording(), loadInterval(), loadDisplays()]);
+  await Promise.all([loadSettings(), loadHistory(), loadPermissions(), loadDelay(), loadRecording(), loadInterval(), loadWatch(), loadDisplays()]);
   await nextTick();
   root.value?.focus({ preventScroll: true });
   // A series that runs takes the modes' place, and Return on the panel stops it.
@@ -489,6 +517,9 @@ async function runOther(other: Other): Promise<void> {
   try {
     if (id === "interval") {
       openIntervalForm();
+    } else if (id === "watch") {
+      await capture_watch_open();
+      hide();
     } else if (id === "clipboardEdit" || id === "clipboardPin") {
       const opened = id === "clipboardEdit" ? await editor_open_clipboard() : await pin_open_clipboard();
       if (opened) hide();
@@ -1100,6 +1131,7 @@ onMounted(async () => {
     await on<Settings>(SETTINGS_CHANGED, (settings) => void loadSettings(settings)),
     await on<Permissions>(PERMISSIONS_CHANGED, (next) => (permissions.value = next)),
     await on<DelayState>(CAPTURE_COUNTDOWN, (state) => (delay.value = state)),
+    await on<WatchState>(CAPTURE_WATCH, (state) => (watching.value = state)),
     await on<IntervalState>(CAPTURE_INTERVAL, (state) => (interval.value = state)),
     await on<Display[]>(DISPLAYS_CHANGED, (displays) => (displayCount.value = displays.length)),
     await onHistoryChanged(historyChanged),
@@ -1188,6 +1220,11 @@ const emptyParts = computed(() => {
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- the area watch that runs, above whatever else the panel shows -->
+      <div v-if="watching?.running" class="g-popover-section">
+        <WatchRow :state="watching" @stop="stopWatch" />
       </div>
 
       <!-- a recording runs: the rows become its control bar -->

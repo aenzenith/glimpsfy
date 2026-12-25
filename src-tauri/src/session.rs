@@ -21,6 +21,7 @@
 
 pub mod delay;
 pub mod interval;
+pub mod watch;
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -462,6 +463,11 @@ pub(crate) fn start_for_live_pin(app: &AppHandle, pin: u64) -> CommandResult<()>
     start_overlay(app, CaptureMode::Area, Instant::now(), false, Purpose::LivePin(pin)).map(drop)
 }
 
+/// The area capture whose selection is watched.
+pub(crate) fn start_for_watch(app: &AppHandle) -> CommandResult<()> {
+    start_overlay(app, CaptureMode::Area, Instant::now(), false, Purpose::Watch).map(drop)
+}
+
 /// What the selection of an overlay capture is for. It travels with the start that won the claim:
 /// kept aside, it went to whichever capture was being taken at that moment, so a selection the
 /// user made for themselves could go to an agent.
@@ -471,6 +477,7 @@ enum Purpose {
     Series(settings::IntervalPlan),
     Agent(u64),
     LivePin(u64),
+    Watch,
 }
 
 /// Whether a capture is open or being taken, closing an open one that is stuck.
@@ -637,7 +644,7 @@ fn capture_frozen(
     // What it was for may be gone by now: the agent gave up waiting, or the pin was closed. It is
     // an ordinary capture then.
     let (interval, agent, live_pin) = match purpose {
-        Purpose::User => (None, None, None),
+        Purpose::User | Purpose::Watch => (None, None, None),
         Purpose::Series(plan) => (Some(plan), None, None),
         Purpose::Agent(request) => (None, Some(request).filter(|r| crate::agents::is_picking(app, *r)), None),
         Purpose::LivePin(pin) => (None, None, Some(pin).filter(|p| crate::pins::live::is_open(*p))),
@@ -683,6 +690,7 @@ fn capture_frozen(
             (None, Some(_)) if mode == CaptureMode::Mark => AfterSelection::Mark,
             (None, Some(_)) => AfterSelection::Agent,
             (None, None) if live_pin.is_some() => AfterSelection::LivePin,
+            (None, None) if matches!(purpose, Purpose::Watch) => AfterSelection::Watch,
             (None, None) => after_for(mode, settings.general.after_selection),
         },
         all_windows,

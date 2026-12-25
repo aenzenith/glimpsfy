@@ -139,6 +139,7 @@ pub fn capabilities() -> Capabilities {
         scroll_capture: false,
         clean_desktop: false,
         live_pin: true,
+        area_watch: true,
     }
 }
 
@@ -1927,6 +1928,15 @@ pub fn tray_glyph() -> &'static [u8] {
         include_bytes!("../../icons/tray-on-light.png")
     } else {
         include_bytes!("../../icons/tray-on-dark.png")
+    }
+}
+
+/// The eye of an area watch, as [`tray_glyph`] stands on the taskbar.
+pub fn tray_eye() -> &'static [u8] {
+    if taskbar_is_light() {
+        include_bytes!("../../icons/tray-eye-on-light.png")
+    } else {
+        include_bytes!("../../icons/tray-eye-on-dark.png")
     }
 }
 

@@ -588,6 +588,7 @@ fn hidden_from_captures(label: &str) -> bool {
     label == crate::windows::TOAST
         || label == crate::popover::LABEL
         || label == crate::shelf::LABEL
+        || label == crate::session::watch::tag::LABEL
         || label.starts_with(crate::pins::PREFIX)
         || [crate::recording::TARGET, crate::recording::BAR, crate::recording::BUBBLE_CONTROLS, crate::recording::RAIL]
             .contains(&label)
@@ -1035,6 +1036,7 @@ pub fn fit_popover(window: &WebviewWindow, width: f64, height: f64) {
 
 /// Whether the tray icon shows a recording now, so a theme change draws the right glyph again.
 static TRAY_RECORDING: AtomicBool = AtomicBool::new(false);
+static TRAY_WATCHING: AtomicBool = AtomicBool::new(false);
 /// The text the tray icon shows now.
 static TRAY_TEXT: Mutex<Option<String>> = Mutex::new(None);
 
@@ -1042,7 +1044,10 @@ static TRAY_TEXT: Mutex<Option<String>> = Mutex::new(None);
 /// recording red while a take records. macOS tints one black template glyph itself; here a black
 /// glyph would vanish on a dark taskbar.
 pub fn tray_image(recording: bool) -> Option<tauri::image::Image<'static>> {
-    let glyph = tauri::image::Image::from_bytes(platform::tray_glyph()).ok()?;
+    // A take's red outranks the eye of an area watch.
+    let watching = !recording && TRAY_WATCHING.load(Ordering::SeqCst);
+    let bytes = if watching { platform::tray_eye() } else { platform::tray_glyph() };
+    let glyph = tauri::image::Image::from_bytes(bytes).ok()?;
     if !recording {
         return Some(glyph);
     }
@@ -1056,6 +1061,13 @@ pub fn tray_image(recording: bool) -> Option<tauri::image::Image<'static>> {
 /// Draws the tray icon as idle or as recording, when that is not what it shows already.
 pub fn tray_look(app: &AppHandle, recording: bool) {
     if TRAY_RECORDING.swap(recording, Ordering::SeqCst) != recording {
+        draw_tray(app);
+    }
+}
+
+/// Draws the tray icon as an eye while an area is watched.
+pub fn tray_watch(app: &AppHandle, watching: bool) {
+    if TRAY_WATCHING.swap(watching, Ordering::SeqCst) != watching {
         draw_tray(app);
     }
 }

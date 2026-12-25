@@ -23,8 +23,9 @@ import { output_copy, output_save } from "../lib/api/output";
 /** `stay`: the bars show and the user goes on; `done`: the capture closed; `empty`: copy text
  * found nothing, so the selection stays for another try and the page says so; `scroll`: the page
  * goes straight into the scrolling capture of the selection; `livePin`: it pins the selection
- * live, in place of the live pin whose part is chosen again; `mark`: the marking stage opens. */
-export type Finish = "stay" | "done" | "empty" | "scroll" | "livePin" | "mark";
+ * live, in place of the live pin whose part is chosen again; `mark`: the marking stage opens; `watch`: it asks what the area watch
+ * waits for. */
+export type Finish = "stay" | "done" | "empty" | "scroll" | "livePin" | "mark" | "watch";
 
 /**
  * Runs the mode's action on a finished selection. `windowId` is the window the user clicked, if
@@ -82,6 +83,8 @@ export async function finish(
       return "scroll";
     case "livePin":
       return "livePin";
+    case "watch":
+      return "watch";
   }
 }
 

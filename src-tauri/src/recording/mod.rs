@@ -1868,10 +1868,12 @@ fn tray(app: &AppHandle, now: &RecordingState, elapsed: Option<u64>) {
     {
         let Some(icon) = crate::tray::icon(app) else { return };
         // A tick changes the time alone; the glyph was set when the state changed (`emit_state`).
-        let glyph = if elapsed.is_none() { tauri::image::Image::from_bytes(TRAY_GLYPH).ok() } else { None };
+        // Without the red, the icon is the eye while an area is watched (`tray::glyph`).
+        let glyph = if elapsed.is_none() { tauri::image::Image::from_bytes(crate::tray::glyph()).ok() } else { None };
         match now {
             RecordingState::Recording { elapsed_ms, .. } => {
-                if let Some(red) = glyph.as_ref().map(red_glyph) {
+                let red = || tauri::image::Image::from_bytes(TRAY_GLYPH).ok().map(|glyph| red_glyph(&glyph));
+                if let Some(red) = elapsed.is_none().then(red).flatten() {
                     let _ = icon.set_icon(Some(red));
                     let _ = icon.set_icon_as_template(false);
                 }
@@ -1972,6 +1974,12 @@ pub fn shortcut(app: &AppHandle, action: Action) {
             trace::log(format!("[glimpsfy] {action:?}: {error}"));
         }
     });
+}
+
+/// Whether a take records now, which the menu bar icon shows in red.
+#[cfg(target_os = "macos")]
+pub fn is_recording(app: &AppHandle) -> bool {
+    matches!(recorder_state(app), RecordingState::Recording { .. })
 }
 
 /// ⌥-click on the menu bar icon: stops a take that is recording or paused, or cancels its

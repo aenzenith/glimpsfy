@@ -17,6 +17,8 @@ const POWER_FOR: Duration = Duration::from_secs(5);
 pub enum Rate {
     /// Settings › General › Live pins, slower on the battery when that is set.
     LivePins,
+    /// Always this many (the area watch).
+    Fixed(u32),
 }
 
 pub struct System {
@@ -82,6 +84,7 @@ impl Surroundings for System {
 
     fn fps(&self) -> u32 {
         match self.rate {
+            Rate::Fixed(fps) => fps,
             Rate::LivePins => {
                 let live = self.app.state::<AppState>().settings.read(|s| s.general.live_pins);
                 live.rate(live.slow_on_battery && self.on_battery())
@@ -100,7 +103,14 @@ fn listen(app: &AppHandle) {
             let handle = app.clone();
             crate::macos::on_main(app, move |mtm| {
                 crate::macos::around::watch_spaces(mtm);
-                crate::macos::approval::watch_session(&handle, |_, _| crate::pins::live::look_all(), mtm);
+                crate::macos::approval::watch_session(
+                    &handle,
+                    |_, _| {
+                        crate::pins::live::look_all();
+                        crate::session::watch::look();
+                    },
+                    mtm,
+                );
             });
         }
         #[cfg(not(target_os = "macos"))]

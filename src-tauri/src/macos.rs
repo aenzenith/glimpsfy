@@ -1323,6 +1323,7 @@ pub mod raise;
 pub mod scroll;
 pub mod send;
 pub mod shelf;
+pub mod tag;
 
 pub mod recording {
     use std::cell::RefCell;

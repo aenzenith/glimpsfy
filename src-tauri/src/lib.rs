@@ -232,6 +232,7 @@ pub fn run() {
                 recording::screen_text::end_for_exit(app);
                 pins::live::end_all();
                 voice_note::end_for_exit(app);
+                session::watch::end_for_exit();
                 if *code != Some(tauri::RESTART_EXIT_CODE) && recording::hold_exit(app) {
                     api.prevent_exit();
                 }

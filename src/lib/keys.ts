@@ -58,6 +58,7 @@ export const SHORTCUT_GROUPS = [
       "measureScreen",
       "pickColor",
       "intervalCapture",
+      "watchArea",
       "scrollCapture",
       "markForAgent",
     ],

@@ -143,6 +143,7 @@ pub fn capabilities() -> Capabilities {
         scroll_capture: false,
         clean_desktop: false,
         live_pin: false,
+        area_watch: x11,
     }
 }
 
@@ -1221,6 +1222,11 @@ async fn listen_portal(shortcuts: Vec<PortalShortcut>, activated: impl Fn(&str))
 /// panel's colour, so no glyph is picked by theme here.
 pub fn tray_glyph() -> &'static [u8] {
     include_bytes!("../../icons/tray-on-any.png")
+}
+
+/// The eye of an area watch, drawn as [`tray_glyph`] is.
+pub fn tray_eye() -> &'static [u8] {
+    include_bytes!("../../icons/tray-eye-on-any.png")
 }
 
 /// Calls `changed` when the panel's theme changes. The Linux glyph does not depend on it.

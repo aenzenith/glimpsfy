@@ -135,6 +135,8 @@ pub struct General {
     /// The last interval capture's plan, which the popover's form starts from.
     pub interval: IntervalPlan,
     pub live_pins: LivePins,
+    /// The last area watch's plan, which the overlay's card starts from.
+    pub watch: WatchPlan,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -169,6 +171,53 @@ impl LivePins {
             5
         } else {
             chosen
+        }
+    }
+}
+
+/// What an area watch waits for (`session/watch.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WatchCondition {
+    /// A text appears.
+    #[default]
+    Text,
+    /// The area changes.
+    Change,
+    /// Nothing moves for [`WatchPlan::still_seconds`].
+    Still,
+}
+
+/// An area watch's plan: what it waits for and what it does then.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WatchPlan {
+    pub condition: WatchCondition,
+    pub text: String,
+    pub still_seconds: u32,
+    /// Keeps a picture of the moment.
+    pub capture: bool,
+    pub sound: bool,
+}
+
+impl WatchPlan {
+    pub const MAX_TEXT: usize = 120;
+
+    /// The plan within its limits, as a page or a hand-edited file may not have it.
+    pub fn clamped(self) -> WatchPlan {
+        let text = self.text.trim().chars().take(Self::MAX_TEXT).collect();
+        WatchPlan { text, still_seconds: self.still_seconds.clamp(5, 3600), ..self }
+    }
+}
+
+impl Default for WatchPlan {
+    fn default() -> Self {
+        WatchPlan {
+            condition: WatchCondition::Text,
+            text: String::new(),
+            still_seconds: 30,
+            capture: true,
+            sound: true,
         }
     }
 }
@@ -289,6 +338,7 @@ impl Default for General {
             saved_sizes: Vec::new(),
             interval: IntervalPlan::default(),
             live_pins: LivePins::default(),
+            watch: WatchPlan::default(),
             extra: Map::new(),
         }
     }
@@ -340,8 +390,10 @@ pub struct Shortcuts {
     pub open_clipboard_in_editor: Option<String>,
     pub pin_clipboard: Option<String>,
     /// Marks an area for an agent; macOS only. No default, since marking is mostly asked for by
-    /// the agent. It comes last in `known_mut`.
+    /// the agent. It comes after them in `known_mut`.
     pub mark_for_agent: Option<String>,
+    /// Selects an area and watches it. It has no default, and comes last in `known_mut`.
+    pub watch_area: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -376,6 +428,7 @@ impl Default for Shortcuts {
             open_clipboard_in_editor: None,
             pin_clipboard: None,
             mark_for_agent: None,
+            watch_area: None,
             extra: Map::new(),
         }
     }
@@ -404,10 +457,9 @@ impl Shortcuts {
 
     /// The known actions by their names in the file, in the order of the shortcut table and then
     /// the actions added since (the ruler, the colour picker, drawing, the spotlight, the
-    /// interval capture, the scrolling capture, the clipboard's two and marking), so a newer action's
-    /// default never takes the keys an older file gave another row. On a clash that no earlier
+    /// interval capture, the scrolling capture, the clipboard's two, marking and the area watch), so a newer action's default never takes the keys an older file gave another row. On a clash that no earlier
     /// holder decides, the earlier row keeps the key.
-    fn known_mut(&mut self) -> [(&'static str, &mut Option<String>); 22] {
+    fn known_mut(&mut self) -> [(&'static str, &mut Option<String>); 23] {
         [
             ("captureArea", &mut self.capture_area),
             ("captureWindow", &mut self.capture_window),
@@ -431,6 +483,7 @@ impl Shortcuts {
             ("openClipboardInEditor", &mut self.open_clipboard_in_editor),
             ("pinClipboard", &mut self.pin_clipboard),
             ("markForAgent", &mut self.mark_for_agent),
+            ("watchArea", &mut self.watch_area),
         ]
     }
 

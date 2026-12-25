@@ -37,6 +37,7 @@ export const platform: Platform = {
     scrollCapture: true,
     cleanDesktop: true,
     livePin: true,
+    areaWatch: true,
   },
   videoBase: null,
 };

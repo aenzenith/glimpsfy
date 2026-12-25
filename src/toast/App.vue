@@ -28,7 +28,7 @@ import TipWrap from "../components/TipWrap.vue";
 import { Window } from "@tauri-apps/api/window";
 
 import { agents_state, onAgentsQueueChanged, type AgentQueue } from "../lib/api/agents";
-import { onWindow, type ErrorCode } from "../lib/api/core";
+import { on, onWindow, type ErrorCode } from "../lib/api/core";
 import { history_get, thumbUrl } from "../lib/api/history";
 import { output_reveal } from "../lib/api/output";
 import { permissions_open_settings } from "../lib/api/permissions";
@@ -55,7 +55,7 @@ import {
   type UploadFailed,
   type UploadProgress,
 } from "../lib/api/upload";
-import { capture_start_interval, type LogicalPoint } from "../lib/api/capture";
+import { CAPTURE_WATCH, capture_start_interval, type LogicalPoint, type WatchState } from "../lib/api/capture";
 import {
   app_copy_text,
   toast_fit,
@@ -72,6 +72,7 @@ import { doneText, failureText as uploadFailure } from "../upload/text";
 import { CARD_WIDTH } from "./agent";
 import AgentCard from "./AgentCard.vue";
 import AgentNote from "./AgentNote.vue";
+import WatchNote from "./WatchNote.vue";
 import { fixText, reasonText } from "./reason";
 
 /** How long a toast that reports success stays. */
@@ -639,7 +640,7 @@ function add(item: Item): void {
 }
 
 /** Toasts that stay until they are dismissed, because they ask for the user's attention. */
-const STAYS: ReadonlySet<Toast["kind"]> = new Set(["failed", "diskFull", "seriesStopped", "agentLocked", "settingsUnreadable"]);
+const STAYS: ReadonlySet<Toast["kind"]> = new Set(["failed", "diskFull", "seriesStopped", "agentLocked", "settingsUnreadable", "watch"]);
 /** A warning that leaves by itself, and a note that needs the time of two sentences. */
 const SLOW: ReadonlySet<Toast["kind"]> = new Set(["clipboardEmpty", "livePinLimit", "livePinIndicator", "speechModel"]);
 /** Marks that reached the agent need nothing more; the other news about marks do. */
@@ -650,6 +651,8 @@ function showCapture(toast: Toast): void {
   if (toast.kind === "failed" || toast.format === "mp4" || toast.format === "gif") {
     for (const item of items.value) if (item.export) dismiss(item.key);
   }
+  // One notice tells of the area watch: the newest.
+  if (toast.kind === "watch") dismissWatch(() => true);
   const key = `t:${toast.id}`;
   add({ key, leaving: false, capture: toast, upload: null });
   if (toast.kind === "sent") {
@@ -691,6 +694,21 @@ function addToShelf(item: Item): void {
   if (captureId == null) return;
   dismiss(item.key);
   shelf_add(captureId).catch((error) => console.warn("shelf_add", error));
+}
+
+/** The area watch's notices that `old` names leave. */
+function dismissWatch(old: (item: Item) => boolean): void {
+  for (const item of [...items.value]) if (!item.leaving && item.capture?.kind === "watch" && old(item)) dismiss(item.key);
+}
+
+/** When the watch that runs started, so a new one is told from a change of the same. */
+let watchedSince = 0;
+/** A watch that looks again, or that is over, is not paused any more; a new watch takes the last
+ * one's notice away, whose buttons would mean nothing now. */
+function onWatch(state: WatchState): void {
+  const next = state.running && state.startedAtMs !== watchedSince;
+  if (state.running) watchedSince = state.startedAtMs;
+  dismissWatch((item) => next || (item.capture?.watch?.what === "paused" && !state.blind));
 }
 
 // ------------------------------------------------------------------------------------ agents
@@ -1467,6 +1485,7 @@ onMounted(async () => {
     await onUploadFailed(onFailed),
     await onRecordExportProgress((p) => void onExportProgress(p)),
     await onSendState(onSent),
+    await on<WatchState>(CAPTURE_WATCH, onWatch),
     await onAgentsQueueChanged((queue) => {
       queueEvents += 1;
       onQueue(queue);
@@ -1505,6 +1524,7 @@ onUnmounted(() => {
     <!-- The agents' card and toasts draw themselves; every other toast is the row below. -->
     <template v-for="item in stacked" :key="item.key">
     <AgentCard v-if="item.card && cardQueue" :data-key="item.key" :queue="cardQueue" :at="cardAt" />
+    <WatchNote v-else-if="item.capture?.watch" :data-key="item.key" :notice="item.capture.watch" @dismiss="dismiss(item.key)" />
     <AgentNote v-else-if="isAgentToast(item)" :data-key="item.key" :toast="item.capture!" @dismiss="dismiss(item.key)" />
     <div
       v-else
