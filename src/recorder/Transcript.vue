@@ -123,7 +123,7 @@ const silences = shallowRef<TranscriptSilence[]>([]);
 const meta = shallowRef<Meta | null>(null);
 const selection = shallowRef<Selection | null>(null);
 /** The words being corrected in place, and the text typed over them. */
-const fixing = ref<{ from: number; to: number; draft: string } | null>(null);
+const fixing = ref<{ from: number; to: number; draft: string; before: string } | null>(null);
 let fixEl: HTMLInputElement | null = null;
 function setFixEl(el: unknown): void {
   fixEl = el instanceof HTMLInputElement ? el : null;
@@ -931,7 +931,7 @@ function startFix(from: number, to: number): boolean {
   closeMenu();
   const spaced = !UNSPACED.has(meta.value?.language ?? "");
   const draft = list.slice(from, to + 1).map((w) => shown(w).trim()).filter(Boolean).join(spaced ? " " : "");
-  fixing.value = { from, to, draft };
+  fixing.value = { from, to, draft, before: draft };
   selection.value = null;
   void nextTick(() => {
     fixEl?.focus({ preventScroll: true });
@@ -953,6 +953,10 @@ function commitFix(refocus = false): void {
   const f = fixing.value;
   if (!f) return;
   fixing.value = null;
+  if (refocus) textEl.value?.focus({ preventScroll: true });
+  // Languages without spaces give one token for many words, so an untouched draft would move all
+  // of them into the first word.
+  if (f.draft === f.before) return;
   const list = words.value;
   const tokens = f.draft.trim().split(/\s+/).filter(Boolean);
   const count = f.to - f.from + 1;
@@ -964,7 +968,6 @@ function commitFix(refocus = false): void {
     if (next !== (w.edited ?? null)) edits.push({ index: f.from + k, text: next });
   }
   if (edits.length) void saveEdits(edits);
-  if (refocus) textEl.value?.focus({ preventScroll: true });
 }
 
 function cancelFix(): void {
