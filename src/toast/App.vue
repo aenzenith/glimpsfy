@@ -611,6 +611,15 @@ function dismiss(key: string): void {
   setTimeout(() => drop([key]), Math.max(LEAVE_MS, FADE_OUT_MS) + 600);
 }
 
+/** Uploads and exports whose progress the user closed. Their next report would bring the toast
+ * back, so it stays away until the job ends; an upload's result is still shown. */
+const closed = new Set<string>();
+
+function close(item: Item): void {
+  if (item.export || item.upload?.phase === "uploading") closed.add(item.key);
+  dismiss(item.key);
+}
+
 /** Takes toasts that left out of the list. */
 function drop(keys: string[]): void {
   const before = items.value.length;
@@ -891,6 +900,13 @@ const exportQuiet = new Map<string, ReturnType<typeof setTimeout>>();
 
 async function onExportProgress(p: ExportProgress): Promise<void> {
   const key = `e:${p.recordingId}`;
+  if (closed.has(key)) {
+    clearTimeout(exportQuiet.get(key));
+    if (p.fraction >= 1) closed.delete(key);
+    // The next export of the same recording is another job.
+    else exportQuiet.set(key, setTimeout(() => closed.delete(key), EXPORT_QUIET_MS));
+    return;
+  }
   let item = find(key);
   if (!item) {
     if (p.fraction >= 1) return;
@@ -913,6 +929,7 @@ async function onExportProgress(p: ExportProgress): Promise<void> {
     key,
     setTimeout(() => {
       exportQuiet.delete(key);
+      closed.delete(key);
       dismiss(key);
     }, EXPORT_QUIET_MS),
   );
@@ -982,6 +999,7 @@ function uploadItem(uploadId: string, provider: string): Item {
 }
 
 function onProgress(progress: UploadProgress): void {
+  if (closed.has(`u:${progress.uploadId}`)) return;
   void learnProviders();
   const item = uploadItem(progress.uploadId, progress.provider);
   const upload = item.upload!;
@@ -993,6 +1011,7 @@ function onProgress(progress: UploadProgress): void {
 }
 
 async function onDone(done: UploadDone): Promise<void> {
+  closed.delete(`u:${done.result.uploadId}`);
   void learnProviders();
   const item = uploadItem(done.result.uploadId, done.result.provider);
   const upload = item.upload!;
@@ -1012,6 +1031,7 @@ async function onDone(done: UploadDone): Promise<void> {
 
 function onFailed(failed: UploadFailed): void {
   const key = `u:${failed.uploadId}`;
+  closed.delete(key);
   // The user cancelled it themselves, so there is nothing to tell.
   if (failed.kind === "cancelled") {
     dismiss(key);
@@ -1339,7 +1359,7 @@ function icons(item: Item): Action[] {
       list.push({ key: "copy", icon: upload.copiedNow ? "check" : "copy", label, run: () => void copyLink(upload) });
     }
   }
-  list.push({ key: "close", icon: "close", label: t("toast.dismiss"), run: () => dismiss(item.key) });
+  list.push({ key: "close", icon: "close", label: t("toast.dismiss"), run: () => close(item) });
   return list;
 }
 
