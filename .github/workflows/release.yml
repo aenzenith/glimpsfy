@@ -1,5 +1,6 @@
 # Cuts releases with release-please and builds the app for each one on macOS, Windows and Linux.
-# It follows Pitwall's release workflow; only the macOS build is signed and notarised.
+# It follows Pitwall's release workflow, rerun.yml, release-macos.yml and finish.sh included; only
+# the macOS build is signed and notarised.
 name: Release
 
 on:
@@ -18,8 +19,9 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  # The release waits for CI's run on the pushed commit.
+  # The release waits for CI's run on the pushed commit, and reads why a job of it failed.
   actions: read
+  checks: read
 
 jobs:
   # Conventional Commits decide the next version: feat → minor, fix/perf → patch; before 1.0 a
@@ -47,18 +49,28 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+      # The PR release-please opened or updated a moment ago, as it says itself: the label search
+      # doesn't find a PR made in the same second yet, and the release waited for the next push.
+      # Else the open one with the label.
       - name: Find the release PR
         id: pr
+        env:
+          MADE: ${{ steps.release.outputs.pr }}
         run: |
-          number="$(gh pr list --state open --base main --label 'autorelease: pending' --json number --jq '.[0].number // empty')"
+          number="$(jq -r '.number // empty' <<< "${MADE:-null}")"
+          if [ -z "$number" ]; then
+            number="$(gh pr list --state open --base main --label 'autorelease: pending' --json number --jq '.[0].number // empty')"
+          fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
       # CI starts alongside this run, so its run may not be listed yet. Anything but a pass (a
-      # failure, or a run cancelled by the next push) leaves the PR open.
+      # failure, or a run cancelled by the next push) leaves the PR open. An attempt whose failed
+      # jobs no runner took (GitHub's macOS arm64 machines are short) is run again by rerun.yml,
+      # up to its eighth, and the release waits for the next one.
       - name: Wait for CI
         id: ci
         if: ${{ steps.pr.outputs.number != '' }}
-        timeout-minutes: 60
+        timeout-minutes: 180
         run: |
           set -euo pipefail
           run=""
@@ -72,10 +84,37 @@ jobs:
             exit 0
           fi
 
-          while [ "$(gh run view "$run" --json status --jq .status)" != completed ]; do
-            sleep 20
+          # Every failed job of the attempt is one no runner took (as rerun.yml tells it).
+          unacquired() {
+            local jobs job
+            jobs="$(gh api "repos/$GH_REPO/actions/runs/$run/attempts/$1/jobs" --paginate \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .id')"
+            [ -n "$jobs" ] || return 1
+            for job in $jobs; do
+              gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner' || return 1
+            done
+          }
+
+          while :; do
+            while [ "$(gh run view "$run" --json status --jq .status)" != completed ]; do
+              sleep 20
+            done
+            conclusion="$(gh run view "$run" --json conclusion --jq .conclusion)"
+            attempt="$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .run_attempt)"
+            if [ "$conclusion" = success ] || [ "$attempt" -ge 8 ] || ! unacquired "$attempt"; then
+              break
+            fi
+            echo "No runner took a CI job of attempt $attempt: waiting for the next attempt."
+            next=""
+            for _ in $(seq 60); do
+              if [ "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .run_attempt)" -gt "$attempt" ]; then
+                next=1
+                break
+              fi
+              sleep 10
+            done
+            [ -n "$next" ] || break
           done
-          conclusion="$(gh run view "$run" --json conclusion --jq .conclusion)"
           echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
           if [ "$conclusion" != success ]; then
             echo "::notice::CI ended as $conclusion: the release PR stays open."
@@ -113,9 +152,10 @@ jobs:
           echo "::error::The release PR was merged but no release was cut: run this job again."
           exit 1
 
-  # When a release is cut, the app is built from its tag on each platform and the installers are
-  # attached to the release. The workspace's target folder is at the repository root, so the
-  # bundles are under target/release/bundle.
+  # A release is cut as a draft with its tag (`draft` and `force-tag-creation` in
+  # release-please-config.json). The app is built from the tag on each platform, and the release is
+  # published only once it holds every platform's files (the `finish` job). The workspace's target
+  # folder is at the repository root, so the bundles are under target/release/bundle.
   #
   # macOS is signed with the Developer ID in tauri.conf.json when its certificate is among the
   # secrets (APPLE_CERTIFICATE, the .p12 in base64, and APPLE_CERTIFICATE_PASSWORD), and notarised
@@ -128,8 +168,8 @@ jobs:
   # low; the .rpm is written by Tauri's own bundler and needs no rpmbuild on the runner.
   #
   # With the updater's key among the secrets (TAURI_SIGNING_PRIVATE_KEY and its password), each
-  # installer also gets a signature, and macOS the archive an update is installed from; the
-  # `manifest` job then writes `latest.json`. Without the key the release has installers only.
+  # installer also gets a signature, and macOS the archive an update is installed from. Without
+  # the key no release is whole, and it stays a draft.
   build:
     name: ${{ matrix.name }} build
     needs: release-please
@@ -244,7 +284,25 @@ jobs:
           mv Glimpsfy.app.tar.gz "Glimpsfy_${arch}.app.tar.gz"
           mv Glimpsfy.app.tar.gz.sig "Glimpsfy_${arch}.app.tar.gz.sig"
 
+      # The macOS files go to the release through `finish`: an Intel machine may bring them too
+      # (release-macos.yml), and the two must never mix.
+      - name: Gather the macOS files
+        if: runner.os == 'macOS'
+        run: |
+          mkdir macos-files
+          cp ${{ matrix.files }} ${{ matrix.updater }} macos-files/
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: macos
+          path: macos-files
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
+
       - name: Attach to release
+        if: runner.os != 'macOS'
         shell: bash
         run: |
           shopt -s nullglob
@@ -254,53 +312,49 @@ jobs:
           fi
           gh release upload "$TAG" "${files[@]}" --clobber
 
-  # What an installed app asks for (`plugins.updater.endpoints` in tauri.conf.json): the version
-  # and, per system and installer, where its update is and its signature. Written last, from the
-  # signatures the release has, so it never names a file that isn't there; a platform whose build
-  # failed is left out and the others still update.
-  manifest:
-    name: Update manifest
+  # Attaches the macOS files, and once every platform's are there writes `latest.json` and
+  # publishes the release (tools/release/finish.sh). With a platform missing it stays a draft:
+  # rerun.yml runs the build no runner took again, and this job after it.
+  finish:
+    name: Publish once whole
     needs: [release-please, build]
     if: ${{ !cancelled() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    concurrency:
+      group: release-finish-${{ inputs.tag || needs.release-please.outputs.tag_name }}
+      cancel-in-progress: false
     env:
       TAG: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Write latest.json
+      - uses: actions/checkout@v5
+
+      # A pattern, so that a macOS build that brought nothing is no failure here.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos
+          merge-multiple: true
+          path: macos-files
+
+      - name: Finish the release
+        env:
+          FORCE_MACOS: ${{ github.event_name == 'workflow_dispatch' }}
+        run: tools/release/finish.sh macos-files
+
+      # A job no runner took ends as cancelled, one that broke as failed. The first time, an Intel
+      # machine is asked to build the macOS app too, while rerun.yml goes on asking for an arm64
+      # one: whichever is done first finishes the release.
+      - name: Ask an Intel machine for the macOS app
+        if: ${{ github.run_attempt == 1 && needs.build.result != 'success' }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          mkdir sigs
-          gh release download "$TAG" --pattern '*.sig' --dir sigs || true
-
-          base="https://github.com/$GH_REPO/releases/download/$TAG"
-          platforms='{}'
-          add() {
-            platforms="$(jq --arg key "$1" --arg url "$base/$(basename "${2%.sig}")" --arg signature "$(cat "$2")" \
-              '. + {($key): {signature: $signature, url: $url}}' <<<"$platforms")"
-          }
-
-          for sig in sigs/*.app.tar.gz.sig; do
-            name="$(basename "$sig" .app.tar.gz.sig)"
-            add "darwin-${name##*_}" "$sig"
-          done
-          # Windows and Linux are built for x86_64 only. The updater asks for the key that names
-          # its own installer first and for the plain one after it, so the plain key holds what a
-          # copy that doesn't know its installer can install: the NSIS setup and the AppImage.
-          for sig in sigs/*-setup.exe.sig; do add windows-x86_64 "$sig"; add windows-x86_64-nsis "$sig"; done
-          for sig in sigs/*.msi.sig; do add windows-x86_64-msi "$sig"; done
-          for sig in sigs/*.AppImage.sig; do add linux-x86_64 "$sig"; add linux-x86_64-appimage "$sig"; done
-          for sig in sigs/*.deb.sig; do add linux-x86_64-deb "$sig"; done
-          for sig in sigs/*.rpm.sig; do add linux-x86_64-rpm "$sig"; done
-
-          if [ "$platforms" = '{}' ]; then
-            echo "No signatures on $TAG: no update manifest."
-            exit 0
+          conclusion="$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/1/jobs" --paginate \
+            --jq '.jobs[] | select(.name == "macOS build") | .conclusion')"
+          if [ "$conclusion" = cancelled ]; then
+            gh workflow run release-macos.yml --ref main -f tag="$TAG"
+            echo "::notice::No arm64 machine took the macOS build: an Intel one is asked too."
           fi
-
-          jq -n --arg version "${TAG#v}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson platforms "$platforms" \
-            '{version: $version, pub_date: $date, platforms: $platforms}' > latest.json
-          cat latest.json
-          gh release upload "$TAG" latest.json --clobber

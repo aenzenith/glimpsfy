@@ -1,0 +1,116 @@
+name: Release macOS on Intel
+
+# The way round GitHub's shortage of macOS arm64 machines (see rerun.yml): the same arm64 app,
+# signed and notarised the same, built from the tag on an Intel machine of the same macOS.
+# release.yml starts it when no arm64 machine took its macOS build the first time; it can be
+# started by hand too. Its files go to the release only when it has none for macOS yet, and the
+# release is published if they were the last ones missing (tools/release/finish.sh).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, e.g. v0.11.1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: macOS build on Intel
+    runs-on: macos-26-intel
+    env:
+      TAG: ${{ inputs.tag }}
+      TARGET: aarch64-apple-darwin
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # As in release.yml: whisper.cpp is built for a baseline CPU and for the app's minimum macOS.
+      GGML_NATIVE: "OFF"
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      # rust-toolchain.toml pins the channel.
+      - name: Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustup target add "$TARGET"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-26-intel
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          # Never an ad hoc signed app, nor one whose update can't be checked.
+          for name in APPLE_CERTIFICATE APPLE_ID TAURI_SIGNING_PRIVATE_KEY; do
+            [ -n "${!name}" ] || { echo "::error::$name is not among the secrets."; exit 1; }
+          done
+          echo '{ "bundle": { "createUpdaterArtifacts": true } }' > "$GITHUB_WORKSPACE/updater.conf.json"
+          npm run tauri build -- --target "$TARGET" --bundles app,dmg --config "$GITHUB_WORKSPACE/updater.conf.json"
+
+      - name: Check the app
+        run: |
+          set -euo pipefail
+          app="target/$TARGET/release/bundle/macos/Glimpsfy.app"
+          for file in "$app"/Contents/MacOS/*; do
+            echo "$file: $(lipo -archs "$file")"
+            [ "$(lipo -archs "$file")" = arm64 ]
+          done
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+
+      - name: Gather the files
+        run: |
+          mkdir macos-files
+          cd "target/$TARGET/release/bundle"
+          cp dmg/*.dmg "$GITHUB_WORKSPACE/macos-files/"
+          cp macos/Glimpsfy.app.tar.gz "$GITHUB_WORKSPACE/macos-files/Glimpsfy_aarch64.app.tar.gz"
+          cp macos/Glimpsfy.app.tar.gz.sig "$GITHUB_WORKSPACE/macos-files/Glimpsfy_aarch64.app.tar.gz.sig"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: macos-files
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
+
+  finish:
+    name: Publish once whole
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-finish-${{ inputs.tag }}
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: macos-files
+
+      - name: Finish the release
+        run: tools/release/finish.sh macos-files
