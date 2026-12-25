@@ -649,17 +649,19 @@ pub fn hide_for_capture(app: &AppHandle, keep: &[&str]) -> CaptureGuard {
     if candidates.is_empty() {
         return CaptureGuard::default();
     }
-    let hidden = main_wait(move || {
-        candidates
+    // The guard is made where the windows are hidden: when the wait below ends first, the guard
+    // nobody received is dropped there and shows them again.
+    main_wait(move || {
+        let hidden = candidates
             .into_iter()
             .filter(|window| window.is_visible().unwrap_or(false))
             .inspect(|window| {
                 let _ = window.hide();
             })
-            .collect::<Vec<_>>()
+            .collect();
+        CaptureGuard { hidden }
     })
-    .unwrap_or_default();
-    CaptureGuard { hidden }
+    .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------------- overlays
