@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.0](https://github.com/aenzenith/glimpsfy/compare/v0.10.0...v0.11.0) (2026-12-25)
+
+
+### Features
+
+* **history:** a search suggested reading the text shown in recordings ([53a16cf](https://github.com/aenzenith/glimpsfy/commit/53a16cf726046282f127c84e3001b77fd5d15aac))
+* **pin:** live pins could be opened from the menus, the overlay and a frozen pin ([498af44](https://github.com/aenzenith/glimpsfy/commit/498af44b8c8f8d176c341fa2833ddbc57287d285))
+* **shelf:** the Copied and Saved toasts named their shelf button ([a0ca12a](https://github.com/aenzenith/glimpsfy/commit/a0ca12a7428927faea94ec8688a1c935f0abd0bb))
+
 ## [0.10.0](https://github.com/aenzenith/glimpsfy/compare/v0.9.0...v0.10.0) (2026-12-25)
 
 
