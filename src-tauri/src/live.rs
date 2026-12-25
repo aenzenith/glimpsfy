@@ -458,9 +458,12 @@ impl Follower {
             let app_hidden = !on_screen && presence.is_some_and(|p| self.around.app_hidden(p.pid));
             let fps = self.around.fps().clamp(1, 60);
 
-            let (state, stopped, ended, told) = {
+            let (state, stopped, ended, told, restarted) = {
                 let mut slot = self.inner.slot();
-                if slot.stream != generation {
+                // The slot went on without this thread closing the stream. A pause that is already
+                // over leaves no other trace, and nothing the old stream sends counts any more.
+                let restarted = slot.stream != generation;
+                if restarted {
                     // A pause: the stream that ran is over, and what follows starts afresh.
                     generation = slot.stream;
                     slot.ended = None;
@@ -499,7 +502,12 @@ impl Follower {
                     slot.shot.version += 1;
                     slot.shot.clone()
                 });
-                (state, slot.stopped, ended, told)
+                if gone {
+                    // A last frame may still be on its way. Taken after this, it would call the
+                    // closed window live, and no thread would be left to correct it.
+                    slot.stream += 1;
+                }
+                (state, slot.stopped, ended, told, restarted)
             };
             if stopped {
                 break;
@@ -540,6 +548,7 @@ impl Follower {
             if stream.is_some()
                 && (!streams(state)
                     || ended.is_some()
+                    || restarted
                     || wrong_rate
                     || lagging
                     || silent
