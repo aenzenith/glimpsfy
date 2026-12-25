@@ -158,6 +158,7 @@ fn changed(app: &AppHandle, change: HistoryChanged) {
     if let HistoryChanged::Removed { ids } = &change {
         crate::recording::transcript::forget_entries(app, ids);
         crate::recording::screen_text::forget(app, ids);
+        crate::shelf::entries_removed(app, ids);
     }
     let _ = app.emit(events::CHANGED, change);
 }
@@ -337,7 +338,8 @@ fn sweep(app: &AppHandle, store: &HistoryStore) {
     let keep = retention(app);
     // Read now rather than at start, so a switch changed in Settings counts from the next sweep.
     let options = SweepOptions { trash_saved_files: app.state::<AppState>().settings.get().output.trash_saved_files };
-    match store.sweep(now_ms(), keep, options) {
+    // An entry on the capture shelf stays until it leaves the shelf.
+    match store.sweep_except(now_ms(), keep, options, &crate::shelf::held_entries()) {
         Ok(report) => {
             let removed = report.removed();
             trace::log(format!(
@@ -458,6 +460,7 @@ pub fn record_capture(app: &AppHandle, handoff: CaptureHandoff) -> CommandResult
     let entry = store.add(new, own)?;
     if let Some(capture) = handoff.capture_id.filter(|id| *id != 0) {
         remember_capture(capture, &entry.id);
+        crate::shelf::recorded(app, CaptureId(capture), handoff.display_id, &entry);
     }
     changed(app, HistoryChanged::Added { entry: light(entry.clone()) });
     if kind != EntryKind::TextCopy {
@@ -950,15 +953,8 @@ fn make_thumbnail(app: &AppHandle, store: &HistoryStore, id: &EntryId) {
     };
     let Some(path) = path else { return };
     let is_png = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-    let made = if is_png {
-        glimpsfy_history::thumbnail::from_png(&path).map_err(|e| e.to_string())
-    } else if matches!(entry.kind, EntryKind::Screenshot | EntryKind::Series) {
-        // JPEG, HEIC, WebP and the rest decode through the system, converted to sRGB.
-        glimpsfy_ocr::load_image(&path).map_err(|e| e.to_string()).and_then(|frame| {
-            let rgba = frame.to_rgba();
-            glimpsfy_history::thumbnail::from_srgb_rgba(frame.size.width, frame.size.height, &rgba)
-                .map_err(|e| e.to_string())
-        })
+    let made = if is_png || matches!(entry.kind, EntryKind::Screenshot | EntryKind::Series) {
+        thumbnail_of(&path)
     } else {
         return;
     };
@@ -966,6 +962,17 @@ fn make_thumbnail(app: &AppHandle, store: &HistoryStore, id: &EntryId) {
         Ok(entry) => changed(app, HistoryChanged::Updated { entry: light(entry) }),
         Err(error) => trace::log(format!("[glimpsfy] history: no thumbnail for {id}: {error}")),
     }
+}
+
+/// A thumbnail of an image file.
+pub(crate) fn thumbnail_of(path: &Path) -> Result<glimpsfy_history::thumbnail::Thumbnail, String> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        return glimpsfy_history::thumbnail::from_png(path).map_err(|e| e.to_string());
+    }
+    // JPEG, HEIC, WebP and the rest decode through the system, converted to sRGB.
+    let frame = glimpsfy_ocr::load_image(path).map_err(|e| e.to_string())?;
+    glimpsfy_history::thumbnail::from_srgb_rgba(frame.size.width, frame.size.height, &frame.to_rgba())
+        .map_err(|e| e.to_string())
 }
 
 /// The newest frame of a series that is on disk, which its card and its thumbnail show.

@@ -122,6 +122,7 @@ pub fn displays_changed(app: &AppHandle) {
     sync_overlays(app);
     #[cfg(not(target_os = "macos"))]
     crate::desktop::sync_overlays(app);
+    crate::shelf::displays_changed(app);
     if let Ok(displays) = state.backend.displays() {
         let _ = app.emit(events::DISPLAYS_CHANGED, displays);
     }
@@ -275,6 +276,15 @@ pub enum ToastKind {
     /// Open clipboard in editor or Pin clipboard to screen found no image on the clipboard
     /// (`clipboard.rs`); an amber toast that says to copy one.
     ClipboardEmpty,
+    /// The capture shelf was emptied, or some of its images were taken off; `shelf` says how many
+    /// and carries the undo.
+    ShelfEmptied,
+    /// Images on the shelf exist nowhere else, because the history is off (amber).
+    ShelfTemporary,
+    /// An image left the shelf because its file or its history entry was deleted (amber).
+    ShelfGone,
+    /// The shelf's images were saved into `folder`; `path` is the first of them.
+    ShelfSaved,
     /// `settings.json` could not be read at launch: the app runs on the defaults and saves no
     /// setting. It stays until dismissed.
     SettingsUnreadable,
@@ -343,6 +353,8 @@ pub struct Toast {
     pub recording_id: Option<String>,
     /// What an agent's toast tells.
     pub agent: Option<crate::commands::agents::AgentToast>,
+    /// What a toast of the capture shelf counts.
+    pub shelf: Option<crate::commands::shelf::ShelfToast>,
 }
 
 impl Toast {
@@ -373,6 +385,7 @@ impl Toast {
             duration_ms: None,
             recording_id: None,
             agent: None,
+            shelf: None,
         }
     }
 }

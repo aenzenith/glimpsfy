@@ -709,7 +709,12 @@ mod glass {
         }
     }
 
-    fn blur(frame: NSRect, radius: f64, flipped: bool, mtm: MainThreadMarker) -> Retained<NSVisualEffectView> {
+    pub(super) fn blur(
+        frame: NSRect,
+        radius: f64,
+        flipped: bool,
+        mtm: MainThreadMarker,
+    ) -> Retained<NSVisualEffectView> {
         let view = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
         view.setMaterial(NSVisualEffectMaterial::HUDWindow);
         view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
@@ -1162,21 +1167,40 @@ objc2::define_class!(
         ) -> objc2_app_kit::NSDragOperation {
             objc2_app_kit::NSDragOperation::Copy
         }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn ended(
+            &self,
+            _session: &objc2_app_kit::NSDraggingSession,
+            _at: objc2_foundation::NSPoint,
+            _operation: objc2_app_kit::NSDragOperation,
+        ) {
+            if let Some(window) = DRAG_WINDOW.with(|slot| slot.borrow_mut().take()) {
+                recording::resign_key(&window, MainThreadMarker::from(self));
+            }
+        }
     }
 );
 
 thread_local! {
     /// The source of the drag in progress; AppKit does not keep it alive on its own.
     static DRAG_SOURCE: std::cell::RefCell<Option<objc2::rc::Retained<DragSource>>> = const { std::cell::RefCell::new(None) };
+    /// The window that gives the keyboard back when the drag in progress ends: what the user types
+    /// after a drop belongs to the app that took the files.
+    static DRAG_WINDOW: std::cell::RefCell<Option<WebviewWindow>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Starts dragging `file` out of `window`, with `image` (a file too) under the pointer at
-/// `size` points. The page calls it while the mouse button is still down after a drag began.
+/// Starts dragging `files` out of `window`, in their order, with `images` (files too) under the
+/// pointer at `size` points: one picture for one file, and up to three in a small stack for more,
+/// where the system adds its own badge with the count. The page calls it while the mouse button is
+/// still down after a drag began. With `gives_key_back` the window gives the keyboard back to the
+/// app in front once the drag ends.
 pub fn drag_out(
     window: &WebviewWindow,
-    file: &std::path::Path,
-    image: &std::path::Path,
+    files: &[std::path::PathBuf],
+    images: &[std::path::PathBuf],
     size: (f64, f64),
+    gives_key_back: bool,
     mtm: MainThreadMarker,
 ) -> Result<(), String> {
     use objc2::rc::Retained;
@@ -1187,19 +1211,37 @@ pub fn drag_out(
 
     let ns_window = ns_window(window, mtm).ok_or("the window is gone")?;
     let view = ns_window.contentView().ok_or("the window has no view")?;
-    let url = NSURL::from_file_path(file).ok_or("the file has no URL")?;
 
     // The pointer in the view, for the image's place and for the event that starts the drag.
     let in_window = ns_window.mouseLocationOutsideOfEventStream();
     let in_view = view.convertPoint_fromView(in_window, None);
 
-    let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), ProtocolObject::from_ref(&*url));
-    let image_url = NSURL::from_file_path(image).ok_or("the image has no URL")?;
-    let picture = NSImage::initByReferencingURL(NSImage::alloc(), &image_url);
+    let mut pictures = Vec::new();
+    for image in images.iter().take(if files.len() > 1 { STACKED } else { 1 }) {
+        let url = NSURL::from_file_path(image).ok_or("the image has no URL")?;
+        pictures.push(NSImage::initByReferencingURL(NSImage::alloc(), &url));
+    }
+    let (picture, size) = match (files.len(), pictures.len()) {
+        (_, 0) => (None, size),
+        (1, _) => (pictures.pop(), size),
+        _ => {
+            let room = NSSize::new(size.0 * 1.3, size.1 * 1.5);
+            (Some(stack_of(pictures, size, room)), (room.width, room.height))
+        }
+    };
     let frame =
         NSRect::new(NSPoint::new(in_view.x - size.0 / 2.0, in_view.y - size.1 / 2.0), NSSize::new(size.0, size.1));
-    // SAFETY: the contents of a dragging frame is an NSImage, as the documentation asks.
-    unsafe { item.setDraggingFrame_contents(frame, Some(&picture)) };
+    let mut items = Vec::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+        let url = NSURL::from_file_path(file).ok_or("the file has no URL")?;
+        let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), ProtocolObject::from_ref(&*url));
+        // The first item carries the whole picture; the others have none of their own.
+        let contents = picture.as_deref().filter(|_| index == 0);
+        // SAFETY: the contents of a dragging frame is an NSImage or nothing, as the documentation
+        // asks.
+        unsafe { item.setDraggingFrame_contents(frame, contents.map(|c| c as &AnyObject)) };
+        items.push(item);
+    }
 
     // AppKit starts a drag only from a mouse-down or mouse-dragged event. The command arrives
     // after the page saw the drag, so the current event may be another one; a dragged event at
@@ -1224,10 +1266,50 @@ pub fn drag_out(
     };
 
     let source: Retained<DragSource> = unsafe { objc2::msg_send![DragSource::alloc(mtm), init] };
-    let items = NSArray::from_retained_slice(&[item]);
+    let items = NSArray::from_retained_slice(&items);
+    DRAG_WINDOW.with(|slot| *slot.borrow_mut() = gives_key_back.then(|| window.clone()));
     let _session = view.beginDraggingSessionWithItems_event_source(&items, &event, ProtocolObject::from_ref(&*source));
     DRAG_SOURCE.with(|slot| *slot.borrow_mut() = Some(source));
     Ok(())
+}
+
+/// How many pictures the stack of a drag of several files shows.
+const STACKED: usize = 3;
+
+/// The picture of a drag of several files: up to three of them in a stack, the first on top and
+/// the ones under it turned a little, inside `room`.
+fn stack_of(
+    pictures: Vec<objc2::rc::Retained<objc2_app_kit::NSImage>>,
+    size: (f64, f64),
+    room: objc2_foundation::NSSize,
+) -> objc2::rc::Retained<objc2_app_kit::NSImage> {
+    use objc2_app_kit::{NSBezierPath, NSGraphicsContext, NSImage};
+    use objc2_foundation::{NSAffineTransform, NSPoint, NSSize};
+
+    const TURNS: [f64; STACKED] = [0.0, 5.0, -7.0];
+    let draw = block2::RcBlock::new(move |bounds: NSRect| -> Bool {
+        for (picture, turn) in pictures.iter().zip(TURNS).rev() {
+            let own = picture.size();
+            if own.width <= 0.0 || own.height <= 0.0 {
+                continue;
+            }
+            let fit = (size.0 / own.width).min(size.1 / own.height);
+            let (width, height) = (own.width * fit, own.height * fit);
+            NSGraphicsContext::saveGraphicsState_class();
+            let transform = NSAffineTransform::transform();
+            transform.translateXBy_yBy(bounds.size.width / 2.0, bounds.size.height / 2.0);
+            transform.rotateByDegrees(turn);
+            // SAFETY: `-[NSAffineTransform concat]` takes nothing and returns nothing; a graphics
+            // context is current while the image draws.
+            let _: () = unsafe { msg_send![&*transform, concat] };
+            let rect = NSRect::new(NSPoint::new(-width / 2.0, -height / 2.0), NSSize::new(width, height));
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, 6.0, 6.0).addClip();
+            picture.drawInRect(rect);
+            NSGraphicsContext::restoreGraphicsState_class();
+        }
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(room, false, &draw)
 }
 
 // ===================================================================== screen recording (recording/)
@@ -1238,6 +1320,7 @@ pub fn drag_out(
 
 pub mod scroll;
 pub mod send;
+pub mod shelf;
 
 pub mod recording {
     use std::cell::RefCell;
@@ -1968,10 +2051,16 @@ pub mod recording {
     /// Puts the file itself on the general pasteboard, so pasting into Finder, Mail or a chat app
     /// adds the video or the GIF.
     pub fn copy_file(path: &Path) -> Result<(), String> {
-        let url = NSURL::from_file_path(path).ok_or("the file has no URL")?;
+        copy_files(std::slice::from_ref(&path.to_path_buf()))
+    }
+
+    /// Puts files on the general pasteboard in their order, as Finder copies a selection.
+    pub fn copy_files(paths: &[std::path::PathBuf]) -> Result<(), String> {
+        let urls = paths.iter().map(|path| NSURL::from_file_path(path).map(ProtocolObject::from_retained));
+        let urls = urls.collect::<Option<Vec<_>>>().ok_or("a file has no URL")?;
         let pasteboard = NSPasteboard::generalPasteboard();
         pasteboard.clearContents();
-        let objects = NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)]);
+        let objects = NSArray::from_retained_slice(&urls);
         if pasteboard.writeObjects(&objects) {
             Ok(())
         } else {

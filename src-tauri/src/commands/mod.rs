@@ -21,6 +21,7 @@ pub mod render;
 pub mod retake;
 pub mod send;
 pub mod settings;
+pub mod shelf;
 pub mod subject;
 pub mod transcript;
 pub mod update;
@@ -196,6 +197,25 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         transcript::transcript_cancel,
         transcript::transcript_save_cuts,
         transcript::transcript_save_edits,
+        // the capture shelf
+        shelf::shelf_state,
+        shelf::shelf_image,
+        shelf::shelf_add,
+        shelf::shelf_fit,
+        shelf::shelf_collapse,
+        shelf::shelf_close,
+        shelf::shelf_move,
+        shelf::shelf_remove,
+        shelf::shelf_restore,
+        shelf::shelf_copy,
+        shelf::shelf_save,
+        shelf::shelf_drag_out,
+        shelf::shelf_combine,
+        shelf::shelf_take_combine,
+        shelf::shelf_grab,
+        shelf::shelf_pull,
+        shelf::shelf_drop,
+        shelf::shelf_release,
         // agents (the local MCP server)
         agents::agents_state,
         agents::agents_answer,

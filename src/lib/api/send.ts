@@ -15,11 +15,13 @@ export type SendPhase = "opening" | "pasted" | "noPermission" | "timedOut" | "ca
 
 export type SendState = { sendId: number; targetName: string; phase: SendPhase };
 
-/** What is sent: an open capture's selection, a history entry, or a capture a toast reports. */
+/** What is sent: an open capture's selection, a history entry, a capture a toast reports, or images
+ * on the capture shelf (all of them when the list is empty). */
 export type SendSource =
   | { kind: "selection"; selection: Selection }
   | { kind: "entry"; entryId: string }
-  | { kind: "capture"; captureId: CaptureId };
+  | { kind: "capture"; captureId: CaptureId }
+  | { kind: "shelf"; ids: number[] };
 
 /** What a `sent` toast carries. */
 export type SentToast = {

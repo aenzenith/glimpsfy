@@ -365,6 +365,8 @@ fn panel_of(label: &str) -> Panel {
         // The drawing rail is a keyless panel at the bars' level, as the bubble's controls are.
         crate::recording::BUBBLE_CONTROLS | crate::recording::RAIL => Panel::BubbleControls,
         _ if label.starts_with(crate::windows::OVERLAY_PREFIX) => Panel::Overlay,
+        // The capture shelf waits beside other windows as a pin does: managed, above them, floating.
+        crate::shelf::LABEL => Panel::Pin,
         _ if label.starts_with(crate::pins::PREFIX) => Panel::Pin,
         _ => Panel::Other,
     }
@@ -433,9 +435,9 @@ pub fn prepare_panel(window: &WebviewWindow) {
         // pin takes (`shape_to` leaves it whole where a compositor runs).
         if matches!(panel, Panel::Pin) {
             let pin = window.clone();
+            let margin = if window.label() == crate::shelf::LABEL { crate::shelf::MARGIN } else { crate::pins::MARGIN };
             gtk_window.connect_configure_event(move |_, event| {
                 let (width, height) = event.size();
-                let margin = crate::pins::MARGIN;
                 let image = LogicalRect {
                     x: margin,
                     y: margin,
@@ -791,13 +793,15 @@ fn file_uri(path: &Path) -> Result<String, String> {
     glib::filename_to_uri(&path, None).map(|uri| uri.to_string()).map_err(|error| error.to_string())
 }
 
-/// Puts the file itself on the clipboard through GTK's clipboard, as GNOME's Files, Nemo and
-/// Dolphin offer a copied file: `x-special/gnome-copied-files` ("copy", a line break and the
-/// URI), `text/uri-list`, and the path as text for a text field. The clipboard's content lives
-/// in this process, which keeps running in the tray.
-pub fn copy_file(path: &Path) -> Result<(), String> {
-    let uri = file_uri(path)?;
-    let text = path.to_string_lossy().into_owned();
+/// Puts the files themselves on the clipboard through GTK's clipboard, in their order, as GNOME's
+/// Files, Nemo and Dolphin offer copied files: `x-special/gnome-copied-files` ("copy" and one URI
+/// per line), `text/uri-list`, and the paths as text, one per line, for a text field. The
+/// clipboard's content lives in this process, which keeps running in the tray.
+pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
+    let uris = paths.iter().map(|path| file_uri(path)).collect::<Result<Vec<_>, _>>()?;
+    let gnome = format!("copy\n{}", uris.join("\n"));
+    let list: String = uris.iter().map(|uri| format!("{uri}\r\n")).collect();
+    let text = paths.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>().join("\n");
     let set = on_main_answer(move || {
         let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
         let flags = gtk::TargetFlags::empty();
@@ -809,8 +813,8 @@ pub fn copy_file(path: &Path) -> Result<(), String> {
             gtk::TargetEntry::new("text/plain", flags, 2),
         ];
         clipboard.set_with_data(&targets, move |_, data, info| match info {
-            0 => data.set(&data.target(), 8, format!("copy\n{uri}").as_bytes()),
-            1 => data.set(&data.target(), 8, format!("{uri}\r\n").as_bytes()),
+            0 => data.set(&data.target(), 8, gnome.as_bytes()),
+            1 => data.set(&data.target(), 8, list.as_bytes()),
             _ => {
                 data.set_text(&text);
             }
@@ -854,17 +858,17 @@ pub fn copy_jpeg(bytes: &[u8]) -> Result<(), String> {
     .unwrap_or_else(|| Err("the main thread did not answer in time".into()))
 }
 
-/// Starts dragging `file` out of `window` as a GTK drag source offering `text/uri-list`, the copy
-/// action only, with `image` scaled to `size` points under the pointer. The page calls this while
+/// Starts dragging `files` out of `window`, in their order, as a GTK drag source offering
+/// `text/uri-list`, the copy action only, with `image` scaled to `size` points under the pointer. The page calls this while
 /// the button is down; the drag takes the pointer over from the webview's press.
-pub fn drag_out(window: &WebviewWindow, file: &Path, image: &Path, size: (f64, f64)) -> Result<(), String> {
-    let uri = file_uri(file)?;
+pub fn drag_out(window: &WebviewWindow, files: &[PathBuf], image: &Path, size: (f64, f64)) -> Result<(), String> {
+    let uris = files.iter().map(|file| file_uri(file)).collect::<Result<Vec<_>, _>>()?;
     let (window, image) = (window.clone(), image.to_path_buf());
-    on_main_answer(move || begin_drag(&window, uri, &image, size))
+    on_main_answer(move || begin_drag(&window, uris, &image, size))
         .unwrap_or_else(|| Err("the main thread did not answer in time".into()))
 }
 
-fn begin_drag(window: &WebviewWindow, uri: String, image: &Path, size: (f64, f64)) -> Result<(), String> {
+fn begin_drag(window: &WebviewWindow, uris: Vec<String>, image: &Path, size: (f64, f64)) -> Result<(), String> {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -874,7 +878,7 @@ fn begin_drag(window: &WebviewWindow, uri: String, image: &Path, size: (f64, f64
     // The handlers belong to this drag only; the next drag connects its own.
     let handlers: Rc<RefCell<Vec<glib::SignalHandlerId>>> = Rc::default();
     let get = widget.connect_drag_data_get(move |_, _, data, _, _| {
-        data.set_uris(&[uri.as_str()]);
+        data.set_uris(&uris.iter().map(String::as_str).collect::<Vec<_>>());
     });
     let ended = {
         let (widget, handlers) = (widget.clone(), handlers.clone());

@@ -43,6 +43,7 @@ import {
   type SendState,
   type SendTargets,
 } from "../lib/api/send";
+import { shelf_add, shelf_restore, shelf_save } from "../lib/api/shelf";
 import {
   onUploadDone,
   onUploadFailed,
@@ -65,7 +66,7 @@ import {
   type ToastGlass,
 } from "../lib/api/windows";
 import { TOAST_SHOW } from "../lib/events";
-import { language, t, tp } from "../lib/i18n";
+import { language, t, tp, type Key } from "../lib/i18n";
 import { can } from "../lib/platform";
 import { doneText, failureText as uploadFailure } from "../upload/text";
 import { CARD_WIDTH } from "./agent";
@@ -79,6 +80,8 @@ const STAY_MS = 4000;
 const STAY_WARN_MS = 8000;
 /** An uploaded link stays a little longer, so there is time to copy it again. */
 const STAY_LINK_MS = 6000;
+/** Emptying the capture shelf can be undone for this long. */
+const STAY_UNDO_MS = 6000;
 /** A toast rises this far from under its place as it comes, and lifts this far above it as it
  * fades out. */
 const RISE = 28;
@@ -110,6 +113,8 @@ const SHADOW_SIDE = 32;
 const SHADOW_BELOW = 44;
 /** How many characters of a file name or a link a one-row toast shows before it cuts the middle. */
 const NAME_CHARS = 25;
+/** The same beside the four buttons of a saved capture. */
+const NAME_CHARS_TIGHT = 16;
 /** How many characters of a copied path fit the toast's row in its mono face (the path toast has
  * only the close button beside it). */
 const PATH_CHARS = 27;
@@ -637,7 +642,42 @@ function showCapture(toast: Toast): void {
   if (toast.kind === "sent") {
     armSent(key);
     void sentThumb(key);
-  } else if (!STAYS.has(toast.kind)) arm(key, toast.fallbackFrom || toast.kind === "clipboardEmpty" ? STAY_WARN_MS : STAY_MS);
+  } else if (toast.kind === "shelfEmptied") arm(key, STAY_UNDO_MS);
+  else if (!STAYS.has(toast.kind)) arm(key, toast.fallbackFrom || toast.kind === "clipboardEmpty" || SHELF_WARNS.has(toast.kind) ? STAY_WARN_MS : STAY_MS);
+}
+
+// ------------------------------------------------------------------------------ capture shelf
+
+const SHELF_WARNS: ReadonlySet<Toast["kind"]> = new Set(["shelfTemporary", "shelfGone"]);
+const isShelfToast = (toast: Toast) => SHELF_WARNS.has(toast.kind) || toast.kind === "shelfEmptied" || toast.kind === "shelfSaved";
+
+/** `key.one` or `key.other` for how many images the toast counts. */
+const shelfCount = (toast: Toast, one: Key, other: Key) => {
+  const n = toast.shelf?.count ?? 1;
+  return n === 1 ? t(one) : t(other, { n });
+};
+
+function shelfTitle(toast: Toast): string {
+  if (toast.kind === "shelfTemporary") return t("shelf.toast.historyOff");
+  if (toast.kind === "shelfGone") return shelfCount(toast, "shelf.toast.gone.one", "shelf.toast.gone.other");
+  if (toast.kind === "shelfSaved") return shelfCount(toast, "shelf.toast.saved.one", "shelf.toast.saved.other");
+  return toast.shelf?.all ? t("shelf.toast.emptied") : shelfCount(toast, "shelf.toast.removed.one", "shelf.toast.removed.other");
+}
+
+function shelfBody(toast: Toast): string {
+  if (toast.kind === "shelfTemporary") return t("shelf.toast.historyOffBody");
+  if (toast.kind === "shelfGone") return t("shelf.toast.goneBody");
+  if (toast.kind === "shelfSaved") return t("shelf.toast.savedBody", { folder: toast.folder ?? "" });
+  if (toast.shelf?.temporary) return t("shelf.toast.deletedSoon");
+  return toast.shelf?.inHistory ? shelfCount(toast, "shelf.toast.inHistory.one", "shelf.toast.inHistory.other") : t("shelf.toast.filesStay");
+}
+
+/** The toast's plus button puts its capture on the shelf, which opens and takes its place. */
+function addToShelf(item: Item): void {
+  const captureId = item.capture?.captureId;
+  if (captureId == null) return;
+  dismiss(item.key);
+  shelf_add(captureId).catch((error) => console.warn("shelf_add", error));
 }
 
 // ------------------------------------------------------------------------------------ agents
@@ -1030,7 +1070,7 @@ async function copyLink(upload: Upload): Promise<void> {
  * main action under them. */
 function tall(item: Item): boolean {
   const toast = item.capture;
-  if (toast) return STAYS.has(toast.kind) || !!toast.fallbackFrom || toast.kind === "clipboardEmpty" || (toast.kind === "sent" && sentTall(toast));
+  if (toast) return STAYS.has(toast.kind) || !!toast.fallbackFrom || toast.kind === "clipboardEmpty" || SHELF_WARNS.has(toast.kind) || (toast.kind === "sent" && sentTall(toast));
   return item.upload?.phase === "failed";
 }
 
@@ -1085,6 +1125,7 @@ function sentence(item: Item): string {
       return toast.seriesStop === "diskFull" ? t("toast.series.diskFull") : t("toast.series.stopped");
     }
     if (toast.kind === "clipboardEmpty") return t("clipboard.empty");
+    if (isShelfToast(toast)) return shelfTitle(toast);
     if (toast.kind === "settingsUnreadable") return t("toast.settingsUnreadable");
     return t("toast.failed");
   }
@@ -1171,7 +1212,8 @@ const FORMAT_NAMES: Partial<Record<NonNullable<Toast["format"]>, string>> = { pn
 function meta(toast: Toast): string {
   const parts = [];
   if (toast.width && toast.height) parts.push(`${toast.width} × ${toast.height}`);
-  if (toast.format) parts.push(FORMAT_NAMES[toast.format] ?? toast.format.toUpperCase());
+  // Three buttons stand beside a capture, and the format gives way so the file's size stays whole.
+  if (toast.format && toast.captureId == null) parts.push(FORMAT_NAMES[toast.format] ?? toast.format.toUpperCase());
   if (toast.bytes) parts.push(bytes(toast.bytes));
   return parts.join(" · ");
 }
@@ -1234,10 +1276,30 @@ function icons(item: Item): Action[] {
   const toast = item.capture;
   if (toast) {
     if ((toast.kind === "copied" || toast.kind === "saved") && toast.captureId != null) {
+      list.push({ key: "shelf", icon: "plus", label: t("shelf.toast.add"), run: () => addToShelf(item) });
       if (can("sendToApp")) list.push({ key: "send", icon: "send", label: t("send.send"), run: () => void openSend(item) });
       else list.push({ key: "path", icon: "path", label: t("send.copyPath"), run: () => copyPathOf(item) });
     }
     if (toast.kind === "saved" && toast.path) {
+      const path = toast.path;
+      list.push({ key: "reveal", icon: "folder", label: tp("toast.showInFinder"), run: () => reveal(path) });
+    }
+    if (toast.kind === "shelfEmptied" && toast.shelf?.token != null) {
+      const { token } = toast.shelf;
+      const undo = () => {
+        dismiss(item.key);
+        shelf_restore(token).catch((error) => console.warn("shelf_restore", error));
+      };
+      list.push({ key: "undo", icon: "undo", label: t("shelf.toast.undo"), run: undo });
+    }
+    if (toast.kind === "shelfTemporary") {
+      const save = () => {
+        dismiss(item.key);
+        shelf_save([]).catch((error) => console.warn("shelf_save", error));
+      };
+      list.push({ key: "save", icon: "save", label: t("shelf.save"), run: save });
+    }
+    if (toast.kind === "shelfSaved" && toast.path) {
       const path = toast.path;
       list.push({ key: "reveal", icon: "folder", label: tp("toast.showInFinder"), run: () => reveal(path) });
     }
@@ -1344,6 +1406,8 @@ function placeholderIcon(item: Item): string {
   if (item.capture?.kind === "pathCopied") return "path";
   if (item.capture?.kind === "sent") return "send";
   if (item.capture?.kind === "seriesStopped") return "grid";
+  if (item.capture?.kind === "shelfEmptied") return "trash";
+  if (item.capture?.kind === "shelfTemporary") return "history";
   if (item.export) return "record";
   return item.upload ? "upload" : "image";
 }
@@ -1435,7 +1499,7 @@ onUnmounted(() => {
           <template v-if="item.capture.kind === 'saved' || item.capture.kind === 'diskFull'">
             <div v-if="item.capture.retake" class="g-toast-body" :title="item.capture.path ?? undefined">{{ t("retake.toast.savedBody") }}</div>
             <div v-else class="g-toast-body" data-kind="mono" :title="item.capture.path ?? undefined">
-              {{ middle(fileName(item.capture.path)) }}
+              {{ middle(fileName(item.capture.path), item.capture.captureId == null ? NAME_CHARS : NAME_CHARS_TIGHT) }}
             </div>
             <div v-if="item.capture.kind === 'diskFull'" class="g-toast-body" data-kind="wrap">
               {{ t("toast.diskFullSaved", { folder: item.capture.folder ?? "" }) }}
@@ -1469,6 +1533,7 @@ onUnmounted(() => {
           </div>
           <div v-else-if="item.capture.kind === 'timeUp'" class="g-toast-body">{{ timeUpLine(item.capture) }}</div>
           <div v-else-if="item.capture.kind === 'clipboardEmpty'" class="g-toast-body" data-kind="wrap">{{ t("clipboard.emptyFix") }}</div>
+          <div v-else-if="isShelfToast(item.capture)" class="g-toast-body" data-kind="wrap">{{ shelfBody(item.capture) }}</div>
           <div v-else-if="item.capture.kind === 'settingsUnreadable'" class="g-toast-body" data-kind="wrap">
             {{ t("toast.settingsUnreadableBody") }}
           </div>

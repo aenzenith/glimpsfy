@@ -50,7 +50,8 @@ use crate::windows::{Toast, ToastKind};
 use crate::{events, session, trace, windows, AppState};
 
 pub use naming::{
-    copy_named, file_stem, file_stem_titled, first_line, save_named, save_unique, save_unique_titled, Naming,
+    check_folder, copy_named, file_stem, file_stem_titled, first_line, save_named, save_unique, save_unique_titled,
+    Naming,
 };
 pub(crate) use platform::bring_forward;
 
@@ -835,7 +836,21 @@ fn report(
             thumbnail: small.clone(),
         });
 
-        if report_to.toast {
+        // An open shelf takes the capture in place of its toast. A save that went to the fallback
+        // folder still says so.
+        let shelved = report_to.toast
+            && crate::shelf::take_in(
+                app,
+                crate::shelf::Incoming {
+                    origin,
+                    size: (done.width, done.height),
+                    saved: done.path.as_ref().map(PathBuf::from),
+                    inbox: delivered.image_path.clone(),
+                    png: delivered.png.clone(),
+                    recorded: report_to.handoff,
+                },
+            );
+        if report_to.toast && (!shelved || done.fallback_from.is_some()) {
             let kind = match (saved, subjects) {
                 (true, _) => ToastKind::Saved,
                 (false, Some(_)) => ToastKind::SubjectCopied,
@@ -967,10 +982,22 @@ pub(crate) fn write_inbox_named(
 ) -> CommandResult<PathBuf> {
     let dir =
         inbox_dir(app).ok_or_else(|| CommandError::new(ErrorCode::Io, "the history inbox folder could not be made"))?;
+    write_png_named(app, &dir, origin, size, png)
+}
+
+/// Writes `png` into `dir` under the name the file name template gives the capture. A taken name
+/// gets " (2)".
+pub(crate) fn write_png_named(
+    app: &AppHandle,
+    dir: &Path,
+    origin: &Origin,
+    size: (u32, u32),
+    png: &[u8],
+) -> CommandResult<PathBuf> {
     let template = app.state::<AppState>().settings.get().output.file_name_template;
     let (date, time) = Naming::clock(chrono::DateTime::<chrono::Local>::from(origin.taken_at));
     let naming = Naming { date, time, app: origin.app_name.as_deref(), text: None, width: size.0, height: size.1 };
-    Ok(save_unique_titled(&dir, &template, &naming, origin.window_title.as_deref(), "png", png)?)
+    Ok(save_unique_titled(dir, &template, &naming, origin.window_title.as_deref(), "png", png)?)
 }
 
 fn write_inbox(dir: &Path, origin: &Origin, index: usize, png: &[u8]) -> Option<PathBuf> {

@@ -1,5 +1,5 @@
 // One entry for every window. The window's label (set by src-tauri/src/windows.rs) picks the page:
-// `overlay-<display id>`, `toast`, `pin-<id>`, or one of the ordinary windows.
+// `overlay-<display id>`, `toast`, `shelf`, `pin-<id>`, or one of the ordinary windows.
 
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { createApp, type Component } from "vue";
@@ -26,6 +26,7 @@ type Page = {
 function pageFor(label: string): Page {
   if (label.startsWith("overlay-")) return { load: () => import("./overlay/App.vue"), floating: true };
   if (label === "toast") return { load: () => import("./toast/App.vue"), floating: true };
+  if (label === "shelf") return { load: () => import("./shelf/App.vue"), floating: true };
   if (label.startsWith("pin-")) return { load: () => import("./pin/App.vue"), floating: true };
   if (label.startsWith("rec-")) return { load: () => import("./recorder/Panels.vue"), floating: true };
   switch (label) {

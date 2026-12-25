@@ -586,6 +586,7 @@ pub fn exclude_from_capture(window: &WebviewWindow) {
 fn hidden_from_captures(label: &str) -> bool {
     label == crate::windows::TOAST
         || label == crate::popover::LABEL
+        || label == crate::shelf::LABEL
         || label.starts_with(crate::pins::PREFIX)
         || [crate::recording::TARGET, crate::recording::BAR, crate::recording::BUBBLE_CONTROLS, crate::recording::RAIL]
             .contains(&label)
@@ -1106,6 +1107,25 @@ pub fn setup_pin(window: &WebviewWindow, frame: LogicalRect) {
     reveal(window, false);
 }
 
+/// The capture shelf's window, as a pin's: above other apps' windows and never in a capture. It
+/// waits hidden until [`show_shelf`].
+pub fn setup_shelf(window: &WebviewWindow) {
+    platform::prepare_panel(window);
+    exclude_from_capture(window);
+}
+
+/// Puts the shelf at `frame`, and shows it without the keyboard focus when it is hidden.
+pub fn show_shelf(window: &WebviewWindow, frame: LogicalRect) {
+    set_frame(window, frame);
+    if !lock(&PANELS).get(window.label()).is_some_and(|state| state.wanted) {
+        reveal(window, false);
+    }
+}
+
+pub fn hide_shelf(window: &WebviewWindow) {
+    conceal(window);
+}
+
 /// Whether the key that wakes a locked pin is held now: Alt, which stands where ⌥ does. `false`
 /// where the system tells no app the keys other apps receive. Callable from any thread.
 pub fn option_key_down() -> bool {
@@ -1167,7 +1187,12 @@ pub fn copy_image(bytes: &[u8], jpeg: bool) -> Result<(), String> {
 /// Puts the file itself on the clipboard, so pasting into a file manager, a mail or a chat app
 /// adds the recording or the image (`platform::copy_file`).
 pub fn copy_file(path: &Path) -> Result<(), String> {
-    platform::copy_file(path)
+    platform::copy_files(std::slice::from_ref(&path.to_path_buf()))
+}
+
+/// Puts files on the clipboard in their order, as a file manager copies a selection.
+pub fn copy_files(paths: &[std::path::PathBuf]) -> Result<(), String> {
+    platform::copy_files(paths)
 }
 
 /// The image the clipboard holds (`clipboard.rs`): the first image file among the files it names
@@ -1196,10 +1221,15 @@ pub fn read_image() -> Option<crate::clipboard::Pasted> {
     frame.encode_png(glimpsfy_capture::PngEffort::Fast).ok().map(crate::clipboard::Pasted::Image)
 }
 
-/// Starts dragging `file` out of `window`, with `image` under the pointer at `size` points
-/// (`platform::drag_out`).
-pub fn drag_out(window: &WebviewWindow, file: &Path, image: &Path, size: (f64, f64)) -> Result<(), String> {
-    platform::drag_out(window, file, image, size)
+/// Starts dragging `files` out of `window`, in their order, with `image` under the pointer at
+/// `size` points (`platform::drag_out`).
+pub fn drag_out(
+    window: &WebviewWindow,
+    files: &[std::path::PathBuf],
+    image: &Path,
+    size: (f64, f64),
+) -> Result<(), String> {
+    platform::drag_out(window, files, image, size)
 }
 
 /// Plays the system's capture sound where it has one (`platform::shutter`).

@@ -216,6 +216,7 @@ fn resolve(app: &AppHandle, item: Item) -> CommandResult<Resolved> {
             })
         }
         Item::Stored(SendSource::Selection { .. }) => Err(CommandError::internal("a selection is sent as pixels")),
+        Item::Stored(SendSource::Shelf { .. }) => Err(CommandError::internal("the shelf is sent as files")),
     }
 }
 
@@ -325,6 +326,11 @@ fn put(paste: SendPaste, resolved: &Resolved) -> CommandResult<()> {
 /// Copy path of a source (`send_copy_path`). An entry's path is copied from a window that says so
 /// itself (the popover, the history), so only the overlay's and the toast's get a toast.
 pub fn copy_path(app: &AppHandle, source: SendSource) -> CommandResult<Sent> {
+    if let SendSource::Shelf { ids } = &source {
+        let files = crate::shelf::lasting_files(app, ids)?;
+        output::copy_text(&quote_paths(&files))?;
+        return Ok(Sent::default());
+    }
     let entry = matches!(source, SendSource::Entry { .. });
     if let SendSource::Entry { entry_id } = &source {
         if history::store(app)?.get(entry_id)?.kind == EntryKind::TextCopy {
@@ -374,9 +380,30 @@ pub fn target(app: &AppHandle, target_id: &str) -> CommandResult<(SendTarget, St
     Ok((target, name))
 }
 
+/// The paths of several files on one line, each quoted for a shell.
+fn quote_paths(files: &[PathBuf]) -> String {
+    files.iter().map(|file| quote_path(&file.to_string_lossy())).collect::<Vec<_>>().join(" ")
+}
+
+/// Send to app of images on the capture shelf: one paste for all of them, as files, or as their
+/// paths on one line.
+fn send_shelf(app: &AppHandle, ids: Vec<u64>, (target, name): (SendTarget, String)) -> CommandResult<Sent> {
+    let files = crate::shelf::lasting_files(app, &ids)?;
+    match target.paste {
+        SendPaste::Path => output::copy_text(&quote_paths(&files))?,
+        SendPaste::File => crate::shelf::copy_as_files(&files)?,
+        SendPaste::Image => crate::shelf::copy_images(&files)?,
+    }
+    let seed = Seed { thumbnail: None, display: None, retry: Some(SendSource::Shelf { ids }), entry_id: None };
+    queue(target, name, seed)
+}
+
 /// Send to app of a source (`send_to_app`).
 pub fn send(app: &AppHandle, source: SendSource, target_id: &str) -> CommandResult<Sent> {
     let target = target(app, target_id)?;
+    if let SendSource::Shelf { ids } = source {
+        return send_shelf(app, ids, target);
+    }
     let item = item_of(app, source)?;
     send_item(app, item, target)
 }
@@ -421,6 +448,11 @@ fn send_item(app: &AppHandle, item: Item, (target, name): (SendTarget, String)) 
             }
         }
     };
+    queue(target, name, seed)
+}
+
+/// Hands a send whose image is on the clipboard to the `glimpsfy-send` thread.
+fn queue(target: SendTarget, name: String, seed: Seed) -> CommandResult<Sent> {
     *LAST.lock().unwrap_or_else(|p| p.into_inner()) = Some(target.bundle_id.clone());
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let send_id = NEXT.fetch_add(1, Ordering::SeqCst);

@@ -1100,13 +1100,25 @@ impl HistoryStore {
     /// nothing. A file the user saved outside the history's folder goes to the Trash only with
     /// [`SweepOptions::trash_saved_files`]; when that fails, the entry stays for the next sweep.
     pub fn sweep(&self, now_ms: i64, keep: Retention, options: SweepOptions) -> Result<DeleteReport> {
+        self.sweep_except(now_ms, keep, options, &[])
+    }
+
+    /// [`HistoryStore::sweep`] that leaves the entries in `held` whole, whatever their age: their
+    /// images are still in use (on the capture shelf). They go with a later sweep.
+    pub fn sweep_except(
+        &self,
+        now_ms: i64,
+        keep: Retention,
+        options: SweepOptions,
+        held: &[EntryId],
+    ) -> Result<DeleteReport> {
         let Some(cutoff) = keep.cutoff_ms(now_ms) else {
             return Ok(DeleteReport::default());
         };
         let entries = self.select("e.pinned = 0 AND e.created_at_ms < ?", &[Value::Integer(cutoff)])?;
         let mut doomed = Vec::new();
         let mut kept = Vec::new();
-        for entry in entries {
+        for entry in entries.into_iter().filter(|e| !held.contains(&e.id)) {
             let mut outcome = DeleteOutcome::new(entry.id.clone());
             if options.trash_saved_files {
                 if let Some(saved) = entry.saved_path.as_deref().filter(|p| !self.paths.contains(p)) {

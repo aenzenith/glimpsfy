@@ -582,10 +582,24 @@ pub struct Output {
     /// Whether the history's retention sweep also moves an expired entry's saved file (the copy
     /// in the save folder) to the Trash. Off, the saved files are the user's and stay.
     pub trash_saved_files: bool,
+    /// Opens the capture shelf by itself at the first capture and puts every capture on it.
+    pub shelf_always: bool,
+    /// The screen edge the shelf stands at; dragging the shelf to the other edge changes it.
+    pub shelf_side: ShelfSide,
+    /// The display the shelf was last left on, by its system number; `None` before the first drag.
+    pub shelf_display: Option<u32>,
     /// The apps of Send to app, in the order of the send list, whose digits 1–9 follow it.
     pub send_targets: Vec<Kept<SendTarget>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The screen edge the capture shelf stands at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShelfSide {
+    Left,
+    Right,
 }
 
 /// What a send target gets on the clipboard before Glimpsfy presses ⌘V in it. A recording goes as
@@ -644,6 +658,9 @@ impl Default for Output {
             window_background: WindowBackground::Transparent,
             history_retention: HistoryRetention::Days30,
             trash_saved_files: false,
+            shelf_always: false,
+            shelf_side: ShelfSide::Right,
+            shelf_display: None,
             send_targets: Vec::new(),
             extra: Map::new(),
         }

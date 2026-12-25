@@ -50,6 +50,7 @@ import { editor_combine, type CombineRequest } from "../lib/api/render";
 import { retake_open } from "../lib/api/retake";
 import { send_copy_path, send_list_targets, send_to_app, type SendTargets } from "../lib/api/send";
 import { settings_get, settings_set } from "../lib/api/settings";
+import { onShelfCombineRequested, shelf_take_combine } from "../lib/api/shelf";
 import { onTranscriptUnread, transcript_model, transcript_read_unread, transcript_stop_unread, transcript_unread } from "../lib/api/transcript";
 import { onUploadDone, onUploadFailed, onUploadProgress, upload_cancel, upload_file, upload_providers, type ConsentInfo } from "../lib/api/upload";
 import { app_copy_text, app_open_url, pin_open, popover_drag_out, window_open, window_open_settings } from "../lib/api/windows";
@@ -898,6 +899,25 @@ function openCombine(ids: EntryId[]): void {
   });
   if (screenshots.length >= 2) combining.value = { ids: [...ids] };
 }
+/** Entries the capture shelf wants combined that the loaded pages do not hold. */
+const combineExtra = shallowRef<ReadonlyMap<EntryId, Entry>>(new Map());
+/** The capture shelf asked for its images combined: the sheet opens on them in the shelf's order. */
+async function combineFromShelf(): Promise<void> {
+  try {
+    const ids = await shelf_take_combine();
+    if (!ids) return;
+    const entries = await Promise.all(ids.map((id) => history_get(id).catch(() => null)));
+    const pieces = entries.filter((entry): entry is Entry => !!entry && !!pieceOf(entry));
+    if (pieces.length < 2) return toast(t("shelf.combineTwo"), undefined, "warn");
+    combineExtra.value = new Map(pieces.map((entry) => [entry.id, entry]));
+    // A sheet that is open on other captures starts afresh.
+    combining.value = null;
+    await nextTick();
+    combining.value = { ids: pieces.map((entry) => entry.id) };
+  } catch (error) {
+    failed(error, t("history.bulk.combine"));
+  }
+}
 async function confirmCombine(request: CombineRequest): Promise<void> {
   busy.value = true;
   try {
@@ -967,7 +987,7 @@ function menuItems(): MenuItem[] {
 
 // ------------------------------------------------------------------------------- the dialogs
 const sheetEntries = computed(() => (sheet.value?.ids ?? []).map((id) => entryOf(id)).filter((e): e is Entry => !!e));
-const combineEntries = computed(() => (combining.value?.ids ?? []).map((id) => entryOf(id)).filter((e): e is Entry => !!e));
+const combineEntries = computed(() => (combining.value?.ids ?? []).map((id) => entryOf(id) ?? combineExtra.value.get(id)).filter((e): e is Entry => !!e));
 
 async function confirmDelete(options: DeleteOptions): Promise<void> {
   const ids = sheet.value?.ids ?? [];
@@ -1250,6 +1270,7 @@ onMounted(async () => {
   };
   await Promise.all([
     listen(onHistoryChanged(applyChange)),
+    listen(onShelfCombineRequested(() => void combineFromShelf())),
     listen(
       onTranscriptUnread((unread) => {
         const was = speech.value.unread.reading;
@@ -1299,6 +1320,8 @@ onMounted(async () => {
     .then((list) => (hostNames.value = new Map(list.map((p) => [p.id, p.name]))))
     .catch(() => {});
   await reload();
+  // A window that was still loading missed the shelf's event.
+  await combineFromShelf();
 });
 onBeforeUnmount(() => {
   generation++;

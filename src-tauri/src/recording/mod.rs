@@ -1262,6 +1262,8 @@ pub async fn start(app: AppHandle, config: Option<RecordingConfig>) -> CommandRe
     emit_canvas(&app);
     sync_bubble(&app);
     watch(&app);
+    // A window made later is not among those the recording leaves out, so the shelf's is made now.
+    crate::shelf::prepare(&app);
     let own = own_windows(&app);
 
     let recorder = rec.recorder.clone();

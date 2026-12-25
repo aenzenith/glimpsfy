@@ -562,7 +562,7 @@ pub async fn popover_drag_out(
     {
         let (tx, rx) = std::sync::mpsc::channel();
         crate::macos::on_main(&app, move |mtm| {
-            let _ = tx.send(crate::macos::drag_out(&window, &file, &image, (64.0, 44.0), mtm));
+            let _ = tx.send(crate::macos::drag_out(&window, &[file], &[image], (64.0, 44.0), false, mtm));
         });
         rx.recv_timeout(std::time::Duration::from_secs(2))
             .map_err(|_| CommandError::internal("the drag did not start in time"))?
@@ -574,7 +574,7 @@ pub async fn popover_drag_out(
         if !crate::desktop::describe().capabilities.drag_out {
             return Err(CommandError::not_implemented("dragging a capture out on this platform"));
         }
-        crate::desktop::drag_out(&window, &file, &image, (64.0, 44.0)).map_err(CommandError::internal)
+        crate::desktop::drag_out(&window, &[file], &image, (64.0, 44.0)).map_err(CommandError::internal)
     }
 }
 

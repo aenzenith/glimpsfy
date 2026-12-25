@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Settings › Output: where captures go and how they are named and encoded, the apps Send goes to
-// (macOS), window captures (where single windows can be captured), and the history's retention,
+// (macOS), the capture shelf, window captures (where single windows can be captured), and the history's retention,
 // size and clearing.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
@@ -15,7 +15,7 @@ import { history_clear, history_usage, onHistoryChanged, type HistoryUsage } fro
 import { settings_preview_name, type NamePreview, type TemplateProblem } from "../../lib/api/settings";
 import { t, tp } from "../../lib/i18n";
 import { can } from "../../lib/platform";
-import type { HistoryRetention, ImageFormat, RetinaScale, Settings, WindowBackground } from "../../lib/settings";
+import type { HistoryRetention, ImageFormat, RetinaScale, Settings, ShelfSide, WindowBackground } from "../../lib/settings";
 import { update } from "../store";
 import { describeError, formatBytes, formatCount, isNotImplemented, uid } from "../text";
 import FolderRow from "./FolderRow.vue";
@@ -143,6 +143,11 @@ const retinas = computed(() => [
 const backgrounds = computed(() => [
   { value: "transparent" as WindowBackground, label: t("settings.output.transparent") },
   { value: "white" as WindowBackground, label: t("settings.output.white") },
+]);
+const shelfIds = { always: uid("shelf"), side: uid("shelf-side") };
+const shelfSides = computed(() => [
+  { value: "left" as ShelfSide, label: t("settings.output.shelf.left") },
+  { value: "right" as ShelfSide, label: t("settings.output.shelf.right") },
 ]);
 const retentions = computed(() => [
   { value: "off" as HistoryRetention, label: t("settings.output.keepOff") },
@@ -316,6 +321,16 @@ function cancelClear(): void {
   </div>
 
   <SendTargets v-if="can('sendToApp')" :settings="settings" />
+
+  <SectionHead :title="t('settings.output.shelf.head')" :desc="t('settings.output.shelf.desc')" />
+  <div class="g-group">
+    <FormRow :label="t('settings.output.shelf.always')" :for="shelfIds.always" :help="t('settings.output.shelf.alwaysHelp')">
+      <SwitchControl :id="shelfIds.always" :model-value="o.shelfAlways" @update:model-value="(v) => update((s) => (s.output.shelfAlways = v))" />
+    </FormRow>
+    <FormRow :label="t('settings.output.shelf.side')" :label-id="shelfIds.side" :help="t('settings.output.shelf.sideHelp')">
+      <SegmentedControl :labelledby="shelfIds.side" :model-value="o.shelfSide" :options="shelfSides" @update:model-value="(v) => update((s) => (s.output.shelfSide = v))" />
+    </FormRow>
+  </div>
 
   <template v-if="can('windowCapture')">
   <SectionHead :title="t('settings.output.headWindows')" />

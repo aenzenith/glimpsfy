@@ -79,6 +79,8 @@ export type RetinaScale = "keep2x" | "scaleTo1x";
 export type WindowBackground = "transparent" | "white";
 export type HistoryRetention = "off" | "days7" | "days30" | "days90" | "forever";
 
+export type ShelfSide = "left" | "right";
+
 export type Output = Extra & {
   saveFolder: string;
   /** Tokens: {date} {time} {app} {title} (or {window}) {counter} {width} {height} {text}. */
@@ -102,6 +104,12 @@ export type Output = Extra & {
   historyRetention: HistoryRetention;
   /** The retention sweep also moves an expired entry's saved file to the Trash. */
   trashSavedFiles: boolean;
+  /** Opens the capture shelf by itself at the first capture and puts every capture on it. */
+  shelfAlways: boolean;
+  /** The screen edge the shelf stands at; dragging the shelf to the other edge changes it. */
+  shelfSide: ShelfSide;
+  /** The display the shelf was last left on; the core keeps it. */
+  shelfDisplay: number | null;
   /** The apps of Send to app, in the order of the send list, whose digits 1–9 follow it. An entry
    * this version cannot read stays in the list as it is (`Kept` in settings.rs), so the pages read
    * it through `readSendTargets` and change it through `changeSendTargets`. */

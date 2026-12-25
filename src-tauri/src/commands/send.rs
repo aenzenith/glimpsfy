@@ -60,9 +60,19 @@ pub enum SendPhase {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SendSource {
-    Selection { selection: Selection },
-    Entry { entry_id: EntryId },
-    Capture { capture_id: CaptureId },
+    Selection {
+        selection: Selection,
+    },
+    Entry {
+        entry_id: EntryId,
+    },
+    Capture {
+        capture_id: CaptureId,
+    },
+    /// Images on the capture shelf by their ids, all of them when the list is empty.
+    Shelf {
+        ids: Vec<u64>,
+    },
 }
 
 /// What a `Sent` toast carries.

@@ -8,6 +8,7 @@ import type { ErrorCode } from "./core";
 import { call } from "./core";
 import type { EntryId } from "./history";
 import type { SentToast } from "./send";
+import type { ShelfToast } from "./shelf";
 
 export type WindowKind = "editor" | "recorder" | "popover" | "history" | "settings" | "firstrun" | "retake";
 
@@ -36,6 +37,12 @@ export type ToastKind =
   | "agentTimedOut"
   | "agentLocked"
   | "clipboardEmpty"
+  /** The capture shelf was emptied or images were taken off it, its images exist nowhere else, an
+   * image is gone, its images were saved. */
+  | "shelfEmptied"
+  | "shelfTemporary"
+  | "shelfGone"
+  | "shelfSaved"
   /** `settings.json` could not be read at launch, so no setting is saved. */
   | "settingsUnreadable";
 
@@ -87,6 +94,8 @@ export type Toast = {
   swatch?: string | null;
   /** What an agent's toast (`agentSent`, `agentTimedOut`, `agentLocked`) tells. */
   agent?: AgentToast | null;
+  /** What a toast of the capture shelf counts. */
+  shelf?: ShelfToast | null;
 };
 
 export const window_open = (kind: WindowKind) => call<void>("window_open", { kind });

@@ -1282,22 +1282,31 @@ fn open_clipboard() -> bool {
     false
 }
 
-/// Puts the file itself on the clipboard: `CF_HDROP` (a `DROPFILES` header with `fWide`, the
-/// path as UTF-16, two NULs) together with a "Preferred DropEffect" of `DROPEFFECT_COPY`, so
-/// Explorer, mail and chat apps paste a copy and never move the file. arboard's `file_list`
+/// Puts files on the clipboard in their order: `CF_HDROP` (a `DROPFILES` header with `fWide`, each
+/// path as UTF-16 with a NUL, one more NUL) together with a "Preferred DropEffect" of
+/// `DROPEFFECT_COPY`, so Explorer, mail and chat apps paste a copy and never move the file. arboard's `file_list`
 /// writes the drop list without the effect.
-pub fn copy_file(path: &Path) -> Result<(), String> {
-    let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
-    if !absolute.exists() {
-        return Err("the file to copy is missing".into());
+pub fn copy_files(paths: &[std::path::PathBuf]) -> Result<(), String> {
+    let mut names = Vec::new();
+    for path in paths {
+        let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
+        if !absolute.exists() {
+            return Err("the file to copy is missing".into());
+        }
+        names.extend(plain_path(&absolute));
+        names.push(0);
     }
+    if names.is_empty() {
+        return Err("there is no file to copy".into());
+    }
+    names.push(0);
     let header = std::mem::size_of::<DROPFILES>() as u32;
     let mut files = Vec::new();
     // DROPFILES: where the list starts, the drop point (none), not in a non-client area, wide.
     for field in [header, 0, 0, 0, 1] {
         files.extend_from_slice(&field.to_le_bytes());
     }
-    for unit in plain_path(&absolute).into_iter().chain([0, 0]) {
+    for unit in names {
         files.extend_from_slice(&unit.to_le_bytes());
     }
     let effect_name = wide("Preferred DropEffect");
@@ -1528,7 +1537,7 @@ fn set_drag_image(data: &windows::Win32::System::Com::IDataObject, picture: &Pic
 /// The drag on the main thread: OLE for the thread, then [`drag_with_ole`], then OLE released.
 fn drag_now(
     window: HWND,
-    path: &[u16],
+    paths: &[Vec<u16>],
     picture: Option<&Picture>,
     started: &Sender<Result<(), String>>,
 ) -> Result<(), String> {
@@ -1537,7 +1546,7 @@ fn drag_now(
     // SAFETY: the main thread's apartment is single-threaded (wry made it so), which OLE needs;
     // a successful call is paired with `OleUninitialize` below.
     let ole = unsafe { OleInitialize(None) }.is_ok();
-    let result = drag_with_ole(window, path, picture, started);
+    let result = drag_with_ole(window, paths, picture, started);
     if ole {
         // SAFETY: pairs the successful `OleInitialize` above.
         unsafe { OleUninitialize() };
@@ -1545,27 +1554,51 @@ fn drag_now(
     result
 }
 
-/// The shell's own data object for the file (it offers `CF_HDROP` and everything Explorer, mail
-/// and chat apps read), the drag image, then the system's modal drag loop with its default drop
+/// The shell's item ids of files, freed together whichever way the drag ends.
+struct ItemIds(Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST>);
+
+impl Drop for ItemIds {
+    fn drop(&mut self) {
+        for id in self.0.drain(..) {
+            // SAFETY: each list came from `SHParseDisplayName` and is freed once.
+            unsafe { windows::Win32::UI::Shell::ILFree(Some(id)) };
+        }
+    }
+}
+
+/// The shell's own data object for the files, in their order (it offers `CF_HDROP` and everything
+/// Explorer, mail and chat apps read), the drag image, then the system's modal drag loop with its default drop
 /// source, copy only. `started` hears just before the loop begins, which holds the main thread
 /// until the drop.
 fn drag_with_ole(
     window: HWND,
-    path: &[u16],
+    paths: &[Vec<u16>],
     picture: Option<&Picture>,
     started: &Sender<Result<(), String>>,
 ) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Com::{IBindCtx, IDataObject};
     use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY as COPY};
-    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName, SHDoDragDrop};
+    use windows::Win32::UI::Shell::{
+        BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName,
+    };
 
-    // SAFETY: `path` is NUL-terminated and outlives the call.
-    let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None::<&IBindCtx>) }
-        .map_err(|error| error.to_string())?;
-    // SAFETY: asks the item for its data object; the GUID outlives the call.
-    let data: IDataObject =
-        unsafe { item.BindToHandler(None::<&IBindCtx>, &BHID_DataObject) }.map_err(|error| error.to_string())?;
+    let mut ids = ItemIds(Vec::with_capacity(paths.len()));
+    for path in paths {
+        let mut id = null_mut();
+        // SAFETY: `path` is NUL-terminated and outlives the call; `id` receives the list, which
+        // `ItemIds` frees.
+        unsafe { SHParseDisplayName(PCWSTR(path.as_ptr()), None::<&IBindCtx>, &mut id, 0, None) }
+            .map_err(|error| error.to_string())?;
+        ids.0.push(id.cast_const());
+    }
+    // SAFETY: every list is absolute and alive; the array copies what it keeps. One data object
+    // then speaks for all of the files; the GUID outlives the call.
+    let data: IDataObject = unsafe {
+        SHCreateShellItemArrayFromIDLists(&ids.0)
+            .and_then(|items| items.BindToHandler(None::<&IBindCtx>, &BHID_DataObject))
+    }
+    .map_err(|error| error.to_string())?;
     if let Some(picture) = picture {
         set_drag_image(&data, picture);
     }
@@ -1575,17 +1608,26 @@ fn drag_with_ole(
     Ok(())
 }
 
-/// Starts dragging `file` out of `window` as a file Explorer copies, with `image` (fitted into
-/// `size` points at the pointer's screen's scale) under the pointer. The page calls this while
+/// Starts dragging `files` out of `window` as files Explorer copies, in their order, with `image`
+/// (fitted into `size` points at the pointer's screen's scale) under the pointer. The page calls this while
 /// the button is down; it returns once the drag has begun, and the drag itself holds the main
 /// thread until the drop, as every Windows drag does.
-pub fn drag_out(window: &WebviewWindow, file: &Path, image: &Path, size: (f64, f64)) -> Result<(), String> {
-    let file = std::path::absolute(file).map_err(|error| error.to_string())?;
-    if !file.is_file() {
-        return Err("the file to drag is missing".into());
+pub fn drag_out(
+    window: &WebviewWindow,
+    files: &[std::path::PathBuf],
+    image: &Path,
+    size: (f64, f64),
+) -> Result<(), String> {
+    let mut paths = Vec::with_capacity(files.len());
+    for file in files {
+        let file = std::path::absolute(file).map_err(|error| error.to_string())?;
+        if !file.is_file() {
+            return Err("the file to drag is missing".into());
+        }
+        let mut path = plain_path(&file);
+        path.push(0);
+        paths.push(path);
     }
-    let mut path = plain_path(&file);
-    path.push(0);
     let scale = super::screen_area(None).map_or(1.0, |(_, scale)| scale);
     let picture = picture_of(image, (size.0 * scale, size.1 * scale));
     let (started, start) = mpsc::channel();
@@ -1595,7 +1637,7 @@ pub fn drag_out(window: &WebviewWindow, file: &Path, image: &Path, size: (f64, f
             let _ = started.send(Err("the window has no handle".to_string()));
             return;
         };
-        if let Err(error) = drag_now(handle, &path, picture.as_ref(), &started) {
+        if let Err(error) = drag_now(handle, &paths, picture.as_ref(), &started) {
             let _ = started.send(Err(error));
         }
     });

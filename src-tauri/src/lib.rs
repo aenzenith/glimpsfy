@@ -48,6 +48,7 @@ mod scroll;
 mod send;
 mod session;
 mod settings;
+mod shelf;
 mod shortcuts;
 #[cfg(target_os = "macos")]
 mod single_instance;
@@ -157,6 +158,7 @@ pub fn run() {
             popover::setup(&handle);
             windows::prewarm_editor(&handle);
             pins::clear_cache(&handle);
+            shelf::clear_files(&handle);
             permissions::at_launch(&handle);
             // Linux: the portal's state, a word when nothing can be captured, Settings when no
             // tray host shows the icon, and the GlobalShortcuts portal on Wayland.
@@ -212,6 +214,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Glimpsfy")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = &event {
+                shelf::clear_files(app);
+            }
             // Every quit (the menu, Settings, the dev driver) comes through here. A take still
             // running would be cut at its last fragment and miss the history, so it ends first.
             // A restart cannot be held, because Tauri ignores `prevent_exit` for it; the commands

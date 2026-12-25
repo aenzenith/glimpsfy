@@ -300,6 +300,11 @@ pub(crate) fn pointer_scale(app: &AppHandle) -> f64 {
     screen_at(app, None).scale
 }
 
+/// The visible area of the screen that holds `point` (or the pointer), in global top-left points.
+pub(crate) fn work_area(app: &AppHandle, point: Option<(f64, f64)>) -> LogicalRect {
+    screen_at(app, point).visible
+}
+
 /// The visible area and scale of the screen that holds `point` (or the pointer), in global
 /// top-left points.
 fn screen_at(app: &AppHandle, point: Option<(f64, f64)>) -> ScreenArea {
