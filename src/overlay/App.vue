@@ -24,7 +24,7 @@ import ProgressRing from "../components/ProgressRing.vue";
 import SizeLabel from "../components/SizeLabel.vue";
 import SizeMenu from "../components/SizeMenu.vue";
 import SendList from "../components/SendList.vue";
-import LivePinMenu from "./LivePinMenu.vue";
+import LivePinCard from "./LivePinCard.vue";
 import WatchCard from "./WatchCard.vue";
 import OptionsStrip from "../annotate/OptionsStrip.vue";
 import RedactionNotice from "../annotate/RedactionNotice.vue";
@@ -200,6 +200,7 @@ const actions = computed(() =>
     (a) => (a?.id !== "send" || can("sendToApp")) && (a?.id !== "copy-subject" || can("subjectLift")) &&
       (a?.id !== "upload" || uploadsAllowed.value) &&
       (a?.id !== "beautify" || beautifiable.value) &&
+      (a?.id !== "pin-live" || can("livePin")) &&
       (a?.id !== "scroll" || can("scrollCapture")),
   ),
 );
@@ -1055,6 +1056,7 @@ async function act(id: ActionId): Promise<void> {
   if (id === "copy-text") return toggleTextLayer();
   if (id === "copy-subject") return copySubject();
   if (id === "record") return record();
+  if (id === "pin-live") return pinLive();
   if (id === "scroll") return startScroll();
   if (id === "upload") {
     // ⌘U does nothing while the button is hidden.
@@ -1092,7 +1094,7 @@ async function act(id: ActionId): Promise<void> {
 
 // ------------------------------------------------------------------------------- live pin
 
-const liveMenu = ref<InstanceType<typeof LivePinMenu> | null>(null);
+const liveCard = ref<InstanceType<typeof LivePinCard> | null>(null);
 
 /** Pins the selection live (⌥⌘P): the pin follows its window, so drawings stay behind. Without a
  * single window under the selection, or with four live pins, a card offers the frozen pin. */
@@ -1105,7 +1107,7 @@ async function pinLive(): Promise<void> {
     engine.finishText();
     const opened = await pin_open_live({ captureId: f.captureId, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } });
     if (opened === "opened") await capture_close(f.captureId, "pinned");
-    else void liveMenu.value?.show(opened);
+    else void liveCard.value?.show(opened);
   } catch (error) {
     say(errorText(error));
   } finally {
@@ -1113,39 +1115,17 @@ async function pinLive(): Promise<void> {
   }
 }
 
-/** A press this long on the Pin button opens its menu, as its right button does at once. */
-const HOLD_MS = 350;
-let holdTimer = 0;
-let held = false;
-function pinPress(e: MouseEvent, id: ActionId): void {
-  held = false;
-  clearTimeout(holdTimer);
-  if (id !== "pin" || !can("livePin") || e.button !== 0) return;
-  holdTimer = window.setTimeout(() => {
-    held = true;
-    void liveMenu.value?.show("menu");
-  }, HOLD_MS);
-}
-function pinMenu(e: MouseEvent, id: ActionId): void {
-  if (id !== "pin" || !can("livePin")) return;
-  e.preventDefault();
-  clearTimeout(holdTimer);
-  void liveMenu.value?.show("menu");
-}
-/** A click on the action bar, unless it ends the long press that opened the menu. */
 function barClick(id: ActionId): void {
-  clearTimeout(holdTimer);
-  if (held && id === "pin") return void (held = false);
-  liveMenu.value?.close();
+  liveCard.value?.close();
   void act(id);
 }
 function startAgain(): void {
   annotations.clear();
   resetSelection();
 }
-// The menu and the cards belong to the selection they opened for.
+// The cards belong to the selection they opened for.
 watch(sel, () => {
-  liveMenu.value?.close();
+  liveCard.value?.close();
   watchCard.value?.close();
 });
 
@@ -1158,7 +1138,7 @@ const watchCard = ref<InstanceType<typeof WatchCard> | null>(null);
 function openWatch(): void {
   if (!sel.value || busy || mode.value !== "sel" || marking.open.value || !can("areaWatch")) return;
   engine.finishText();
-  liveMenu.value?.close();
+  liveCard.value?.close();
   closeMenu();
   closeSend();
   void watchCard.value?.show();
@@ -1915,7 +1895,7 @@ function onMouseDown(e: MouseEvent): void {
   if (mode.value === "pick") return pickerEl.value?.press(e.shiftKey);
   // A press beside the open size menu only closes it.
   if (menu.value) return closeMenu();
-  if (liveMenu.value?.open) return liveMenu.value.close();
+  if (liveCard.value?.open) return liveCard.value.close();
   if (watchCard.value?.open) return watchCard.value.close();
   // So does a press beside the send list.
   if (sendList.value) return closeSend();
@@ -2204,7 +2184,7 @@ function onKeyDown(e: KeyboardEvent): void {
     beautify.toggle();
     return;
   }
-  if (liveMenu.value?.key(e)) {
+  if (liveCard.value?.key(e)) {
     e.preventDefault();
     return;
   }
@@ -2605,14 +2585,12 @@ onUnmounted(() => {
         @edit="editTargets"
         @permission="openAccessibility"
       />
-      <!-- The Pin button's menu, and why a selection cannot be pinned live. -->
-      <LivePinMenu
+      <!-- Why a selection cannot be pinned live. -->
+      <LivePinCard
         v-if="sel && mode === 'sel'"
-        ref="liveMenu"
+        ref="liveCard"
         :sel="sel"
         :view="view"
-        :bar="actionsEl"
-        @live="pinLive"
         @frozen="act('pin')"
         @again="startAgain"
       />
@@ -2828,9 +2806,6 @@ onUnmounted(() => {
             :aria-expanded="item.id === 'send' ? !!sendList : item.id === 'beautify' ? beautifyShown : undefined"
             :data-state="(item.id === 'send' && sendList) || (item.id === 'beautify' && beautifyShown) ? 'pressed' : undefined"
             :data-on="item.id === 'beautify' && beautify.on.value ? '' : undefined"
-            @mousedown="pinPress($event, item.id)"
-            @mouseleave="pinPress($event, 'close')"
-            @contextmenu="pinMenu($event, item.id)"
             @click="barClick(item.id)"
           >
             <ProgressRing v-if="item.id === 'copy-subject' && subjectSlow" :progress="null" :label="t('editor.subject.working')" :size="18" />

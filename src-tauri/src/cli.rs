@@ -577,6 +577,7 @@ impl Step {
             | Action::CopyText
             | Action::ScrollCapture
             | Action::WatchArea
+            | Action::PinLive
             | Action::MeasureScreen
             | Action::PickColor
             | Action::RecordDisplay
@@ -842,6 +843,7 @@ mod tests {
             Action::CopyText,
             Action::ScrollCapture,
             Action::WatchArea,
+            Action::PinLive,
             Action::MeasureScreen,
             Action::PickColor,
             Action::RecordDisplay,

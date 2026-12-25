@@ -369,6 +369,12 @@ export const pin_edit = () => call<void>("pin_edit");
 export const pin_open_live = (selection: Selection) => call<LiveOpening>("pin_open_live", { selection });
 /** What this live pin shows now; `null` for a frozen pin. */
 export const pin_live = () => call<LivePin | null>("pin_live");
+/** Opens the overlay to choose the part of a window that opens as a new live pin. */
+export const pin_live_select = () => call<void>("pin_live_select");
+/** Whether this frozen pin can go live: its image came from one window, which is still open. */
+export const pin_live_available = () => call<boolean>("pin_live_available");
+/** Turns this frozen pin into a live one in place; `false` when four others run already. */
+export const pin_live_start = () => call<boolean>("pin_live_start");
 /** Pauses this live pin or lets it go on; `false` when four others run already. */
 export const pin_live_pause = (paused: boolean) => call<boolean>("pin_live_pause", { paused });
 /** Brings the pin's window forward; `false` when it is gone. */

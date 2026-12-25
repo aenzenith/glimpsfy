@@ -36,6 +36,8 @@ const INTERVAL: &str = "interval-capture";
 const WATCH_AREA: &str = "watch-area";
 const OPEN_CLIPBOARD: &str = "open-clipboard-in-editor";
 const PIN_CLIPBOARD: &str = "pin-clipboard";
+const PIN_LIVE: &str = "pin-live";
+const OPEN_SHELF: &str = "open-shelf";
 const CANCEL_DELAY: &str = "cancel-delay";
 const DELAY_PREFIX: &str = "delay-";
 const HISTORY: &str = "history";
@@ -216,10 +218,14 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     }
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
 
-    // The clipboard's image, in the editor or on the screen (`clipboard.rs`).
+    // What stays on the screen: live pins, the clipboard's image and the shelf.
+    if crate::pins::live::offered() {
+        items.push(Box::new(item(app, PIN_LIVE, word("live.pin"), keys.pin_live.as_deref())?));
+    }
+    items.push(Box::new(item(app, PIN_CLIPBOARD, word("tray.pinClipboard"), keys.pin_clipboard.as_deref())?));
+    items.push(Box::new(item(app, OPEN_SHELF, word("shelf.expand"), None)?));
     let open_clipboard = word("tray.openClipboard");
     items.push(Box::new(item(app, OPEN_CLIPBOARD, open_clipboard, keys.open_clipboard_in_editor.as_deref())?));
-    items.push(Box::new(item(app, PIN_CLIPBOARD, word("tray.pinClipboard"), keys.pin_clipboard.as_deref())?));
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
 
     // AppIndicator reports no clicks, so Linux has no popover: the recording starts, pauses,
@@ -352,6 +358,20 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                     }
                 });
             }
+        }
+        PIN_LIVE => {
+            // As the captures do, once the menu has faded.
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if let Err(error) = crate::pins::live::choose(&app) {
+                    trace::log(format!("[glimpsfy] live pin from the menu: {error}"));
+                }
+            });
+        }
+        OPEN_SHELF => {
+            let app = app.clone();
+            std::thread::spawn(move || crate::shelf::bring(&app));
         }
         OPEN_CLIPBOARD => crate::clipboard::open_in_editor(app),
         PIN_CLIPBOARD => crate::clipboard::pin(app),

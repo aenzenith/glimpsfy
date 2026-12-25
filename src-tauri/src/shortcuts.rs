@@ -61,10 +61,12 @@ pub enum Action {
     MarkForAgent,
     /// Selects an area and watches it (`session/watch.rs`).
     WatchArea,
+    /// Selects a part of a window and pins it live (`pins/live.rs`).
+    PinLive,
 }
 
 /// Every action, for the command line.
-pub(crate) const ACTIONS: [Action; 23] = [
+pub(crate) const ACTIONS: [Action; 24] = [
     Action::CaptureArea,
     Action::CaptureWindow,
     Action::CaptureDisplay,
@@ -88,6 +90,7 @@ pub(crate) const ACTIONS: [Action; 23] = [
     Action::PinClipboard,
     Action::MarkForAgent,
     Action::WatchArea,
+    Action::PinLive,
 ];
 
 impl Action {
@@ -118,6 +121,7 @@ impl Action {
             Action::PinClipboard => "pin-clipboard",
             Action::MarkForAgent => "mark-for-agent",
             Action::WatchArea => "watch-area",
+            Action::PinLive => "pin-live",
         }
     }
 
@@ -129,6 +133,7 @@ impl Action {
                 Action::OpenHistory | Action::IntervalCapture | Action::OpenClipboardInEditor | Action::PinClipboard
             )
             || (self == Action::WatchArea && session::watch::offered())
+            || (self == Action::PinLive && crate::pins::live::offered())
             || crate::recording::handles(self)
     }
 
@@ -250,6 +255,7 @@ pub(crate) fn run(app: &AppHandle, action: Action, at: Instant) {
             Ok(())
         }
         (Action::WatchArea, None) => session::watch::open(app),
+        (Action::PinLive, None) => crate::pins::live::choose(app),
         (recording, None) if crate::recording::handles(recording) => {
             crate::recording::shortcut(app, recording);
             Ok(())
@@ -271,7 +277,7 @@ pub(crate) fn bound() -> Vec<(String, Action)> {
 }
 
 /// Every action with the keys Settings › Shortcuts gives it.
-fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 23] {
+fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 24] {
     [
         (Action::CaptureArea, &shortcuts.capture_area),
         (Action::CaptureWindow, &shortcuts.capture_window),
@@ -296,6 +302,7 @@ fn assigned(shortcuts: &Shortcuts) -> [(Action, &Option<String>); 23] {
         (Action::PinClipboard, &shortcuts.pin_clipboard),
         (Action::MarkForAgent, &shortcuts.mark_for_agent),
         (Action::WatchArea, &shortcuts.watch_area),
+        (Action::PinLive, &shortcuts.pin_live),
     ]
 }
 

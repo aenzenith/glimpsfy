@@ -704,6 +704,25 @@ pub fn pin_live(window: WebviewWindow) -> CommandResult<Option<LivePin>> {
     pins::live::now(pins::id_of(&window)?)
 }
 
+/// Opens the overlay to choose the part of a window that opens as a new live pin.
+#[tauri::command]
+pub fn pin_live_select(app: AppHandle) -> CommandResult<()> {
+    pins::live::choose(&app)
+}
+
+/// Whether this frozen pin can go live: its image came from one window, and that is still open.
+#[tauri::command]
+pub async fn pin_live_available(app: AppHandle, window: WebviewWindow) -> CommandResult<bool> {
+    pins::live::can_go_live(&app, pins::id_of(&window)?)
+}
+
+/// Turns this frozen pin into a live one of the same part, in place. Answers `false` when four
+/// others run; a toast says so.
+#[tauri::command]
+pub async fn pin_live_start(app: AppHandle, window: WebviewWindow) -> CommandResult<bool> {
+    pins::live::go_live(&app, pins::id_of(&window)?)
+}
+
 /// Pauses this live pin or lets it go on. Answers `false` when it may not go on because four
 /// others run; a toast says so.
 #[tauri::command]

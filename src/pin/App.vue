@@ -15,7 +15,7 @@
 // it shows, and a veil says when that window is minimised, hidden or closed.
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 
 import GIcon from "../components/GIcon.vue";
 import KeyCaps from "../components/KeyCaps.vue";
@@ -37,8 +37,10 @@ import {
   pin_set_frame,
   pin_set_locked,
   pin_live_pause,
+  pin_live_available,
   pin_live_reselect,
   pin_live_source,
+  pin_live_start,
   type PinInfo,
   type PinOptionKey,
 } from "../lib/api/windows";
@@ -57,6 +59,8 @@ const MIN_SIDE = 40;
 const NARROW = 220;
 /** Below this width a live pin's label shrinks to its dot, so its six buttons keep their room. */
 const NARROW_LIVE = 330;
+/** Below this width the button that makes a frozen pin live shows its icon instead of its name. */
+const NARROW_GO_LIVE = 300;
 /** A veil needs this much room for its sentence and its buttons. */
 const VEIL_ROOM = { width: 200, height: 120 };
 const ERROR_MS = 4000;
@@ -120,6 +124,22 @@ const labelTip = computed(() => {
   if (live.label.value === "stale" && !live.veil.value) return t("live.staleTip");
   return live.label.value === "moved" ? t("live.movedTip") : t(`live.state.${live.label.value}`);
 });
+
+/** The frozen pin came from one window that is still open, so Make live is offered. */
+const canGoLive = ref(false);
+async function lookForSource(): Promise<void> {
+  if (!info.value || isLive.value) return;
+  canGoLive.value = await pin_live_available().catch(() => false);
+}
+/** The same part goes on live, in the same place and size. */
+const goLive = () =>
+  attempt(async () => {
+    if (!info.value || isLive.value || !(await pin_live_start())) return;
+    info.value = { ...info.value, live: true };
+    showOpacity.value = false;
+    await nextTick();
+    await live.follow();
+  });
 
 const togglePause = () => attempt(() => pin_live_pause(!live.paused.value));
 const retryLive = () => attempt(() => pin_live_pause(false));
@@ -387,6 +407,10 @@ async function contextMenu(event: MouseEvent): Promise<void> {
         await MenuItem.new({ text: t("live.again"), action: () => void reselect() }),
       );
     }
+    await lookForSource();
+    if (!isLive.value && canGoLive.value) {
+      items.push(await separator(), await MenuItem.new({ text: t("live.goLive"), action: () => void goLive() }));
+    }
     const levels = await Promise.all(
       [100, 90, 75, 50, 25].map((p) =>
         CheckMenuItem.new({ text: percent(p), checked: Math.round(alpha.value * 100) === p, action: () => setAlpha(p / 100) }),
@@ -482,6 +506,7 @@ onMounted(async () => {
     const blob = new Blob([bytes], { type: info.value.imageType === "jpeg" ? "image/jpeg" : "image/png" });
     src.value = URL.createObjectURL(blob);
     if (info.value.live) await live.follow();
+    else await lookForSource();
   } catch (cause) {
     error.value = t("pin.loadFailed");
     console.warn("pin load", cause);
@@ -513,6 +538,7 @@ onUnmounted(() => {
     :data-collapsed="collapsedFrom ? '' : undefined"
     :style="{ inset: `${margin}px`, '--pin-alpha': alpha }"
     @pointerdown="pinDown"
+    @pointerenter="lookForSource"
     @wheel="wheel"
     @contextmenu="contextMenu"
   >
@@ -604,6 +630,14 @@ onUnmounted(() => {
       </div>
       <div v-else class="s-pin-tools" role="toolbar" :aria-label="t('pin.tools')">
         <template v-if="!showOpacity">
+          <template v-if="canGoLive">
+            <TipWrap v-if="imageWidth < NARROW_GO_LIVE" :tip="t('live.goLive')" side="below">
+              <button type="button" class="g-btn" data-size="small" :aria-label="t('live.goLive')" @click="goLive">
+                <GIcon name="pin-live" :size="16" />
+              </button>
+            </TipWrap>
+            <button v-else type="button" class="g-button s-pin-go-live" data-variant="primary" @click="goLive">{{ t("live.goLive") }}</button>
+          </template>
           <TipWrap :tip="t('pin.copy')" :caps="['⌘', 'C']" side="below">
             <button type="button" class="g-btn" data-size="small" :aria-label="t('pin.copy')" @click="copy">
               <GIcon name="copy" :size="16" />
@@ -781,6 +815,7 @@ onUnmounted(() => {
 .s-pin :is(.s-pin-close, .s-pin-tools) .g-btn:not([aria-pressed="true"]):active { background: rgba(255, 255, 255, 0.26); }
 /* a light shadow keeps the white icons apart from a bright image under the band's thin end */
 .s-pin :is(.s-pin-close, .s-pin-tools) .g-btn:not([aria-pressed="true"]) > g-icon { filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55)); }
+.s-pin-go-live { margin-right: 4px; }
 .s-pin-tools > .g-slider { margin: 0 6px 0 4px; }
 /* The live picture: the canvas covers what is left of the area in the window, on a dark ground
    where a smaller window left nothing. */

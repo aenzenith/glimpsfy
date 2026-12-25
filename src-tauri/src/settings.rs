@@ -392,8 +392,11 @@ pub struct Shortcuts {
     /// Marks an area for an agent; macOS only. No default, since marking is mostly asked for by
     /// the agent. It comes after them in `known_mut`.
     pub mark_for_agent: Option<String>,
-    /// Selects an area and watches it. It has no default, and comes last in `known_mut`.
+    /// Selects an area and watches it. It has no default.
     pub watch_area: Option<String>,
+    /// Selects a part of a window and pins it live. It has no default, and comes last in
+    /// `known_mut`.
+    pub pin_live: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -429,6 +432,7 @@ impl Default for Shortcuts {
             pin_clipboard: None,
             mark_for_agent: None,
             watch_area: None,
+            pin_live: None,
             extra: Map::new(),
         }
     }
@@ -457,9 +461,10 @@ impl Shortcuts {
 
     /// The known actions by their names in the file, in the order of the shortcut table and then
     /// the actions added since (the ruler, the colour picker, drawing, the spotlight, the
-    /// interval capture, the scrolling capture, the clipboard's two, marking and the area watch), so a newer action's default never takes the keys an older file gave another row. On a clash that no earlier
-    /// holder decides, the earlier row keeps the key.
-    fn known_mut(&mut self) -> [(&'static str, &mut Option<String>); 23] {
+    /// interval capture, the scrolling capture, the clipboard's two, marking, the area
+    /// watch and the live pin), so a newer action's default never takes the keys an older file
+    /// gave another row. On a clash that no earlier holder decides, the earlier row keeps the key.
+    fn known_mut(&mut self) -> [(&'static str, &mut Option<String>); 24] {
         [
             ("captureArea", &mut self.capture_area),
             ("captureWindow", &mut self.capture_window),
@@ -484,6 +489,7 @@ impl Shortcuts {
             ("pinClipboard", &mut self.pin_clipboard),
             ("markForAgent", &mut self.mark_for_agent),
             ("watchArea", &mut self.watch_area),
+            ("pinLive", &mut self.pin_live),
         ]
     }
 

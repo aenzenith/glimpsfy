@@ -87,6 +87,8 @@ export type Shortcuts = Extra & {
   pinClipboard: string | null;
   /** Selects an area and watches it; no default. */
   watchArea: string | null;
+  /** Selects a part of a window and pins it live; no default. */
+  pinLive: string | null;
 };
 
 export type ImageFormat = "png" | "jpeg" | "webp";

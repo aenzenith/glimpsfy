@@ -102,7 +102,9 @@ import {
   popover_hide,
   window_open,
   type WindowKind,
+  pin_live_select,
 } from "../lib/api/windows";
+import { shelf_open } from "../lib/api/shelf";
 import { DISPLAYS_CHANGED, PERMISSIONS_CHANGED, SETTINGS_CHANGED } from "../lib/events";
 import { language, t, tp, type Key } from "../lib/i18n";
 import { capsOf, capsText, chord, type ShortcutAction } from "../lib/keys";
@@ -137,13 +139,13 @@ const ROWS: Row[] = (
 /** The More cell's place in the strip, after the modes: the line names it as it names a mode. */
 const MORE = ROWS.length;
 
-/** The More menu's items: a capture mode, the interval form, or the clipboard's image in the
- * editor or on a pin. `sep` draws a line before the item. */
+/** The More menu's items: a capture mode, the interval form, a live pin, the shelf, or the
+ * clipboard's image in the editor or on a pin. `sep` draws a line before the item. */
 type Other = {
-  id: Exclude<CaptureMode, "area" | "window" | "display" | "repeatLastArea" | "areaDelayed"> | "interval" | "watch" | "clipboardEdit" | "clipboardPin";
+  id: Exclude<CaptureMode, "area" | "window" | "display" | "repeatLastArea" | "areaDelayed"> | "interval" | "watch" | "pinLive" | "shelf" | "clipboardEdit" | "clipboardPin";
   icon: string;
   label: Key;
-  shortcut: ShortcutAction;
+  shortcut?: ShortcutAction;
   sep?: true;
 };
 const OTHERS: Other[] = [
@@ -155,8 +157,10 @@ const OTHERS: Other[] = [
   { id: "mark", icon: "step", label: "popover.capture.mark", shortcut: "markForAgent" },
   { id: "interval", icon: "grid", label: "popover.interval.open", shortcut: "intervalCapture" },
   { id: "watch", icon: "eye", label: "watch.open", shortcut: "watchArea" },
-  { id: "clipboardEdit", icon: "clipboard", label: "popover.clipboard.edit", shortcut: "openClipboardInEditor", sep: true },
+  { id: "pinLive", icon: "pin-live", label: "live.pin", shortcut: "pinLive", sep: true },
   { id: "clipboardPin", icon: "pin", label: "popover.clipboard.pin", shortcut: "pinClipboard" },
+  { id: "shelf", icon: "copy", label: "shelf.expand" },
+  { id: "clipboardEdit", icon: "clipboard", label: "popover.clipboard.edit", shortcut: "openClipboardInEditor" },
 ];
 
 const DELAYS = [0, 3, 5, 10] as const;
@@ -225,9 +229,9 @@ const moreOpen = ref(false);
 const moreToggle = ref<HTMLElement | null>(null);
 const displayCount = ref(1);
 const others = computed(() =>
-  OTHERS.filter((o) => (o.id !== "scrollCapture" || can("scrollCapture")) && (o.id !== "mark" || can("agents")) && (o.id !== "watch" || can("areaWatch")) && (o.id !== "allDisplays" || displayCount.value > 1)),
+  OTHERS.filter((o) => (o.id !== "pinLive" || can("livePin")) && (o.id !== "scrollCapture" || can("scrollCapture")) && (o.id !== "mark" || can("agents")) && (o.id !== "watch" || can("areaWatch")) && (o.id !== "allDisplays" || displayCount.value > 1)),
 );
-const otherKeys = (o: Other) => capsText(shortcuts.value?.[o.shortcut]);
+const otherKeys = (o: Other) => (o.shortcut ? capsText(shortcuts.value?.[o.shortcut]) : "");
 
 const delayOpen = ref(false);
 const delayName = (seconds: number) => (seconds === 0 ? t("popover.delay.off") : t("popover.delay.seconds", { n: seconds }));
@@ -519,6 +523,12 @@ async function runOther(other: Other): Promise<void> {
       openIntervalForm();
     } else if (id === "watch") {
       await capture_watch_open();
+      hide();
+    } else if (id === "pinLive") {
+      await pin_live_select();
+      hide();
+    } else if (id === "shelf") {
+      await shelf_open();
       hide();
     } else if (id === "clipboardEdit" || id === "clipboardPin") {
       const opened = id === "clipboardEdit" ? await editor_open_clipboard() : await pin_open_clipboard();

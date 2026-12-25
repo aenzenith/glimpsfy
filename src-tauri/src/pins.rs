@@ -105,6 +105,8 @@ struct Pin {
     file: PathBuf,
     locked: bool,
     live: Option<live::LivePart>,
+    /// What the pin follows when it goes live; `None` when its image is not a part of one window.
+    origin: Option<live::Origin>,
 }
 
 /// The open pins by id.
@@ -145,6 +147,11 @@ pub async fn open(app: &AppHandle, source: PinSource) -> CommandResult<PinInfo> 
         PinSource::History { entry_id } => Some(entry_id.clone()),
         _ => None,
     };
+    // Read before the capture closes. A pin with drawings has none: going live would drop them.
+    let origin = match &source {
+        PinSource::Capture { selection } if live::offered() => live::origin(app, selection)?,
+        _ => None,
+    };
     let (bytes, name, anchor, scale) = match source {
         PinSource::Capture { selection } => capture_image(app, &selection)?,
         PinSource::History { entry_id } => {
@@ -172,7 +179,11 @@ pub async fn open(app: &AppHandle, source: PinSource) -> CommandResult<PinInfo> 
             (bytes, name, anchor, 0.0)
         }
     };
-    open_bytes(app, bytes, name, anchor, scale, entry_id)
+    let info = open_bytes(app, bytes, name, anchor, scale, entry_id)?;
+    if let Some(pin) = pins().get_mut(&info.id) {
+        pin.origin = origin;
+    }
+    Ok(info)
 }
 
 /// Opens a pin of `bytes`, a PNG or a JPEG, under `name`: at `anchor` when the image was captured
@@ -240,7 +251,7 @@ fn open_image(
             return Err(error);
         }
     };
-    pins().insert(id, Pin { info: info.clone(), file, locked: false, live });
+    pins().insert(id, Pin { info: info.clone(), file, locked: false, live, origin: None });
 
     if let Err(error) = build(app, &info) {
         forget(app, id);

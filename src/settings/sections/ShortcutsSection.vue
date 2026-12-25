@@ -45,7 +45,9 @@ const offered = (action: ShortcutAction) =>
           ? can("agents")
           : action === "watchArea"
             ? can("areaWatch")
-            : true;
+            : action === "pinLive"
+              ? can("livePin")
+              : true;
 const groups = computed(() => SHORTCUT_GROUPS.map((g) => ({ group: g.group, actions: g.actions.filter(offered) })));
 /** The desktop hands no global shortcuts to apps, so the rows show commands instead of recorders. */
 const commandsOnly = !can("globalShortcuts");

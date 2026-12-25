@@ -31,6 +31,7 @@ export type ActionId =
   | "copy-text"
   | "copy-subject"
   | "pin"
+  | "pin-live"
   | "scroll"
   | "record"
   | "close";
@@ -77,6 +78,8 @@ export const ACTIONS: (Action | null)[] = [
   // macOS 14 only (`subjectLift`); the page leaves it out elsewhere.
   { id: "copy-subject", icon: "subject", label: "action.copySubject", key: "⌥⌘B" },
   { id: "pin", icon: "pin", label: "action.pin", key: "⌘P" },
+  // Where a window can be followed (`livePin`); the page leaves it out elsewhere.
+  { id: "pin-live", icon: "pin-live", label: "live.pin", key: "⌥⌘P" },
   // macOS only (`scrollCapture`); the page leaves it out elsewhere. App.vue catches ⌘↓ before
   // the arrows move the selection.
   { id: "scroll", icon: "chevron-up-down", label: "action.scrollCapture", key: "⌘↓" },
@@ -96,6 +99,7 @@ export const WORKING_ACTIONS: ActionId[] = [
   "copy-text",
   "copy-subject",
   "pin",
+  "pin-live",
   "scroll",
   "record",
   "close",

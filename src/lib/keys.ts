@@ -59,6 +59,7 @@ export const SHORTCUT_GROUPS = [
       "pickColor",
       "intervalCapture",
       "watchArea",
+      "pinLive",
       "scrollCapture",
       "markForAgent",
     ],

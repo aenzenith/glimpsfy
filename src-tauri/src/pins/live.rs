@@ -62,6 +62,14 @@ pub struct LivePin {
     pub app: String,
 }
 
+/// The window and the part of it that a pin's image was captured from: all a pin needs to go live.
+#[derive(Clone, Debug)]
+pub(super) struct Origin {
+    source: LiveSource,
+    title: Option<String>,
+    app: String,
+}
+
 /// The live half of a pin.
 pub(super) struct LivePart {
     view: LiveView,
@@ -95,13 +103,28 @@ fn full(except: Option<u64>) -> bool {
     running.count() >= LIMIT
 }
 
-/// Opens a live pin of `selection` in place. After a reselection it takes the old pin's place.
-pub fn open(app: &AppHandle, selection: &Selection) -> CommandResult<LiveOpening> {
-    if !crate::commands::windows::app_platform().capabilities.live_pin {
+/// Whether this platform can follow a window.
+pub fn offered() -> bool {
+    crate::commands::windows::app_platform().capabilities.live_pin
+}
+
+/// Opens the overlay to choose the part of a window that opens as a new live pin.
+pub fn choose(app: &AppHandle) -> CommandResult<()> {
+    if !offered() {
         return Err(CommandError::not_implemented("live pins on this platform"));
     }
-    let state = app.state::<AppState>();
+    // An open capture stays as it is, and what it selects is not for a live pin.
+    if session::delay::is_running() || session::busy(app) {
+        return Ok(());
+    }
+    crate::recording::present::end_drawing(app);
+    session::start_for_new_live_pin(app)
+}
+
+/// Where `selection` of an open capture came from; `None` when it does not lie in one window.
+pub(super) fn origin(app: &AppHandle, selection: &Selection) -> CommandResult<Option<Origin>> {
     let id = selection.capture_id;
+    let state = app.state::<AppState>();
     let session = state.sessions.get(id).ok_or_else(|| CommandError::not_found(format!("capture #{}", id.0)))?;
     let display = session
         .display(selection.display_id)
@@ -110,35 +133,89 @@ pub fn open(app: &AppHandle, selection: &Selection) -> CommandResult<LiveOpening
         .frame;
     let r = selection.rect;
     let area = LogicalRect::new(display.x + r.x, display.y + r.y, r.width, r.height);
-    let Some((window, part)) = retake::holding(&session.all_windows, area) else {
+    Ok(retake::holding(&session.all_windows, area).map(|(window, part)| Origin {
+        source: LiveSource { window: window.id, part, size: window.bounds.size() },
+        title: window.title.clone(),
+        app: window.app_name.clone(),
+    }))
+}
+
+/// Starts the live half of `pin`.
+fn follow(app: &AppHandle, pin: u64, origin: Origin) -> CommandResult<LivePart> {
+    let Origin { source, title, app: app_name } = origin;
+    let (window, part, token) = (source.window, source.part, session::token());
+    let (to, sent_token, sent_app) = (app.clone(), token.clone(), app_name.clone());
+    let around = std::sync::Arc::new(System::new(app, Rate::LivePins));
+    let view = LiveView::start(app.state::<AppState>().backend.clone(), around, source, move |shot| {
+        let payload = describe(pin, &sent_token, &sent_app, part, shot);
+        let _ = to.emit_to(EventTarget::webview_window(label(pin)), CHANGED, payload);
+    })?;
+    Ok(LivePart { view, window, title, app: app_name, part, token })
+}
+
+/// Opens a live pin of `selection` in place. After a reselection it takes the old pin's place.
+pub fn open(app: &AppHandle, selection: &Selection) -> CommandResult<LiveOpening> {
+    if !offered() {
+        return Err(CommandError::not_implemented("live pins on this platform"));
+    }
+    let Some(origin) = origin(app, selection)? else {
         return Ok(LiveOpening::ManyWindows);
     };
-    let replaced = session.live_pin;
+    let replaced = app.state::<AppState>().sessions.get(selection.capture_id).and_then(|session| session.live_pin);
     let _one = starting();
     if full(replaced) {
         return Ok(LiveOpening::Limit);
     }
 
     let (bytes, name, anchor, scale) = super::capture_image(app, selection)?;
-    let source = LiveSource { window: window.id, part, size: window.bounds.size() };
-    let (title, app_name) = (window.title.clone(), window.app_name.clone());
-    let backend = state.backend.clone();
-    let start = |pin: u64| {
-        let token = session::token();
-        let (to, sent_token, sent_app) = (app.clone(), token.clone(), app_name.clone());
-        let around = std::sync::Arc::new(System::new(app, Rate::LivePins));
-        let view = LiveView::start(backend, around, source, move |shot| {
-            let payload = describe(pin, &sent_token, &sent_app, part, shot);
-            let _ = to.emit_to(EventTarget::webview_window(label(pin)), CHANGED, payload);
-        })?;
-        Ok(LivePart { view, window: source.window, title, app: app_name.clone(), part, token })
-    };
-    super::open_image(app, bytes, name, anchor, scale, None, Some(start))?;
+    super::open_image(app, bytes, name, anchor, scale, None, Some(|pin| follow(app, pin, origin)))?;
     if let Some(old) = replaced {
         super::close(app, old);
     }
     tell_indicator(app);
     Ok(LiveOpening::Opened)
+}
+
+/// Whether the frozen pin can go live: its image came from one window, which is still open.
+pub fn can_go_live(app: &AppHandle, id: u64) -> CommandResult<bool> {
+    let window = {
+        let pins = pins();
+        let pin = pins.get(&id).ok_or_else(|| CommandError::not_found(format!("pin #{id}")))?;
+        match &pin.origin {
+            Some(origin) if pin.live.is_none() => origin.source.window,
+            _ => return Ok(false),
+        }
+    };
+    Ok(app.state::<AppState>().backend.window_presence(window)?.is_some())
+}
+
+/// Turns a frozen pin into a live one of the same part, in place. `false` when the limit keeps it
+/// frozen.
+pub fn go_live(app: &AppHandle, id: u64) -> CommandResult<bool> {
+    let _one = starting();
+    let origin = {
+        let pins = pins();
+        let pin = pins.get(&id).ok_or_else(|| CommandError::not_found(format!("pin #{id}")))?;
+        if pin.live.is_some() {
+            return Ok(true);
+        }
+        pin.origin.clone().ok_or_else(|| CommandError::not_found("the window this pin was captured from"))?
+    };
+    if full(None) {
+        windows::toast(app, None, Toast::new(ToastKind::LivePinLimit));
+        return Ok(false);
+    }
+    let part = follow(app, id, origin)?;
+    match pins().get_mut(&id) {
+        Some(pin) => {
+            pin.live = Some(part);
+            pin.info.live = true;
+        }
+        // The pin was closed meanwhile, and the view ends with `part`.
+        None => return Ok(false),
+    }
+    tell_indicator(app);
+    Ok(true)
 }
 
 fn describe(pin: u64, token: &str, app: &str, part: LogicalRect, shot: &LiveShot) -> LivePin {
