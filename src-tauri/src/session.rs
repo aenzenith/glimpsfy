@@ -73,6 +73,9 @@ pub struct Sessions {
     last_area: Mutex<Option<LastArea>>,
     /// What stays of the last closed capture, for an image delivered after it closed.
     recent: Mutex<Option<Recent>>,
+    /// Grows with every change of the displays. A capture being taken has no session yet, so its
+    /// worker compares this when it publishes one.
+    layout: AtomicU64,
 }
 
 impl Sessions {
@@ -417,20 +420,22 @@ pub fn start_from_menu(app: &AppHandle, mode: CaptureMode) {
 /// Runs `mode` now, without a delay.
 pub fn start_now(app: &AppHandle, mode: CaptureMode, at: Instant) -> CommandResult<()> {
     match mode {
-        CaptureMode::Area | CaptureMode::AreaDelayed => start_overlay(app, CaptureMode::Area, at, false, None),
+        CaptureMode::Area | CaptureMode::AreaDelayed => {
+            start_overlay(app, CaptureMode::Area, at, false, Purpose::User).map(drop)
+        }
         CaptureMode::Window
         | CaptureMode::CopyText
         | CaptureMode::Ruler
         | CaptureMode::PickColor
         | CaptureMode::ScrollCapture
-        | CaptureMode::Mark => start_overlay(app, mode, at, false, None),
+        | CaptureMode::Mark => start_overlay(app, mode, at, false, Purpose::User).map(drop),
         CaptureMode::Display => start_direct(app, Direct::Display, at),
         CaptureMode::AllDisplays => start_direct(app, Direct::AllDisplays, at),
         CaptureMode::RepeatLastArea => {
             let last = *app.state::<AppState>().sessions.last_area.lock().unwrap_or_else(|p| p.into_inner());
             match last {
                 Some(area) => start_direct(app, Direct::Repeat(area), at),
-                None => start_overlay(app, CaptureMode::Area, at, false, None),
+                None => start_overlay(app, CaptureMode::Area, at, false, Purpose::User).map(drop),
             }
         }
     }
@@ -438,12 +443,34 @@ pub fn start_now(app: &AppHandle, mode: CaptureMode, at: Instant) -> CommandResu
 
 /// The area capture of the measurement loop and the old entry point.
 pub fn start_area(app: &AppHandle, at: Instant, auto: bool) -> CommandResult<()> {
-    start_overlay(app, CaptureMode::Area, at, auto, None)
+    start_overlay(app, CaptureMode::Area, at, auto, Purpose::User).map(drop)
 }
 
 /// The area capture whose selection starts an interval series with `plan`.
 pub(crate) fn start_area_series(app: &AppHandle, plan: settings::IntervalPlan, at: Instant) -> CommandResult<()> {
-    start_overlay(app, CaptureMode::Area, at, false, Some(plan))
+    start_overlay(app, CaptureMode::Area, at, false, Purpose::Series(plan)).map(drop)
+}
+
+/// The capture whose selection or marks an agent's `request` waits for. `false` when another
+/// capture is open or being taken, which is the user's own and stays so.
+pub(crate) fn start_for_agent(app: &AppHandle, mode: CaptureMode, request: u64) -> CommandResult<bool> {
+    start_overlay(app, mode, Instant::now(), false, Purpose::Agent(request))
+}
+
+/// The area capture that chooses the part of live pin `pin` again.
+pub(crate) fn start_for_live_pin(app: &AppHandle, pin: u64) -> CommandResult<()> {
+    start_overlay(app, CaptureMode::Area, Instant::now(), false, Purpose::LivePin(pin)).map(drop)
+}
+
+/// What the selection of an overlay capture is for. It travels with the start that won the claim:
+/// kept aside, it went to whichever capture was being taken at that moment, so a selection the
+/// user made for themselves could go to an agent.
+#[derive(Clone, Copy)]
+enum Purpose {
+    User,
+    Series(settings::IntervalPlan),
+    Agent(u64),
+    LivePin(u64),
 }
 
 /// Whether a capture is open or being taken, closing an open one that is stuck.
@@ -481,12 +508,15 @@ fn claim(app: &AppHandle) -> Option<u64> {
     Some(generation)
 }
 
-fn release(app: &AppHandle, generation: u64) {
+/// Gives the claim back; `false` when a later capture has taken it over (`START_STUCK_AFTER`).
+fn release(app: &AppHandle, generation: u64) -> bool {
     let state = app.state::<AppState>();
     let mut starting = state.sessions.starting.lock().unwrap_or_else(|p| p.into_inner());
-    if starting.is_some_and(|(g, _)| g == generation) {
+    let ours = starting.is_some_and(|(g, _)| g == generation);
+    if ours {
         *starting = None;
     }
+    ours
 }
 
 fn is_claimed(app: &AppHandle, generation: u64) -> bool {
@@ -504,15 +534,10 @@ fn permitted(app: &AppHandle, synthetic: bool) -> CommandResult<()> {
     Err(CommandError::new(ErrorCode::PermissionDenied, "screen recording permission is missing"))
 }
 
-fn start_overlay(
-    app: &AppHandle,
-    mode: CaptureMode,
-    at: Instant,
-    auto: bool,
-    interval: Option<settings::IntervalPlan>,
-) -> CommandResult<()> {
+/// Takes the frames and opens the overlay; `false` when another capture is open or being taken.
+fn start_overlay(app: &AppHandle, mode: CaptureMode, at: Instant, auto: bool, purpose: Purpose) -> CommandResult<bool> {
     let Some(generation) = claim(app) else {
-        return Ok(());
+        return Ok(false);
     };
     let synthetic = dev::options().synthetic;
     if let Err(error) = permitted(app, synthetic) {
@@ -523,10 +548,19 @@ fn start_overlay(
     windows::prewarm_overlays(app);
     let app = app.clone();
     let spawned = thread::Builder::new().name("glimpsfy-capture".into()).spawn(move || {
-        let result = capture_frozen(&app, mode, at, synthetic, auto, interval);
+        let layout = || app.state::<AppState>().sessions.layout.load(Ordering::SeqCst);
+        let before = layout();
+        let result = capture_frozen(&app, mode, at, synthetic, auto, purpose);
         if is_claimed(&app, generation) {
             match result {
-                Ok(session) => publish(&app, session),
+                Ok(session) => {
+                    publish(&app, session);
+                    if layout() != before {
+                        // The displays changed while the frames were taken, when there was no
+                        // capture to compare them with.
+                        displays_differ(&app);
+                    }
+                }
                 Err(error) => {
                     windows::hide_overlays(&app);
                     capture_failed(&app, error);
@@ -538,7 +572,7 @@ fn start_overlay(
     if let Err(error) = spawned {
         return Err(CommandError::internal(error.to_string()));
     }
-    Ok(())
+    Ok(true)
 }
 
 fn capture_failed(app: &AppHandle, error: CaptureError) {
@@ -556,7 +590,7 @@ fn capture_frozen(
     at: Instant,
     synthetic: bool,
     auto: bool,
-    interval: Option<settings::IntervalPlan>,
+    purpose: Purpose,
 ) -> Result<CaptureSession, CaptureError> {
     let state = app.state::<AppState>();
     let settings = state.settings.get();
@@ -600,12 +634,14 @@ fn capture_frozen(
     let pointer = pointer();
     let pointer_display = displays.iter().find(|d| d.frame.contains(pointer)).map(|d| d.id);
     let front = front_window(&all_windows);
-    let agent = if matches!(mode, CaptureMode::Area | CaptureMode::Mark) && interval.is_none() {
-        crate::agents::take_pick(mode)
-    } else {
-        None
+    // What it was for may be gone by now: the agent gave up waiting, or the pin was closed. It is
+    // an ordinary capture then.
+    let (interval, agent, live_pin) = match purpose {
+        Purpose::User => (None, None, None),
+        Purpose::Series(plan) => (Some(plan), None, None),
+        Purpose::Agent(request) => (None, Some(request).filter(|r| crate::agents::is_picking(app, *r)), None),
+        Purpose::LivePin(pin) => (None, None, Some(pin).filter(|p| crate::pins::live::is_open(*p))),
     };
-    let live_pin = crate::pins::live::take_reselect().filter(|_| mode == CaptureMode::Area && agent.is_none());
 
     let entries = frames
         .into_iter()
@@ -794,7 +830,11 @@ fn start_direct(app: &AppHandle, kind: Direct, at: Instant) -> CommandResult<()>
     let app = app.clone();
     let spawned = thread::Builder::new().name("glimpsfy-capture".into()).spawn(move || {
         let result = capture_direct(&app, kind, synthetic, at);
-        release(&app, generation);
+        if !release(&app, generation) {
+            // A newer capture may have been copied already, and this one would replace it.
+            trace::log(format!("[glimpsfy] {:?} capture dropped: a newer one took its place", kind.mode()));
+            return;
+        }
         match result {
             Ok(Some(images)) => {
                 trace::log(format!(
@@ -810,7 +850,7 @@ fn start_direct(app: &AppHandle, kind: Direct, at: Instant) -> CommandResult<()>
             }
             Ok(None) => {
                 trace::log("[glimpsfy] the last area's display is gone or resized; an area capture starts instead");
-                if let Err(error) = start_overlay(&app, CaptureMode::Area, at, false, None) {
+                if let Err(error) = start_overlay(&app, CaptureMode::Area, at, false, Purpose::User) {
                     windows::toast_failure(&app, None, &error);
                 }
             }
@@ -1219,6 +1259,11 @@ pub fn reshow(app: &AppHandle, id: CaptureId) {
 /// other display is unchanged, the capture goes on without the removed ones; any other change
 /// (a display moved, rescaled or added) closes it, since its frames no longer match the screens.
 pub fn displays_changed(app: &AppHandle) {
+    app.state::<AppState>().sessions.layout.fetch_add(1, Ordering::SeqCst);
+    displays_differ(app);
+}
+
+fn displays_differ(app: &AppHandle) {
     let state = app.state::<AppState>();
     let Some(current) = state.sessions.current() else {
         return;
@@ -1262,7 +1307,10 @@ pub fn displays_changed(app: &AppHandle) {
         entry.removed.store(true, Ordering::SeqCst);
         trace::log(format!("[glimpsfy] capture #{}: display {} was removed", current.id.0, entry.display.id.0));
     }
-    if !current.displays.iter().any(|d| d.live()) {
+    // A scrolling capture hid the overlays of the other displays, so without its own display no
+    // window is left to finish or cancel it, and it would block every later capture.
+    let scrolled = gone.iter().any(|entry| crate::scroll::is_on(current.id, entry.display.id));
+    if scrolled || !current.displays.iter().any(|d| d.live()) {
         close(app, current.id, CloseReason::Cancelled);
     }
 }

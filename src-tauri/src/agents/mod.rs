@@ -107,9 +107,8 @@ pub struct Agents {
     ticking: AtomicBool,
 }
 
-/// The request a selection opening now belongs to and the mode it opens in; the capture takes it
-/// (`take_pick`).
-static PICK: Mutex<Option<(RequestId, CaptureMode)>> = Mutex::new(None);
+/// What an agent reads when its selection did not open.
+const COULD_NOT_OPEN: &str = "the selection could not open; another capture may be open";
 
 fn agents(app: &AppHandle) -> tauri::State<'_, Agents> {
     app.state::<Agents>()
@@ -542,10 +541,9 @@ fn command_line_request(
 
 // -------------------------------------------------------------------------- the user's selection
 
-/// The request a capture that is opening now in `mode` selects for; the capture takes it once. One
-/// of another mode is the user's own, started while the request's could not open.
-pub fn take_pick(mode: CaptureMode) -> Option<RequestId> {
-    PICK.lock().unwrap_or_else(|p| p.into_inner()).take_if(|(_, wanted)| *wanted == mode).map(|(request, _)| request)
+/// Whether `request` still waits for the user's selection.
+pub fn is_picking(app: &AppHandle, request: RequestId) -> bool {
+    agents(app).locked().picking.as_ref().is_some_and(|picking| picking.request == request)
 }
 
 /// Opens the selection an allowed request asks the user for and waits for it. A request to mark
@@ -565,18 +563,17 @@ fn select(app: &AppHandle, request: RequestId, connection: u64, ask: &Ask) -> Re
     }
     arm(app, !agents(app).gate.view().queue.is_empty(), true);
     let mode = if ask.is_marking() { CaptureMode::Mark } else { CaptureMode::Area };
-    *PICK.lock().unwrap_or_else(|p| p.into_inner()) = Some((request, mode));
     // The screen may have locked between the user's Allow and here.
     let opened = if agents(app).gate.is_locked() {
         Err(ToolError::ScreenLocked)
     } else {
-        crate::session::start_now(app, mode, Instant::now()).map_err(|error| ToolError::Failed(error.message))
+        crate::session::start_for_agent(app, mode, request).map_err(|error| ToolError::Failed(error.message))
     };
     let outcome = match opened {
         Err(error) => Err(error),
-        Ok(()) => wait_for_selection(app, request, &result),
+        Ok(false) => Err(ToolError::Failed(COULD_NOT_OPEN.into())),
+        Ok(true) => wait_for_selection(app, request, &result),
     };
-    *PICK.lock().unwrap_or_else(|p| p.into_inner()) = None;
     agents(app).locked().picking = None;
     marking::drop_unopened(app, request);
     changed(app);
@@ -593,21 +590,21 @@ fn wait_for_selection(
     result: &mpsc::Receiver<Result<Vec<Content>, ToolError>>,
 ) -> Result<Vec<Content>, ToolError> {
     let started = Instant::now();
+    let mut opened = false;
     loop {
         match result.recv_timeout(Duration::from_millis(250)) {
             Ok(outcome) => return outcome,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ToolError::UserDenied),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        let opened = PICK.lock().unwrap_or_else(|p| p.into_inner()).is_none();
         let open = app.state::<AppState>().sessions.current().is_some_and(|s| s.agent == Some(request));
-        if !opened && started.elapsed() > PICK_OPENS_WITHIN {
-            return Err(ToolError::Failed("the selection could not open; another capture may be open".into()));
-        }
-        if opened && !open && !marking::is_sending(app, request) && started.elapsed() > PICK_OPENS_WITHIN {
-            // The capture closed without telling (it failed): nothing was selected. Marks sent since
-            // the wait above are here by now, as `marking::deliver` answers before it lets go.
-            return result.try_recv().unwrap_or(Err(ToolError::UserDenied));
+        opened |= open;
+        if !open && !marking::is_sending(app, request) && started.elapsed() > PICK_OPENS_WITHIN {
+            // The capture closed without telling, or it failed before it opened: nothing was
+            // selected. Marks sent since the wait above are here by now, as `marking::deliver`
+            // answers before it lets go.
+            let nothing = if opened { ToolError::UserDenied } else { ToolError::Failed(COULD_NOT_OPEN.into()) };
+            return result.try_recv().unwrap_or(Err(nothing));
         }
         if started.elapsed() > PICK_LASTS {
             // Only the call ends: closing the overlay would throw away the notes being written.

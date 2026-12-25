@@ -67,7 +67,7 @@ fn active() -> MutexGuard<'static, Option<Slot>> {
 enum Slot {
     /// The stream is still starting. The place is taken so a second start is refused, and so a
     /// capture that closes meanwhile can call the start off (`closed`).
-    Starting(CaptureId),
+    Starting(CaptureId, DisplayId),
     Running(Box<Active>),
 }
 
@@ -75,7 +75,7 @@ impl Slot {
     fn running(&self) -> Option<&Active> {
         match self {
             Slot::Running(active) => Some(active),
-            Slot::Starting(_) => None,
+            Slot::Starting(..) => None,
         }
     }
 }
@@ -84,12 +84,12 @@ impl Slot {
 struct Reservation(CaptureId);
 
 impl Reservation {
-    fn take(id: CaptureId) -> CommandResult<Self> {
+    fn take(id: CaptureId, display: DisplayId) -> CommandResult<Self> {
         let mut slot = active();
         if slot.is_some() {
             return Err(CommandError::new(ErrorCode::Busy, "a scrolling capture runs"));
         }
-        *slot = Some(Slot::Starting(id));
+        *slot = Some(Slot::Starting(id, display));
         Ok(Self(id))
     }
 }
@@ -97,7 +97,7 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         let mut slot = active();
-        if matches!(slot.as_ref(), Some(Slot::Starting(id)) if *id == self.0) {
+        if matches!(slot.as_ref(), Some(Slot::Starting(id, _)) if *id == self.0) {
             *slot = None;
         }
     }
@@ -193,7 +193,7 @@ pub fn start(app: &AppHandle, selection: Selection) -> CommandResult<ScrollProgr
         return Err(CommandError::new(ErrorCode::NotImplemented, "scrolling capture works on macOS only"));
     }
     // Taken before the session is looked up: a close from here on finds the place.
-    let _reservation = Reservation::take(selection.capture_id)?;
+    let _reservation = Reservation::take(selection.capture_id, selection.display_id)?;
     let state = app.state::<AppState>();
     let session = state
         .sessions
@@ -283,7 +283,7 @@ pub fn start(app: &AppHandle, selection: Selection) -> CommandResult<ScrollProgr
     let token = started.token.clone();
     let called_off = {
         let mut slot = active();
-        if matches!(slot.as_ref(), Some(Slot::Starting(id)) if *id == session.id) {
+        if matches!(slot.as_ref(), Some(Slot::Starting(id, _)) if *id == session.id) {
             *slot = Some(Slot::Running(Box::new(started)));
             None
         } else {
@@ -417,7 +417,7 @@ pub fn closed(app: &AppHandle, id: CaptureId) {
     let taken = {
         let mut slot = active();
         let ours = match slot.as_ref() {
-            Some(Slot::Starting(starting)) => *starting == id,
+            Some(Slot::Starting(starting, _)) => *starting == id,
             Some(Slot::Running(running)) => running.capture_id == id,
             None => false,
         };
@@ -430,6 +430,15 @@ pub fn closed(app: &AppHandle, id: CaptureId) {
     };
     if let Some(Slot::Running(active)) = taken {
         stop(app, *active);
+    }
+}
+
+/// Whether capture `id` scrolls on `display`, or is about to.
+pub fn is_on(id: CaptureId, display: DisplayId) -> bool {
+    match active().as_ref() {
+        Some(Slot::Starting(starting, on)) => *starting == id && *on == display,
+        Some(Slot::Running(running)) => running.capture_id == id && running.display == display,
+        None => false,
     }
 }
 

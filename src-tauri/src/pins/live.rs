@@ -13,14 +13,13 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 
 use glimpsfy_capture::{Frame, LogicalRect, PhysicalSize, PngEffort, WindowId};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
 use super::{label, pins};
-use crate::commands::capture::{CaptureMode, Selection};
+use crate::commands::capture::Selection;
 use crate::commands::error::{CommandError, CommandResult};
 use crate::live::system::{Rate, System};
 use crate::live::{LiveShot, LiveSource, LiveState, LiveView};
@@ -29,9 +28,6 @@ use crate::{frames, retake, session, windows, AppState};
 
 /// Live pins that run at once.
 pub const LIMIT: usize = 4;
-/// A reselection whose overlay did not open within this time is forgotten, so a later capture
-/// does not turn into a live pin.
-const RESELECT_FOR: Duration = Duration::from_secs(5);
 
 /// To a live pin's page: what it shows changed. Payload: [`LivePin`].
 pub const CHANGED: &str = "pin://live";
@@ -79,7 +75,6 @@ pub(super) struct LivePart {
 
 /// Held while a pin starts to run, so two at once cannot both take the last place.
 static STARTING: Mutex<()> = Mutex::new(());
-static RESELECT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 
 fn starting() -> MutexGuard<'static, ()> {
     STARTING.lock().unwrap_or_else(|p| p.into_inner())
@@ -222,18 +217,11 @@ pub fn go_to_source(app: &AppHandle, id: u64) -> CommandResult<bool> {
 
 /// Opens the overlay to choose the pin's part again.
 pub fn reselect(app: &AppHandle, id: u64) -> CommandResult<()> {
-    *RESELECT.lock().unwrap_or_else(|p| p.into_inner()) = Some((id, Instant::now()));
-    let started = session::start_now(app, CaptureMode::Area, Instant::now());
-    if started.is_err() {
-        take_reselect();
-    }
-    started
+    session::start_for_live_pin(app, id)
 }
 
-/// The pin the overlay opening now chooses the part of, once.
-pub fn take_reselect() -> Option<u64> {
-    let (id, at) = RESELECT.lock().unwrap_or_else(|p| p.into_inner()).take()?;
-    (at.elapsed() < RESELECT_FOR && pins().contains_key(&id)).then_some(id)
+pub fn is_open(id: u64) -> bool {
+    pins().contains_key(&id)
 }
 
 /// The newest frame as a BMP, about `width` pixels wide when it is much larger than that. A
