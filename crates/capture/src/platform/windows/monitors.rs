@@ -224,7 +224,7 @@ fn panels() -> HashMap<String, Panel> {
             || technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS;
         let rate = path.targetInfo.refreshRate;
         let refresh_rate = (rate.Numerator > 0 && rate.Denominator > 0)
-            .then(|| rate.Numerator as f64 / rate.Denominator as f64)
+            .then_some(rate.Numerator as f64 / rate.Denominator as f64)
             .filter(|hertz| *hertz > 1.0);
         // A source that is duplicated onto two panels keeps the first one, which is the one
         // Windows names in its own settings.

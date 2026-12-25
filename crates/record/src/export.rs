@@ -192,7 +192,7 @@ pub fn export_with(
     let mut report = |fraction: f64| {
         let fraction = fraction.clamp(0.0, 1.0);
         let spent = started.elapsed().as_millis() as f64;
-        let remaining_ms = (fraction > 0.02).then(|| (spent / fraction * (1.0 - fraction)) as u64);
+        let remaining_ms = (fraction > 0.02).then_some((spent / fraction * (1.0 - fraction)) as u64);
         progress(Progress { fraction, remaining_ms });
     };
     report(0.0);

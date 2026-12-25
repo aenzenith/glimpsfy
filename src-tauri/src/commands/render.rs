@@ -741,7 +741,7 @@ pub(crate) fn png_facts(bytes: &[u8]) -> Option<(ColorSpace, (u32, u32), Option<
     };
     let scale = info.pixel_dims.and_then(|dims| {
         // 2834.6 pixels per metre is 72 dpi, one pixel per point.
-        let per_point = (dims.unit == png::Unit::Meter).then(|| dims.xppu as f64 / 2834.6)?;
+        let per_point = (dims.unit == png::Unit::Meter).then_some(dims.xppu as f64 / 2834.6)?;
         let rounded = (per_point * 4.0).round() / 4.0;
         (1.0..=4.0).contains(&rounded).then_some(rounded)
     });

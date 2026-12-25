@@ -332,7 +332,7 @@ pub(super) fn video_rate(path: &Path) -> Option<f64> {
         frames += count;
         ticks += count * delta;
     }
-    (ticks > 0 && timescale > 0).then(|| frames as f64 * timescale as f64 / ticks as f64)
+    (ticks > 0 && timescale > 0).then_some(frames as f64 * timescale as f64 / ticks as f64)
 }
 
 /// Finishes the take at `path`: drops the padding when it is worth a copy, and marks the audio

@@ -871,7 +871,7 @@ fn glyph_ratio(segments: &[Segment], rows: &[Row]) -> Option<f64> {
     let limit = 2.0 * median(&mut residuals).unwrap_or(0.0) + 1.0;
     let kept: Vec<&([f64; 3], f64)> = all.iter().copied().filter(|x| residual(x) <= limit).collect();
     let [a, b, _] = fit(&kept).unwrap_or(first);
-    (b > 0.0).then(|| a / b)
+    (b > 0.0).then_some(a / b)
 }
 
 /// Solves a 3 × 3 linear system by Cramer's rule.
@@ -930,7 +930,7 @@ fn monospace(segments: &[Segment], rows: &[Row]) -> Option<Monospace> {
                 }
             }
         }
-        (sxx > 0.0).then(|| sxy / sxx).filter(|a| *a > 0.0)
+        (sxx > 0.0).then_some(sxy / sxx).filter(|a| *a > 0.0)
     };
     let advance = match fit(&|_, _, _| true) {
         Some(first) => fit(&|dk, dx, _| (dx - first * dk).abs() <= first).unwrap_or(first),

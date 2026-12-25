@@ -423,7 +423,7 @@ impl X11 {
                     lines /= 2.0;
                 }
                 let total = mode.htotal as f64 * lines;
-                (total > 0.0 && mode.dot_clock > 0).then(|| (mode.id, mode.dot_clock as f64 / total))
+                (total > 0.0 && mode.dot_clock > 0).then_some((mode.id, mode.dot_clock as f64 / total))
             })
             .collect();
 
