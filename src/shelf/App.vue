@@ -92,6 +92,17 @@ function show(next: ShelfView): void {
   if ([...selected.value].some((id) => !there.has(id))) selected.value = new Set([...selected.value].filter((id) => there.has(id)));
   if (current.value !== null && !there.has(current.value)) current.value = null;
   if (lift.value && !there.has(lift.value.id)) endLift();
+  // Images that left from above moved the held one up, and its drop counts from where it is now.
+  if (press) {
+    const index = next.items.findIndex((item) => item.id === press!.id);
+    if (index >= 0) {
+      press.index = index;
+      if (lift.value) {
+        lift.value = { ...lift.value, from: index };
+        void nextTick(follow);
+      }
+    }
+  }
   for (const [id, url] of pictures) {
     if (there.has(id)) continue;
     URL.revokeObjectURL(url);
