@@ -512,12 +512,13 @@ watch([voice.pill, voice.card, placement, stripTool], ([pill, card]) => {
   if (pill || card) void placeVoice();
 });
 
-/** Before an output: lets the notes that are still read land in the drawing (3 s at most). */
-async function notesWritten(): Promise<void> {
-  if (busy || !voice.active()) return;
+/** Before an output: waits until the notes that are still read are in the drawing. Answers whether
+ * the output may go on; it stops when Esc took the notes back or one of them was not written. */
+async function notesWritten(): Promise<boolean> {
+  if (busy || !voice.active()) return true;
   busy = true;
   try {
-    await voice.settled();
+    return await voice.settled();
   } finally {
     busy = false;
   }
@@ -981,7 +982,7 @@ async function finishByMode(r: Rect, windowId: number | null): Promise<void> {
     if (finished === "livePin") {
       busy = false;
       await showBars();
-      return void pinLive();
+      return await pinLive();
     }
     if (finished === "mark" && !marking.open.value) {
       await marking.start(f.captureId);
@@ -1051,12 +1052,12 @@ async function act(id: ActionId): Promise<void> {
   if (id === "scroll") return startScroll();
   if (id === "upload") {
     // ⌘U does nothing while the button is hidden.
-    await notesWritten();
+    if (!(await notesWritten())) return;
     if (uploadsAllowed.value && frame.value && sel.value && !busy && mode.value === "sel") void uploads.start();
     return;
   }
   if (!WORKING_ACTIONS.includes(id)) return say(t("overlay.notReady"));
-  await notesWritten();
+  if (!(await notesWritten())) return;
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel") return;
@@ -1144,7 +1145,7 @@ watch(sel, () => liveMenu.value?.close());
  * drawings; a selection without a subject says so and stays open. Esc closes the capture, which
  * stops the search. */
 async function copySubject(): Promise<void> {
-  await notesWritten();
+  if (!(await notesWritten())) return;
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel" || !can("subjectLift")) return;
@@ -1169,7 +1170,7 @@ async function copySubject(): Promise<void> {
 /** Save as (⇧⌘S): the save panel, then a new file in the format of the chosen extension. A
  * cancelled panel brings the overlay back with the selection as it was. */
 async function saveAs(): Promise<void> {
-  await notesWritten();
+  if (!(await notesWritten())) return;
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel") return;
@@ -1248,7 +1249,8 @@ function markKey(e: KeyboardEvent): boolean {
     if (commandHeld(e) && !e.shiftKey && !e.altKey && !e.repeat) void sendMarks();
     return true;
   }
-  if (commandHeld(e)) return keyLetter(e) !== "z";
+  // ⌃ works as ⌘ does in the overlay's chords.
+  if (e.metaKey || e.ctrlKey) return keyLetter(e) !== "z";
   const match = e.altKey ? undefined : toolForKey(keyLetter(e));
   return match !== undefined && !marksWith(match.id);
 }
@@ -1430,7 +1432,7 @@ const saveFormat = () => (beautify.pngOnce.value ? ("png" as const) : null);
  * renders the selection, as Copy does. The capture closes once the target is known to be
  * sendable; a missing target leaves it open and says so. */
 async function sendSelection(target: string | null): Promise<void> {
-  await notesWritten();
+  if (!(await notesWritten())) return;
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel") return;
@@ -1772,7 +1774,7 @@ const uploadAsk = uploads.asking;
 /** Opens the capture in the editor with its drawings (⌘O); the overlay closes. Answers whether
  * the editor took it. */
 async function handOff(): Promise<boolean> {
-  await notesWritten();
+  if (!(await notesWritten())) return false;
   const f = frame.value;
   const r = sel.value;
   if (!f || !r || busy || mode.value !== "sel") return false;
@@ -1798,7 +1800,7 @@ async function handOff(): Promise<boolean> {
 /** A text action that brings another app forward (A3) leaves the capture first: the drawings go
  * to the editor, and a capture without them closes. Copying never comes here. */
 async function leave(run: () => Promise<void>): Promise<void> {
-  await notesWritten();
+  if (!(await notesWritten())) return;
   const f = frame.value;
   if (!f) return;
   if (annotations.hasDrawings()) {
@@ -1921,7 +1923,7 @@ function onMouseDown(e: MouseEvent): void {
     // A press beside a text being typed ends the typing, and a press beside the selection throws
     // drawings away only once it becomes a drag: a stray click cannot be undone.
     if (engine.editingId) return engine.finishText();
-    if (engine.hasDrawings()) {
+    if (engine.hasDrawings() || voice.active()) {
       // Marks and their notes are not thrown away by a drag: Esc and Cancel do that.
       if (marking.rows.value.length) return;
       replacing = p;

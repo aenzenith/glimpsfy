@@ -645,6 +645,8 @@ async function incoming(img: EditorImage): Promise<void> {
     let next = waiting.shift();
     while (next) {
       asked = next;
+      // A note that is still read makes the image one with unsaved drawings.
+      await voice.settled();
       const go = await settle(t("editor.unsaved.titleNext"), refusable(next));
       asked = null;
       if (!go) letGo(next);
@@ -744,7 +746,7 @@ async function output(kind: "copy" | "save" | "saveAs", format: ImageFormat | nu
   try {
     // The image without its background may still be on its way, and a voice note too.
     await baseChain;
-    await voice.settled();
+    if (!(await voice.settled())) return false;
     const r = rendered();
     if (!r) return false;
     // The canvas stays open while the file is written: only what was rendered counts as saved.
@@ -775,7 +777,7 @@ async function staged(then: (path: string) => Promise<unknown>): Promise<void> {
   busy.value = true;
   try {
     await baseChain;
-    await voice.settled();
+    if (!(await voice.settled())) return;
     const r = rendered();
     if (!r) return;
     await then(await output_stage_rendered(r));
@@ -811,7 +813,7 @@ const uploads = uploadFlow({
 const uploadAsk = uploads.asking;
 /** ⌘U does nothing while Settings keep uploads off and the button is hidden. */
 const upload = async () => {
-  await voice.settled();
+  if (!(await voice.settled())) return;
   if (uploadsAllowed.value) void uploads.start();
 };
 
@@ -823,7 +825,7 @@ const pin = () => staged((path) => pin_open({ kind: "file", path, scale: scale.v
 async function retake(): Promise<void> {
   const img = image.value;
   if (!img || !source.value) return;
-  await voice.settled();
+  if (!(await voice.settled())) return;
   engine.finishText();
   try {
     await retake_open({ kind: "editor", token: img.token, document: JSON.stringify(serializeDocument(engine.doc)) });
@@ -1536,7 +1538,7 @@ onMounted(async () => {
       // While arrivals are asked about or shown the window stays, as a window with a sheet does;
       // closing then would take a capture away that cannot be taken again.
       if (closing || receiving) return;
-      await voice.settled();
+      if (!(await voice.settled())) return;
       if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
       if (closing || receiving) return;
       closing = true;
@@ -1552,7 +1554,7 @@ onMounted(async () => {
   stops.push(
     await onWindow<EditorLeave>(EDITOR_LEAVE_ASKED, async ({ then }) => {
       if (closing || receiving) return;
-      await voice.settled();
+      if (!(await voice.settled())) return;
       if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
       try {
         await editor_set_unsaved(false);

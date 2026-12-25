@@ -30,8 +30,9 @@ import type { AnnotationEngine } from "./engine";
 
 /** A shorter press is a slip of the finger and leaves nothing behind. */
 const SHORTEST_MS = 300;
-/** How long an output waits for the notes that are still read. */
-const SETTLE_MS = 3000;
+/** How long an output waits for the notes that are still read. The first one waits for the model,
+ * so only a core that never answers takes this long; Esc ends the wait sooner. */
+const SETTLE_MS = 60_000;
 /** How long the pill says that nothing was understood. */
 const UNCLEAR_MS = 3000;
 export const BARS = 11;
@@ -80,6 +81,8 @@ export function useVoiceNotes({ engine, ready = () => true, say }: VoiceHost) {
   let shownTimer = 0;
   /** Outputs that wait for the notes. */
   let waiters: (() => void)[] = [];
+  /** Goes on with every note that will not be written after all, so a waiting output knows. */
+  let lost = 0;
 
   const pill = computed<VoicePill | null>(() => {
     if (listening.value) return "listening";
@@ -219,9 +222,11 @@ export function useVoiceNotes({ engine, ready = () => true, say }: VoiceHost) {
         pending.value = pending.value.map((n) => (n.id === note.id ? { ...n, phase: "ready", text: state.text ?? "" } : n));
         return flush();
       case "unclear":
+        lost += 1;
         setUnclear(true);
         return drop(state.id);
       case "failed":
+        lost += 1;
         drop(state.id);
         if (state.error !== "cancelled") say(t("voice.failed"));
     }
@@ -249,10 +254,12 @@ export function useVoiceNotes({ engine, ready = () => true, say }: VoiceHost) {
   /** Whether an output has anything to wait for. */
   const active = () => pressed.value !== null || pending.value.length > 0;
 
-  /** Before an output: a press that is still held ends, and the notes that are read get
-   * `SETTLE_MS` to land in the drawing. */
-  async function settled(): Promise<void> {
-    if (!active()) return;
+  /** Before an output: a press that is still held ends, and the output waits until the notes have
+   * landed in the drawing. Answers whether all of them did; otherwise the output stops, because an
+   * image without a note its user spoke would leave unnoticed. */
+  async function settled(): Promise<boolean> {
+    if (!active()) return true;
+    const before = lost;
     void release();
     engine.finishText();
     if (pending.value.some((n) => n.phase !== "ready")) {
@@ -264,8 +271,14 @@ export function useVoiceNotes({ engine, ready = () => true, say }: VoiceHost) {
         });
       });
     }
+    if (pending.value.some((n) => n.phase !== "ready")) {
+      reset();
+      say(t("voice.failed"));
+      return false;
+    }
     engine.finishText();
     flush();
+    return lost === before && !pending.value.length;
   }
 
   /** Cancels a press once the core has answered it; a cancel that came first would miss it. */
@@ -278,6 +291,7 @@ export function useVoiceNotes({ engine, ready = () => true, say }: VoiceHost) {
   function reset(): void {
     const p = pressed.value;
     const any = active();
+    if (any) lost += 1;
     card.value = null;
     setUnclear(false);
     letUp();
