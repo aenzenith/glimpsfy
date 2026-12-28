@@ -317,6 +317,8 @@
   "editor.delete": "删除",
   "editor.rowAction": "{action} {name}",
   "editor.objectsFoot": "上方的行会盖住它下面的行，拖移即可调整顺序。",
+  "editor.redactions": "写入图像的处理",
+  "editor.redactionsFoot": "模糊和马赛克只会遮住图像本身，绘制的内容始终显示在它们上面。",
   "editor.objectsEmpty": "你绘制的对象会列在这里。",
   "editor.empty.title": "没有打开的图像",
   "editor.empty.text": "把图像文件拖到这里，或从历史记录中打开一张截图。",

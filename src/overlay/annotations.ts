@@ -14,7 +14,7 @@ import { CURRENT_VERSION, serializeDocument, type AnnotationDocument, type Point
 import { cutToCrop } from "../annotate/anchor";
 import { renderExport, redactedPixels, type ImageSource, type Rendered } from "../annotate/compose";
 import { AnnotationEngine, type Modifiers, type PressResult } from "../annotate/engine";
-import { defaultPrefs, loadPrefs, savePrefs, type ToolId } from "../annotate/prefs";
+import { defaultPrefs, sharePrefs, type ToolId } from "../annotate/prefs";
 import type { Bytes, PixelRect, Pixels } from "../annotate/redact";
 
 export type { Point };
@@ -27,7 +27,6 @@ function emptyDocument(width: number, height: number, scale: number): Annotation
  * every capture and every new selection. The crop tool draws a new crop over the old one, because
  * the overlay's crop is its selection. */
 export const engine = new AnnotationEngine(emptyDocument(1, 1, 1), defaultPrefs(), { cropDrawsInside: true });
-engine.onPrefs = savePrefs;
 
 /** The frame as the renderer reads it; `null` between captures. */
 export const source = shallowRef<ImageSource | null>(null);
@@ -36,11 +35,10 @@ export const source = shallowRef<ImageSource | null>(null);
 export const noticeShown = shallowRef(false);
 engine.onRedaction = () => (noticeShown.value = true);
 
-/** Reads the remembered inks and widths once, when the page starts. */
+/** Reads the remembered inks and widths when the page starts, and follows the choices made on the
+ * other displays and in the editor. */
 export async function init(): Promise<void> {
-  const prefs = await loadPrefs();
-  engine.prefs = prefs;
-  engine.rev.value += 1;
+  await sharePrefs(engine);
 }
 
 /** A capture's frame is on the canvas: a fresh document over it. `pixels` are the frame's RGBA

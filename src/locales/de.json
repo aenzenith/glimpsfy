@@ -317,6 +317,8 @@
   "editor.delete": "Löschen",
   "editor.rowAction": "{action} {name}",
   "editor.objectsFoot": "Die oberste Zeile verdeckt die darunterliegenden, und beim Ziehen änderst du die Reihenfolge.",
+  "editor.redactions": "Ins Bild eingerechnet",
+  "editor.redactionsFoot": "Weichzeichnen und Verpixeln verdecken nur das Bild selbst, Zeichnungen bleiben immer darüber sichtbar.",
   "editor.objectsEmpty": "Die Objekte, die du zeichnest, werden hier aufgelistet.",
   "editor.empty.title": "Kein Bild geöffnet",
   "editor.empty.text": "Ziehe eine Bilddatei hierher oder öffne eine Aufnahme aus dem Verlauf.",

@@ -2,7 +2,9 @@
 // The editor's objects panel (windows ab9): the drawn objects with the top of the stack first, in
 // 36 px rows of a grip, the tool icon, the name and style, then hide (⇧⌘H), lock (⌘L) and delete.
 // The eye and the lock show the current state and the tooltip names the action. Dragging a row
-// reorders the stack, and the rows part where it will land.
+// reorders the stack, and the rows part where it will land. Blurs and pixelations stand in a group
+// of their own under the stack and have no order, because the image takes them before anything is
+// drawn over it (`compose.ts`).
 import { computed, ref } from "vue";
 
 import GIcon from "../components/GIcon.vue";
@@ -17,7 +19,9 @@ const props = defineProps<{ engine: AnnotationEngine }>();
 const emit = defineEmits<{ close: [] }>();
 
 /** Top of the stack first. */
-const rows = computed(() => (props.engine.rev.value, [...props.engine.drawings()].reverse()));
+const layers = computed(() => (props.engine.rev.value, props.engine.layers().reverse()));
+const redactions = computed(() => (props.engine.rev.value, props.engine.redactions().reverse()));
+const rows = computed(() => [...layers.value, ...redactions.value]);
 const selectedId = computed(() => (props.engine.rev.value, props.engine.selectedId));
 
 const dragged = ref<string | null>(null);
@@ -76,7 +80,7 @@ function onDragOver(e: DragEvent, index: number): void {
   e.preventDefault();
   const row = e.currentTarget as HTMLElement;
   const box = row.getBoundingClientRect();
-  const from = rows.value.findIndex((o) => o.id === dragged.value);
+  const from = layers.value.findIndex((o) => o.id === dragged.value);
   // The index among the other rows: before this row, or after it in its lower half.
   let at = index + (e.clientY > box.top + box.height / 2 ? 1 : 0);
   if (from >= 0 && from < at) at -= 1;
@@ -91,7 +95,7 @@ function onDrop(e: DragEvent): void {
   landing.value = null;
   if (!id || at === null) return;
   // `reorder` counts from the bottom among the other objects.
-  props.engine.reorder(id, rows.value.length - 1 - at);
+  props.engine.reorder(id, layers.value.length - 1 - at);
 }
 
 function onDragEnd(): void {
@@ -102,13 +106,13 @@ function onDragEnd(): void {
 /** The gap a dragged row opens: before row `index` of the full list. */
 function gapBefore(index: number): boolean {
   if (landing.value === null || !dragged.value) return false;
-  const others = rows.value.filter((o) => o.id !== dragged.value);
+  const others = layers.value.filter((o) => o.id !== dragged.value);
   const target = others[landing.value];
-  return target !== undefined && rows.value[index]?.id === target.id;
+  return target !== undefined && layers.value[index]?.id === target.id;
 }
 const gapAtEnd = computed(() => {
   if (landing.value === null || !dragged.value) return false;
-  return landing.value >= rows.value.length - 1;
+  return landing.value >= layers.value.length - 1;
 });
 </script>
 
@@ -126,7 +130,8 @@ const gapAtEnd = computed(() => {
     </div>
     <div class="g-list" role="listbox" aria-multiselectable="true" :aria-label="t('editor.list')" @dragover.prevent @drop="onDrop">
       <template v-for="(o, i) in rows" :key="o.id">
-        <div v-if="gapBefore(i)" class="e-gap" aria-hidden="true" />
+        <div v-if="gapBefore(i) || (gapAtEnd && i === layers.length)" class="e-gap" aria-hidden="true" />
+        <div v-if="i === layers.length" class="e-group" role="presentation">{{ t("editor.redactions") }}</div>
         <div
           class="g-row"
           role="option"
@@ -134,13 +139,13 @@ const gapAtEnd = computed(() => {
           :aria-selected="selectedId === o.id || engine.inGroup(o.id)"
           :data-hidden="o.hidden ? '' : undefined"
           :data-dragging="dragged === o.id ? '' : undefined"
-          draggable="true"
+          :draggable="i < layers.length"
           @dragstart="onDragStart($event, o.id)"
-          @dragover="onDragOver($event, i)"
+          @dragover="i < layers.length && onDragOver($event, i)"
           @dragend="onDragEnd"
           @click="engine.select(o.id)"
         >
-          <span class="e-grip" aria-hidden="true"><GIcon name="grip" :size="16" /></span>
+          <span class="e-grip" aria-hidden="true"><GIcon v-if="i < layers.length" name="grip" :size="16" /></span>
           <span class="g-row-lead"><GIcon :name="icon(o)" :size="16" /></span>
           <span class="g-row-text">
             <span class="g-row-title">{{ name(o) }}</span>
@@ -185,10 +190,13 @@ const gapAtEnd = computed(() => {
           </span>
         </div>
       </template>
-      <div v-if="gapAtEnd" class="e-gap" aria-hidden="true" />
+      <div v-if="gapAtEnd && !redactions.length" class="e-gap" aria-hidden="true" />
       <p v-if="rows.length === 0" class="e-objects-empty">{{ t("editor.objectsEmpty") }}</p>
     </div>
-    <p class="e-objects-foot">{{ t("editor.objectsFoot") }}</p>
+    <div class="e-objects-foot">
+      <p v-if="layers.length || !redactions.length">{{ t("editor.objectsFoot") }}</p>
+      <p v-if="redactions.length">{{ t("editor.redactionsFoot") }}</p>
+    </div>
   </aside>
 </template>
 
@@ -277,6 +285,25 @@ const gapAtEnd = computed(() => {
   padding: 12px 16px 14px;
   font: var(--type-body);
   color: var(--win-text-2);
+  box-shadow: inset 0 var(--hairline) 0 var(--win-line);
+}
+.e-objects-foot > p {
+  margin: 0;
+}
+.e-objects-foot > p + p {
+  margin-top: 6px;
+}
+/* The heading over the blurs and pixelations, behind a line unless it opens the list. */
+.e-group {
+  margin: 0;
+  padding: 4px 8px 6px;
+  font: var(--type-label);
+  color: var(--win-text-2);
+}
+.g-row + .e-group,
+.e-gap + .e-group {
+  margin-top: 8px;
+  padding-top: 12px;
   box-shadow: inset 0 var(--hairline) 0 var(--win-line);
 }
 </style>

@@ -68,7 +68,8 @@ impl WindowKind {
     /// The window's first size in points (DESIGN.md's window sizes).
     pub fn size(self) -> (f64, f64) {
         match self {
-            WindowKind::Editor => (1120.0, 760.0),
+            // The rail holds every tool without scrolling from 780 pt on.
+            WindowKind::Editor => (1120.0, 780.0),
             // The text panel of cut-by-text (340 pt) sits beside the video; below 1280 pt wide the
             // window closes it, so the video keeps its room.
             WindowKind::Recorder => (1280.0, 760.0),

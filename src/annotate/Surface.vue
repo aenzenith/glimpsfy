@@ -10,6 +10,9 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import type { AnnotationObject } from "../lib/annotate";
+import { keyLetter } from "../lib/key-letter";
+import { commandHeld } from "../lib/keys";
+import { isMac } from "../lib/platform";
 import { Composer, type ImageSource } from "./compose";
 import { layoutText } from "./draw";
 import type { AnnotationEngine } from "./engine";
@@ -241,9 +244,31 @@ function onInput(): void {
   props.engine.typeText((field.value?.innerText ?? "").replace(/\n$/, ""));
 }
 
+/** The chords that take the image somewhere (Copy, Save, Upload, Pin, Send, Record, the editor and
+ * their ⇧ and ⌥ forms), which end the text and then belong to the page. The command key alone
+ * counts: ⌃ moves the caret on macOS, and ⌥ with Ctrl types letters on some Windows layouts. */
+function leavesText(e: KeyboardEvent): boolean {
+  if (!commandHeld(e)) return false;
+  if (e.altKey) return isMac() && !e.shiftKey && ["KeyB", "KeyC", "KeyP"].includes(e.code);
+  if (e.key === "Enter") return !e.shiftKey;
+  const letter = keyLetter(e);
+  if (e.shiftKey) return letter === "c" || letter === "s";
+  // Selected words are copied as text, as in any other field.
+  if (letter === "c") return window.getSelection()?.isCollapsed ?? true;
+  return ["s", "u", "p", "r", "o"].includes(letter);
+}
+
 function onKeyDown(e: KeyboardEvent): void {
+  // An input method takes Esc and Return for its own list. WebKit reports the key that ends the
+  // composition only by this code.
+  const composing = e.isComposing || e.keyCode === 229;
+  if (!composing && leavesText(e)) {
+    props.engine.finishText();
+    return;
+  }
   // The overlay and the editor listen on the window; a key typed into the text is the text's.
   e.stopPropagation();
+  if (composing) return;
   if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
     e.preventDefault();
     props.engine.finishText();

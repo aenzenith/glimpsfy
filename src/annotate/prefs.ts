@@ -6,8 +6,11 @@
 // typed `annotate` section, it must keep these names.
 
 import { MAGNIFY_FACTORS, type Ink, type MagnifyFactor } from "../lib/annotate";
+import { on } from "../lib/api/core";
 import { settings_get, settings_set } from "../lib/api/settings";
+import { SETTINGS_CHANGED } from "../lib/events";
 import type { Settings } from "../lib/settings";
+import type { AnnotationEngine } from "./engine";
 import { CROP_RATIOS, HIGHLIGHTER_INKS, INKS, type CropRatio } from "./style";
 
 export type ToolId = "arrow" | "line" | "rect" | "ellipse" | "pen" | "highlighter" | "text" | "step" | "magnify" | "blur" | "pixelate" | "spotlight" | "crop";
@@ -63,34 +66,81 @@ export function readPrefs(raw: unknown): AnnotatePrefs {
   return prefs;
 }
 
-export async function loadPrefs(): Promise<AnnotatePrefs> {
-  try {
-    return readPrefs(((await settings_get()) as Settings & { annotate?: unknown }).annotate);
-  } catch {
-    return defaultPrefs();
-  }
+/** Some choices: only the ones the user changed. */
+type Changes = { tools: Partial<Record<ToolId, Partial<ToolOptions>>> } & Partial<Omit<AnnotatePrefs, "tools">>;
+
+function changesBetween(before: AnnotatePrefs, after: AnnotatePrefs): Changes {
+  const differing = <T extends object>(a: T, b: T) => Object.fromEntries(Object.entries(b).filter(([key, value]) => value !== a[key as keyof T])) as Partial<T>;
+  const { tools, ...rest } = after;
+  const { tools: toolsBefore, ...restBefore } = before;
+  const changes: Changes = { ...differing(restBefore, rest), tools: {} };
+  for (const tool of TOOL_IDS) changes.tools[tool] = differing(toolsBefore[tool], tools[tool]);
+  return changes;
 }
 
-let timer = 0;
-let pending: AnnotatePrefs | null = null;
+/** `under` with the choices of `over` on top. */
+function layered<T extends AnnotatePrefs | Changes>(under: T, over: Changes): T {
+  const tools = { ...under.tools };
+  for (const tool of TOOL_IDS) tools[tool] = { ...tools[tool], ...over.tools[tool] } as ToolOptions;
+  return { ...under, ...over, tools };
+}
 
-/** Saves the choices half a second after the last change, reading the settings fresh first so a
- * change made elsewhere in the meantime is kept. */
-export function savePrefs(prefs: AnnotatePrefs): void {
-  pending = structuredClone(prefs);
+/** The choices as this page shows them. */
+let shown = defaultPrefs();
+/** The choices made on this page that wait to be saved, and the ones being written. */
+let waiting: Changes | null = null;
+let writing: Changes | null = null;
+let written: Promise<void> = Promise.resolve();
+let timer = 0;
+
+const sectionOf = (settings: Settings) => readPrefs((settings as Settings & { annotate?: unknown }).annotate);
+
+/**
+ * Gives `engine` the remembered choices and keeps them the same on every display and in the
+ * editor: a choice made here is saved, and one made on another page arrives with
+ * `settings://changed`. Returns what ends the listening.
+ */
+export async function sharePrefs(engine: Pick<AnnotationEngine, "prefs" | "onPrefs" | "rev">): Promise<() => void> {
+  const take = (settings: Settings): void => {
+    shown = sectionOf(settings);
+    // A choice made here that the file does not hold yet is the latest one, so it stays.
+    for (const own of [writing, waiting]) if (own) shown = layered(shown, own);
+    engine.prefs = shown;
+    engine.rev.value += 1;
+  };
+  engine.onPrefs = savePrefs;
+  const stop = await on<Settings>(SETTINGS_CHANGED, take);
+  try {
+    take(await settings_get());
+  } catch {
+    // The defaults stay until the settings can be read.
+  }
+  return stop;
+}
+
+/** Saves the choices half a second after the last change. */
+function savePrefs(prefs: AnnotatePrefs): void {
+  waiting = layered(waiting ?? { tools: {} }, changesBetween(shown, prefs));
+  shown = prefs;
   clearTimeout(timer);
   timer = window.setTimeout(() => void flushPrefs(), 500);
 }
 
-export async function flushPrefs(): Promise<void> {
+/** Writes only the choices made here over a fresh copy of the settings, so a choice made on another
+ * page in the meantime is kept. */
+export function flushPrefs(): Promise<void> {
   clearTimeout(timer);
-  const next = pending;
-  pending = null;
-  if (!next) return;
-  try {
-    const settings = await settings_get();
-    await settings_set({ ...settings, annotate: next } as Settings);
-  } catch (error) {
-    console.warn("[glimpsfy] the annotation choices were not saved", error);
-  }
+  written = written.then(async () => {
+    writing = waiting;
+    waiting = null;
+    if (!writing) return;
+    try {
+      const settings = await settings_get();
+      await settings_set({ ...settings, annotate: layered(sectionOf(settings), writing) } as Settings);
+    } catch (error) {
+      console.warn("[glimpsfy] the annotation choices were not saved", error);
+    }
+    writing = null;
+  });
+  return written;
 }

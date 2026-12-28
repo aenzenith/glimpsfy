@@ -317,6 +317,8 @@
   "editor.delete": "Delete",
   "editor.rowAction": "{action} {name}",
   "editor.objectsFoot": "The top row covers the rows under it, and rows are reordered when you drag.",
+  "editor.redactions": "Written into the image",
+  "editor.redactionsFoot": "A blur or a pixelation hides only the image itself, and drawings always stay visible over it.",
   "editor.objectsEmpty": "The objects you draw are listed here.",
   "editor.empty.title": "No image is open",
   "editor.empty.text": "Drop an image file here, or open a capture from the history.",

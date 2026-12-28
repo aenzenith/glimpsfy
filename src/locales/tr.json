@@ -317,6 +317,8 @@
   "editor.delete": "Sil",
   "editor.rowAction": "{name}: {action}",
   "editor.objectsFoot": "Üstteki nesne, altındakilerin üzerinde çizilir. Sırayı değiştirmek için satırları sürükleyebilirsin.",
+  "editor.redactions": "Görüntüye işlenenler",
+  "editor.redactionsFoot": "Bulanıklaştırma ve pikselleştirme yalnız görüntüyü gizler, çizimler her zaman onların üstünde görünür.",
   "editor.objectsEmpty": "Çizdiğin nesneler burada listelenir.",
   "editor.empty.title": "Açık görüntü yok",
   "editor.empty.text": "Buraya bir görüntü dosyası bırak ya da geçmişten bir yakalamayı aç.",

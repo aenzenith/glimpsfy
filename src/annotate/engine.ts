@@ -19,6 +19,7 @@ import { boxTo, clamp, contains, frameOf, handlesOf, hits, moved, rectFrom, resi
 import { keepLoupe, keepRing, magnifyPart, placeLoupe, sizeRing, type Magnify, type MagnifyPart } from "./magnify";
 import { placeNote } from "./note";
 import { boxAt, fitBox, marksOf, MAX_MARKS, textIn, tieMarks, type Mark } from "./marks";
+import { isRedaction } from "./redact";
 import type { AnnotatePrefs, ToolId, ToolOptions } from "./prefs";
 import { endWord, range, shapesFor, snaps, wordAt, type SnapShape, type SnapWord } from "./snap";
 import {
@@ -108,6 +109,8 @@ type Gesture =
   | { kind: "handle"; id: string; handle: string; origin: AnnotationObject; last: Point | null }
   /** The whole group follows the pointer; `id` is the member that was pressed. */
   | { kind: "group"; id: string; start: Point; origins: ReadonlyMap<string, AnnotationObject> };
+
+const isLayer = (o: AnnotationObject): boolean => o.kind !== "crop" && !isRedaction(o);
 
 let counter = 0;
 function newId(kind: string): string {
@@ -224,7 +227,7 @@ export class AnnotationEngine {
   private saved: Objects;
   private savedBase: string | null = null;
   private savedBeautify: BeautifyStyle | null;
-  private cropSession: { objects: Objects; base: string | null; beautify: BeautifyStyle | null; past: number } | null = null;
+  private cropSession: (Step & { past: Step[]; future: Step[] }) | null = null;
 
   constructor(
     doc: AnnotationDocument,
@@ -272,6 +275,17 @@ export class AnnotationEngine {
   /** The drawn objects, without the crop, bottom first. */
   drawings(): AnnotationObject[] {
     return this.doc.objects.filter((o) => o.kind !== "crop");
+  }
+
+  /** The drawings that cover one another, bottom first. A redaction is written into the image under
+   * all of them (`compose.ts`), so its place in the stack changes nothing. */
+  layers(): AnnotationObject[] {
+    return this.doc.objects.filter(isLayer);
+  }
+
+  /** The redactions, bottom first. */
+  redactions(): AnnotationObject[] {
+    return this.doc.objects.filter(isRedaction);
   }
 
   hasDrawings(): boolean {
@@ -323,7 +337,10 @@ export class AnnotationEngine {
   setBeautify(style: BeautifyStyle | null, step = true): void {
     this.finishText();
     if (style === this.doc.beautify) return;
-    if (step) this.history.push(this.step(this.doc.objects));
+    if (step) {
+      this.dropGesture();
+      this.history.push(this.step(this.doc.objects));
+    }
     this.doc = { ...this.doc, beautify: style };
     this.bump();
   }
@@ -357,11 +374,20 @@ export class AnnotationEngine {
 
   /** Applies one operation as one history step. */
   private apply(change: (objects: Objects) => Objects): void {
+    this.dropGesture();
     const before = this.doc.objects;
     const after = change(before);
     if (after === before) return;
     this.history.push(this.step(before));
     this.set(after);
+  }
+
+  /** A change that arrives during a drag ends the drag first: its half-made objects are in the
+   * document but in no history entry, and a step taken from them would break the order of undo. */
+  private dropGesture(): boolean {
+    if (!this.gesture) return false;
+    this.cancelGesture();
+    return true;
   }
 
   /** The history entry of `objects` over the current base. */
@@ -384,6 +410,7 @@ export class AnnotationEngine {
   setBase(base: string | null): void {
     this.finishText();
     if (base === this.base) return;
+    this.dropGesture();
     this.history.push(this.step(this.doc.objects));
     this.base = base;
     this.bump();
@@ -440,8 +467,10 @@ export class AnnotationEngine {
     this.bump();
   }
 
+  /** During a drag ⌘Z takes back the drag alone. */
   undo(): void {
     this.finishText();
+    if (this.dropGesture()) return;
     const previous = this.history.past.pop();
     if (!previous) return;
     this.history.future.push(this.step(this.doc.objects));
@@ -450,6 +479,7 @@ export class AnnotationEngine {
 
   redo(): void {
     this.finishText();
+    this.dropGesture();
     const next = this.history.future.pop();
     if (!next) return;
     this.history.past.push(this.step(this.doc.objects));
@@ -459,11 +489,15 @@ export class AnnotationEngine {
   setTool(tool: ToolId | null): void {
     this.finishText();
     if (this.tool === "crop" && tool !== "crop") this.cropSession = null;
-    this.tool = tool;
-    if (tool === "crop") {
+    // The strip shows the selected object's choices before the tool's, so a new tool lets the
+    // object go, or its choices would restyle the old drawing.
+    if (tool && tool !== this.tool) {
       this.selectedId = null;
       this.groupIds = [];
-      this.cropSession = { objects: this.doc.objects, base: this.base, beautify: this.doc.beautify, past: this.history.past.length };
+    }
+    this.tool = tool;
+    if (tool === "crop") {
+      this.cropSession = { ...this.step(this.doc.objects), past: [...this.history.past], future: [...this.history.future] };
     }
     if (tool && (tool === "blur" || tool === "pixelate") && !this.prefs.redactionNoticeSeen) this.onRedaction();
     this.bump();
@@ -515,13 +549,13 @@ export class AnnotationEngine {
     this.setTool(null);
   }
 
-  /** Leaves crop mode and puts back the crop it started with (Esc). */
+  /** Leaves crop mode and puts back the crop and the undo steps it started with (Esc). */
   cancelCrop(): void {
     const session = this.cropSession;
     this.cancelGesture();
     if (session) {
-      this.history.past.length = Math.min(this.history.past.length, session.past);
-      this.history.future = [];
+      this.history.past = session.past;
+      this.history.future = session.future;
       this.restore({ objects: session.objects, base: session.base, beautify: session.beautify });
     }
     this.cropSession = null;
@@ -604,23 +638,23 @@ export class AnnotationEngine {
     this.bump();
   }
 
-  /** Moves an object to `index` in the drawn objects (0 is the bottom). */
+  /** Moves a drawing to `index` in the layers (0 is the bottom); the redactions keep their places
+   * in the document, so every step moves the drawing past another one. */
   reorder(id: string, index: number): void {
     this.apply((objects) => {
       const object = objects.find((o) => o.id === id);
-      if (!object || object.kind === "crop") return objects;
-      const crops = objects.filter((o) => o.kind === "crop");
-      const drawn = objects.filter((o) => o.kind !== "crop" && o.id !== id);
-      const to = clamp(index, 0, drawn.length);
-      const next = [...crops, ...drawn.slice(0, to), object, ...drawn.slice(to)];
+      if (!object || !isLayer(object)) return objects;
+      const order = objects.filter((o) => isLayer(o) && o.id !== id);
+      order.splice(clamp(index, 0, order.length), 0, object);
+      let at = 0;
+      const next = objects.map((o) => (isLayer(o) ? order[at++] : o));
       return next.every((o, i) => o === objects[i]) ? objects : next;
     });
   }
 
   /** One step up (`+1`) or down (`-1`) the stack. */
   shift(id: string, by: 1 | -1): void {
-    const drawn = this.drawings();
-    const i = drawn.findIndex((o) => o.id === id);
+    const i = this.layers().findIndex((o) => o.id === id);
     if (i < 0) return;
     this.reorder(id, i + by);
   }
@@ -991,6 +1025,14 @@ export class AnnotationEngine {
     return null;
   }
 
+  /** Whether a press at `p` in crop mode moves the crop. One that is still the whole image has
+   * nowhere to go, so a press inside it draws the new crop, as in the overlay. */
+  private cropMovesAt(p: Point): boolean {
+    const crop = this.crop();
+    const whole = crop && crop.width >= this.doc.image.width && crop.height >= this.doc.image.height;
+    return crop !== null && !whole && contains(crop, p);
+  }
+
   /** What a press at `p` would do, for the surface's cursor. `over` is a press that only draws
    * (⌘ held), so it ignores objects and handles. `free` is ⌥ held, when a snapping tool draws
    * freely; otherwise such a tool shows the text cursor over a word, where its drag covers words. */
@@ -1000,8 +1042,7 @@ export class AnnotationEngine {
     const handle = this.handleAt(p, reach);
     if (handle) return handle.kind === "point" ? "crosshair" : handle.id === "0,0" || handle.id === "1,1" ? "nwse-resize" : handle.id === "1,0" || handle.id === "0,1" ? "nesw-resize" : handle.kind === "x" ? "ns-resize" : "ew-resize";
     if (this.tool === "crop" && !this.options.cropDrawsInside) {
-      const crop = this.crop();
-      return crop && contains(crop, p) ? "move" : "crosshair";
+      return this.cropMovesAt(p) ? "move" : "crosshair";
     }
     if (this.objectAt(p, reach, this.tool === null)) return "move";
     if (this.tool === "text" || onWord()) return "text";
@@ -1035,8 +1076,7 @@ export class AnnotationEngine {
     }
     // A press that only draws skips both pick-ups below, so nothing stays selected either.
     if (crop && !over) {
-      const current = this.crop();
-      if (current && contains(current, p)) {
+      if (this.cropMovesAt(p)) {
         const object = this.get(CROP_ID)!;
         this.begin({ kind: "move", id: CROP_ID, start: p, origin: object, part: null });
         return "object";
@@ -1252,7 +1292,14 @@ export class AnnotationEngine {
       if ((object.kind === "blur" || object.kind === "pixelate") && !this.prefs.redactionNoticeSeen) this.onRedaction();
     }
     if (object && object.kind === "crop" && g.kind !== "draw") {
-      this.set(this.replace(object.id, { ...object, rect: this.roundRect(object.rect) }));
+      const rect = this.roundRect(object.rect);
+      const was = (g.kind === "group" ? null : g.origin) as Extract<AnnotationObject, { kind: "crop" }> | null;
+      // A click on the crop or its handle leaves it as it was, which is no edit and no undo step.
+      if (was && was.rect.x === rect.x && was.rect.y === rect.y && was.rect.width === rect.width && was.rect.height === rect.height) {
+        this.set(before);
+        return;
+      }
+      this.set(this.replace(object.id, { ...object, rect }));
     }
     if (this.doc.objects !== before) {
       this.history.push(this.step(before));

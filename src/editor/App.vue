@@ -22,8 +22,8 @@ import RedactionNotice from "../annotate/RedactionNotice.vue";
 import Surface from "../annotate/Surface.vue";
 import { context2d, exportArea, redactedPixels, renderExport, scratchCanvas, type ImageSource } from "../annotate/compose";
 import { AnnotationEngine, TOOL_OF } from "../annotate/engine";
-import { defaultPrefs, flushPrefs, loadPrefs, savePrefs, type ToolId as AnnotateTool } from "../annotate/prefs";
-import type { Bytes, PixelRect } from "../annotate/redact";
+import { defaultPrefs, flushPrefs, sharePrefs, type ToolId as AnnotateTool } from "../annotate/prefs";
+import { isRedaction, type Bytes, type PixelRect } from "../annotate/redact";
 import { TEXT_LAYER, textLayerComponent, type TextLayerContext, type View } from "../annotate/textLayer";
 import { useSnapWords } from "../annotate/useSnapWords";
 import { useVoiceNotes } from "../annotate/useVoiceNotes";
@@ -50,7 +50,7 @@ import { useRecognition } from "../ocr/useRecognition";
 import SensitiveMarks from "../ocr/SensitiveMarks.vue";
 import SensitivePanel from "../ocr/SensitivePanel.vue";
 import { useSensitive } from "../ocr/sensitive";
-import { CURRENT_VERSION, parseDocument, serializeDocument, writeBeautify, type AnnotationDocument, type BeautifyStyle } from "../lib/annotate";
+import { CURRENT_VERSION, parseDocument, serializeDocument, writeBeautify, type AnnotationDocument, type AnnotationObject, type BeautifyStyle } from "../lib/annotate";
 import { ApiError, on, onWindow } from "../lib/api/core";
 import {
   EDITOR_LEAVE_ASKED,
@@ -108,7 +108,6 @@ function emptyDocument(width: number, height: number, scale: number): Annotation
 // ------------------------------------------------------------------------------- the state
 
 const engine = new AnnotationEngine(emptyDocument(1, 1, 1), defaultPrefs());
-engine.onPrefs = savePrefs;
 const noticeShown = ref(false);
 engine.onRedaction = () => (noticeShown.value = true);
 const rev = computed(() => engine.rev.value);
@@ -123,11 +122,13 @@ const loading = ref(false);
 const busy = ref(false);
 
 const canvasEl = ref<HTMLElement | null>(null);
-const railEl = ref<HTMLElement | null>(null);
+const toolsEl = ref<HTMLElement | null>(null);
 const optionsEl = ref<HTMLElement | null>(null);
-/** A window too short for the rail, or a canvas too narrow for the options, scrolls it; otherwise
- * their tooltips may reach past their edge. */
-const railScrolls = ref(false);
+/** A window too short for the tools, or a canvas too narrow for the options, scrolls them;
+ * otherwise their tooltips may reach past their edge. */
+const toolsScroll = ref(false);
+/** The ends of the scrolled tools that hide more of them, where the tools fade out. */
+const toolsMore = reactive({ above: false, below: false });
 const optionsScroll = ref(false);
 const room = reactive<Room>({ width: 0, height: 0, top: 24, bottom: OPTIONS_ROOM });
 const view = ref<View>({ k: 1, ox: 0, oy: 0 });
@@ -166,12 +167,12 @@ const area = computed<PixelRect | null>((previous) => {
 });
 /** What the options strip shows: the selected object's tool, whose choices then restyle that
  * object, else the chosen tool. Crop mode keeps the crop's ratios. */
-const pick = computed<{ tool: AnnotateTool; object: boolean } | null>(() => {
+const pick = computed<{ tool: AnnotateTool; object: AnnotationObject | null } | null>(() => {
   void rev.value;
   if (!source.value) return null;
   const object = cropMode.value ? null : engine.selected();
-  if (object) return { tool: TOOL_OF[object.kind], object: true };
-  return engine.tool ? { tool: engine.tool, object: false } : null;
+  if (object) return { tool: TOOL_OF[object.kind], object };
+  return engine.tool ? { tool: engine.tool, object: null } : null;
 });
 const percent = computed(() => percentOf(view.value.k, scale.value));
 const pct = (n: number) => t("editor.percent", { n: Math.round(n) });
@@ -235,10 +236,22 @@ const gridStyle = computed(() => {
   const k = view.value.k;
   return { ...boxStyle(screen(area.value)), backgroundSize: `${k}px ${k}px` };
 });
+/** The height of the crop hint, and its place over the options strip. */
+const HINT = 30;
+const HINT_BOTTOM = 60;
 const cropBox = computed(() => {
   void rev.value;
   const c = engine.crop();
   return cropMode.value && c ? { screen: screen(c), width: Math.round(c.width), height: Math.round(c.height) } : null;
+});
+/** The hint stands over the options strip, and above the crop's lower edge when it would cover the
+ * handle there. */
+const hintBottom = computed(() => {
+  const box = cropBox.value?.screen;
+  if (!box) return HINT_BOTTOM;
+  const edge = room.height - box.y - box.h;
+  const covers = edge > HINT_BOTTOM - HANDLE_HIT && edge < HINT_BOTTOM + HINT + HANDLE_HIT;
+  return covers ? edge + HANDLE_HIT : HINT_BOTTOM;
 });
 /** The dim around the crop as four solid bands on device pixels, as the overlay dims
  * (`paintDim`): the kit's spread shadow repainted the whole canvas on every move of the crop,
@@ -647,6 +660,7 @@ async function incoming(img: EditorImage): Promise<void> {
       asked = next;
       // A note that is still read makes the image one with unsaved drawings.
       await voice.settled();
+      await outputDone();
       const go = await settle(t("editor.unsaved.titleNext"), refusable(next));
       asked = null;
       if (!go) letGo(next);
@@ -720,6 +734,12 @@ function answer(go: boolean): void {
   s?.resolve(go);
 }
 
+/** Resolves once no output is on its way. What closes the window waits for it before it looks for
+ * unsaved drawings, or it would ask about the ones that are just being saved. */
+async function outputDone(): Promise<void> {
+  while (writing) await writing;
+}
+
 async function saveAndGo(): Promise<void> {
   if (await output("save")) answer(true);
 }
@@ -740,9 +760,18 @@ function rendered(): RenderedImage | null {
 
 /** Copy, Save and Save as; resolves whether the image left. `format` names the format Save as
  * suggests instead of the settings' (Save as PNG in the subject chip). */
-async function output(kind: "copy" | "save" | "saveAs", format: ImageFormat | null = null): Promise<boolean> {
-  if (busy.value) return false;
+function output(kind: "copy" | "save" | "saveAs", format: ImageFormat | null = null): Promise<boolean> {
+  if (busy.value) return Promise.resolve(false);
   busy.value = true;
+  const run = write(kind, format).finally(() => (writing = null));
+  writing = run;
+  return run;
+}
+
+/** The output under way. */
+let writing: Promise<boolean> | null = null;
+
+async function write(kind: "copy" | "save" | "saveAs", format: ImageFormat | null): Promise<boolean> {
   try {
     // The image without its background may still be on its way, and a voice note too.
     await baseChain;
@@ -1134,9 +1163,19 @@ function measure(): void {
   if (!el) return;
   room.width = el.clientWidth;
   room.height = el.clientHeight;
-  const rail = railEl.value;
-  railScrolls.value = rail !== null && rail.scrollHeight > rail.clientHeight + 1;
+  measureTools();
 }
+
+function measureTools(): void {
+  const el = toolsEl.value;
+  if (!el) return;
+  const hidden = el.scrollHeight - el.clientHeight;
+  toolsScroll.value = hidden > 1;
+  toolsMore.above = hidden > 1 && el.scrollTop > 1;
+  toolsMore.below = hidden > 1 && el.scrollTop < hidden - 1;
+}
+// Settings can add the microphone of voice notes to the tools.
+watch(() => tools.value.length, measureTools, { flush: "post" });
 
 function measureOptions(): void {
   const strip = optionsEl.value;
@@ -1380,7 +1419,8 @@ function onKeyDown(e: KeyboardEvent): void {
   }
   // The beautify panel's sliders keep only their own keys (`BeautifyPanel.vue`).
   const slider = target instanceof HTMLInputElement && target.type === "range";
-  if (target && (target.isContentEditable || (!slider && ["INPUT", "TEXTAREA"].includes(target.tagName)))) return;
+  // A text that just ended leaves its output chord to the page.
+  if (target && ((target.isContentEditable && engine.editingId) || (!slider && ["INPUT", "TEXTAREA"].includes(target.tagName)))) return;
   // A menu such as the zoom one keeps the focus after its pick; it keeps only the keys that drive
   // it, so the single-key shortcuts go on working.
   if (target?.tagName === "SELECT" && /^(Arrow|Page|Home$|End$|Enter$|Tab$|Escape$| $)/.test(e.key)) return;
@@ -1412,6 +1452,10 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
   if (e.key === " " && !command) {
+    // Space presses a button the user reached with the keyboard. One that was clicked keeps the
+    // focus on Windows, and there Space still takes the hand.
+    const button = target?.closest("button");
+    if (button && button !== clicked) return;
     e.preventDefault();
     spaceHeld.value = true;
     cursor.value = "grab";
@@ -1492,6 +1536,22 @@ function onKeyUp(e: KeyboardEvent): void {
   }
 }
 
+/** The button whose focus came from a click and not from the keyboard. `:focus-visible` cannot tell
+ * them apart, because the key press itself turns it on. */
+let clicked: Element | null = null;
+
+function onClick(e: MouseEvent): void {
+  // A click a key makes has no count.
+  clicked = e.detail > 0 && e.target instanceof Element ? e.target.closest("button") : null;
+}
+
+/** The release of a key held while the window loses the keyboard never arrives. */
+function onBlur(): void {
+  if (!spaceHeld.value) return;
+  spaceHeld.value = false;
+  if (!pan) cursor.value = "default";
+}
+
 // ------------------------------------------------------------------------------- wiring
 
 async function release(): Promise<void> {
@@ -1506,6 +1566,7 @@ let resize: ResizeObserver | null = null;
 onMounted(async () => {
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
   if (canvasEl.value) {
     resize = new ResizeObserver(() => {
       measure();
@@ -1514,11 +1575,7 @@ onMounted(async () => {
     resize.observe(canvasEl.value);
   }
   measure();
-  void loadPrefs().then((prefs) => {
-    engine.prefs = prefs;
-    engine.rev.value += 1;
-  });
-
+  void sharePrefs(engine).then((stop) => stops.push(stop));
   void loadSettings();
   const win = getCurrentWebviewWindow();
   stops.push(await on<Settings>(SETTINGS_CHANGED, (next) => (settings.value = next)));
@@ -1542,6 +1599,8 @@ onMounted(async () => {
       // closing then would take a capture away that cannot be taken again.
       if (closing || receiving) return;
       if (!(await voice.settled())) return;
+      await outputDone();
+      if (closing || receiving) return;
       if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
       if (closing || receiving) return;
       closing = true;
@@ -1560,6 +1619,8 @@ onMounted(async () => {
       void editor_set_unsaved(dirty.value).catch(() => {});
       if (closing || receiving) return;
       if (!(await voice.settled())) return;
+      await outputDone();
+      if (closing || receiving) return;
       if (dirty.value && !(await settle(t("editor.unsaved.title"), true))) return;
       try {
         await editor_set_unsaved(false);
@@ -1580,6 +1641,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("keyup", onKeyUp);
+  window.removeEventListener("blur", onBlur);
   resize?.disconnect();
   optionsResize.disconnect();
   cancelAnimationFrame(ringFrame);
@@ -1588,7 +1650,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="e-window">
+  <div class="e-window" @click.capture="onClick" @focusout="clicked = null">
     <header class="g-toolbar">
       <div class="e-doc">
         <span class="e-doc-name">{{ image?.name ?? t("window.editor") }}</span>
@@ -1642,31 +1704,35 @@ onUnmounted(() => {
     </header>
 
     <div class="e-main">
-      <div
-        ref="railEl"
-        class="e-rail"
-        role="toolbar"
-        aria-orientation="vertical"
-        :aria-label="t('overlay.tools')"
-        :data-scrolls="railScrolls || undefined"
-      >
-        <template v-for="(item, i) in tools" :key="item ? item.id : `d${i}`">
-          <span v-if="!item" class="g-divider" role="separator" />
-          <TipWrap v-else :tip="t(item.label)" :caps="caps(item.key)" side="right">
-            <button
-              type="button"
-              class="g-btn"
-              :aria-label="t(item.label)"
-              :aria-pressed="item.id === 'voice' ? voice.pill.value === 'listening' : item.momentary ? undefined : tool === item.id || (item.id === 'sensitive' && sensitive.open.value)"
-              :disabled="!source || (item.id === 'undo' && !undoable) || (item.id === 'redo' && !redoable)"
-              @mousedown="item.id === 'voice' && pressVoice($event)"
-              @click="chooseTool(item.id)"
-            >
-              <GIcon :name="toolIcon(item.id)" />
-            </button>
-          </TipWrap>
-        </template>
+      <div class="e-rail" role="toolbar" aria-orientation="vertical" :aria-label="t('overlay.tools')">
+        <div
+          ref="toolsEl"
+          class="e-rail-tools"
+          :data-scrolls="toolsScroll || undefined"
+          :data-above="toolsMore.above || undefined"
+          :data-below="toolsMore.below || undefined"
+          @scroll="measureTools"
+        >
+          <template v-for="(item, i) in tools" :key="item ? item.id : `d${i}`">
+            <span v-if="!item" class="g-divider" role="separator" />
+            <TipWrap v-else :tip="t(item.label)" :caps="caps(item.key)" side="right">
+              <button
+                type="button"
+                class="g-btn"
+                :aria-label="t(item.label)"
+                :aria-pressed="item.id === 'voice' ? voice.pill.value === 'listening' : item.momentary ? undefined : tool === item.id || (item.id === 'sensitive' && sensitive.open.value)"
+                :disabled="!source || (item.id === 'undo' && !undoable) || (item.id === 'redo' && !redoable)"
+                @mousedown="item.id === 'voice' && pressVoice($event)"
+                @click="chooseTool(item.id)"
+              >
+                <GIcon :name="toolIcon(item.id)" />
+              </button>
+            </TipWrap>
+          </template>
+        </div>
+        <GIcon v-if="toolsMore.above" class="e-rail-more" data-end="above" name="chevron-up" :size="12" aria-hidden="true" />
         <span class="e-rail-end">
+          <GIcon v-if="toolsMore.below" class="e-rail-more" data-end="below" name="chevron-down" :size="12" aria-hidden="true" />
           <TipWrap :tip="t('beautify.title')" :caps="['F']" side="right">
             <button
               type="button"
@@ -1713,7 +1779,7 @@ onUnmounted(() => {
           <div class="g-size e-crop-size" :style="{ left: px(cropBox.screen.x), top: px(Math.max(8, cropBox.screen.y - 30)) }">
             {{ cropBox.width }}<span class="g-size-x">×</span>{{ cropBox.height }}
           </div>
-          <div class="g-hint e-crop-hint">
+          <div class="g-hint e-crop-hint" :style="{ bottom: px(hintBottom) }">
             <span>{{ t("editor.crop.title") }}</span>
             <span class="g-divider" role="separator" />
             <kbd class="g-kbd">↩</kbd><span class="g-muted">{{ t("editor.crop.apply") }}</span>
@@ -1757,10 +1823,10 @@ onUnmounted(() => {
           <OptionsStrip :engine="engine" :tool="pick.tool" :snap-problem="snapProblem" />
           <template v-if="pick.object">
             <span class="g-divider" role="separator" />
-            <TipWrap :tip="t('annotate.bringForward')" :caps="['⌘', ']']">
+            <TipWrap v-if="!isRedaction(pick.object)" :tip="t('annotate.bringForward')" :caps="['⌘', ']']">
               <button type="button" class="g-btn" data-size="small" :aria-label="t('annotate.bringForward')" @click="arrange(1)"><GIcon name="bring-forward" :size="16" /></button>
             </TipWrap>
-            <TipWrap :tip="t('annotate.sendBackward')" :caps="['⌘', '[']">
+            <TipWrap v-if="!isRedaction(pick.object)" :tip="t('annotate.sendBackward')" :caps="['⌘', '[']">
               <button type="button" class="g-btn" data-size="small" :aria-label="t('annotate.sendBackward')" @click="arrange(-1)"><GIcon name="send-backward" :size="16" /></button>
             </TipWrap>
             <TipWrap :tip="t('annotate.delete')" :caps="['⌫']">
@@ -1957,8 +2023,9 @@ onUnmounted(() => {
   z-index: 13;
 }
 .e-rail-end {
+  position: relative;
   display: flex;
-  margin-top: auto;
+  flex: none;
   padding-top: 8px;
 }
 .e-rail .g-btn[data-on] {
@@ -2034,7 +2101,6 @@ onUnmounted(() => {
   position: absolute;
   z-index: 7;
   left: 50%;
-  bottom: 60px;
   transform: translateX(-50%);
 }
 .e-textlayer {
@@ -2051,16 +2117,57 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
   width: 48px;
   padding: 8px 0;
   background: var(--win-toolbar);
   box-shadow: inset calc(-1 * var(--hairline)) 0 0 var(--win-line);
 }
-.e-rail[data-scrolls] {
-  overflow-y: auto;
+.e-rail-tools {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
 }
-.e-rail > .g-divider {
+/* The tools fade out under a small arrow where more of them wait, which a scroll bar would say at
+   the cost of half the rail. */
+.e-rail-tools[data-scrolls] {
+  overflow-y: auto;
+  scrollbar-width: none;
+  scroll-padding: 24px 0;
+}
+.e-rail-tools[data-scrolls]::-webkit-scrollbar {
+  display: none;
+}
+.e-rail-tools[data-above] {
+  --above: 24px;
+}
+.e-rail-tools[data-below] {
+  --below: 24px;
+}
+.e-rail-tools:is([data-above], [data-below]) {
+  -webkit-mask-image: linear-gradient(transparent, #000 var(--above, 0px), #000 calc(100% - var(--below, 0px)), transparent);
+  mask-image: linear-gradient(transparent, #000 var(--above, 0px), #000 calc(100% - var(--below, 0px)), transparent);
+}
+.e-rail-more {
+  position: absolute;
+  left: 50%;
+  margin-left: -6px;
+  color: var(--surface-text-muted);
+  pointer-events: none;
+}
+.e-rail-more[data-end="above"] {
+  top: 0;
+}
+.e-rail-more[data-end="below"] {
+  top: -8px;
+}
+.e-rail-tools > * {
+  flex: none;
+}
+.e-rail-tools > .g-divider {
   width: 20px;
   height: var(--hairline);
   margin: 5px 0;
@@ -2208,8 +2315,8 @@ onUnmounted(() => {
 .e-actual {
   height: 28px;
 }
+/* "Fit · 92 %" is longer in some languages. */
 .e-zoomsel {
-  min-width: 0;
-  width: 136px;
+  min-width: 136px;
 }
 </style>

@@ -317,6 +317,8 @@
   "editor.delete": "削除",
   "editor.rowAction": "{name}を{action}",
   "editor.objectsFoot": "上の行ほど手前に表示されます。ドラッグすると行の順序を入れ替えられます。",
+  "editor.redactions": "画像に焼き込まれるもの",
+  "editor.redactionsFoot": "ぼかしとモザイクが隠すのは画像だけで、描いたものは常にその上に表示されます。",
   "editor.objectsEmpty": "描いたオブジェクトがここに一覧表示されます。",
   "editor.empty.title": "開いている画像はありません",
   "editor.empty.text": "画像ファイルをここにドロップするか、履歴からキャプチャを開いてください。",

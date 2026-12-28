@@ -317,6 +317,8 @@
   "editor.delete": "Eliminar",
   "editor.rowAction": "{action} {name}",
   "editor.objectsFoot": "La fila superior cubre las de abajo, y las filas se reordenan al arrastrarlas.",
+  "editor.redactions": "Integrado en la imagen",
+  "editor.redactionsFoot": "El desenfoque y la pixelación ocultan solo la imagen, y los dibujos siempre quedan visibles encima.",
   "editor.objectsEmpty": "Los objetos que dibujes aparecen aquí.",
   "editor.empty.title": "No hay ninguna imagen abierta",
   "editor.empty.text": "Suelta aquí un archivo de imagen o abre una captura desde el historial.",
