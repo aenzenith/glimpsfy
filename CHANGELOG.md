@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.11.2](https://github.com/aenzenith/glimpsfy/compare/v0.11.1...v0.11.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **editor:** keys, the crop and the order of objects did not do what they showed ([f94c359](https://github.com/aenzenith/glimpsfy/commit/f94c35928fceb9dc3454c4c78a9507caeb9a25af))
+* **history:** captures were lost when the database, a save or a quit went wrong ([f69589a](https://github.com/aenzenith/glimpsfy/commit/f69589a0c8b1808f93f60b8b144b8e5d465b6988))
+* **overlay:** the bars covered each other and the size label near the screen's edges ([2893f28](https://github.com/aenzenith/glimpsfy/commit/2893f28f7eefb976931d3cf00799e794890d2a1f))
+* **toast:** toasts, pins and the shelf did not say where a file went or what failed ([ac04b42](https://github.com/aenzenith/glimpsfy/commit/ac04b42381c895df92fffb3d8de86b2bf56d66f6))
+
 ## [0.11.1](https://github.com/aenzenith/glimpsfy/compare/v0.11.0...v0.11.1) (2026-12-25)
 
 
