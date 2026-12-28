@@ -217,11 +217,11 @@ async function openSend(): Promise<void> {
   const source: SendSource = { kind: "shelf", ids: ids(chosen.value) };
   try {
     const targets = await send_list_targets();
-    const rows: (MenuItem | PredefinedMenuItem)[] = [await MenuItem.new({ text: t("send.copyPath"), action: () => void run("send_copy_path", send_copy_path(source)) })];
+    const rows: (MenuItem | PredefinedMenuItem)[] = [await MenuItem.new({ text: t("send.copyPath"), action: () => void run("send_copy_path", send_copy_path(source, true)) })];
     if (targets.targets.length) rows.push(await PredefinedMenuItem.new({ item: "Separator" }));
     for (const app of targets.targets) {
       const text = app.installed ? app.name : `${app.name} · ${t("send.missing")}`;
-      rows.push(await MenuItem.new({ text, enabled: app.installed, action: () => void run("send_to_app", send_to_app(source, app.bundleId)) }));
+      rows.push(await MenuItem.new({ text, enabled: app.installed, action: () => void run("send_to_app", send_to_app(source, app.bundleId, true)) }));
     }
     rows.push(await PredefinedMenuItem.new({ item: "Separator" }));
     rows.push(await MenuItem.new({ text: t("send.editTargets"), action: () => void run("window_open_settings", window_open_settings("output")) }));
@@ -239,7 +239,7 @@ const buttons = computed<Button[]>(() => {
     { key: "combine", icon: "combine", label: combineOff.value ?? t("shelf.combine"), off: !!combineOff.value, run: combine },
     can("sendToApp")
       ? { key: "send", icon: "send", label: t("send.send"), run: () => void openSend() }
-      : { key: "path", icon: "path", label: t("send.copyPath"), run: () => void run("send_copy_path", send_copy_path({ kind: "shelf", ids: ids(chosen.value) })) },
+      : { key: "path", icon: "path", label: t("send.copyPath"), run: () => void run("send_copy_path", send_copy_path({ kind: "shelf", ids: ids(chosen.value) }, true)) },
     { key: "save", icon: "save", label: t("shelf.save"), run: () => void save() },
     { key: "clear", icon: "trash", label: t(some ? "shelf.remove" : "shelf.clear"), run: clear },
   ];

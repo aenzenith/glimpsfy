@@ -8,12 +8,13 @@
 // the wheel zooms at the pointer up to 800 % and ⌘0 returns to actual size; 1–9 set the opacity
 // to 10–90 % and 0 to 100 %; ⌘L locks it (clicks go through, ⌥ wakes it); ⌘M or a double-click
 // collapses it to a 96 pt tile at its top-left and restores it; ⌘C ⌘S ⌘O ⌘W ⌥⌘W copy, save, edit
-// and close. The right button opens the native menu.
+// and close. The right button opens the native menu, and so does the More button of the row.
 //
 // A live pin (`live.ts`) draws the newest picture of its window over the still it opened with.
 // Its row names what the picture is (live, paused, old), Space pauses it, ⌘G goes to the window
 // it shows, and a veil says when that window is minimised, hidden or closed.
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
+import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 
@@ -55,12 +56,16 @@ const MAX_ZOOM = 8;
 const TILE = 96;
 /** The smallest side a corner drag leaves the image. */
 const MIN_SIDE = 40;
-/** Below this width only Copy and Opacity fit in the tools (DESIGN.md). */
-const NARROW = 220;
-/** Below this width a live pin's label shrinks to its dot, so its six buttons keep their room. */
-const NARROW_LIVE = 330;
+/** Below this width only Copy, Opacity and More fit in the tools (DESIGN.md). */
+const NARROW = 250;
+/** Below this width only Close and More are left. */
+const TINY = 170;
+/** Below this width More is the only button, and its menu closes the pin. */
+const SMALLEST = 100;
+/** Below this width a live pin's label shrinks to its dot, so its seven buttons keep their room. */
+const NARROW_LIVE = 360;
 /** Below this width the button that makes a frozen pin live shows its icon instead of its name. */
-const NARROW_GO_LIVE = 300;
+const NARROW_GO_LIVE = 330;
 /** A veil needs this much room for its sentence and its buttons. */
 const VEIL_ROOM = { width: 200, height: 120 };
 const ERROR_MS = 4000;
@@ -90,6 +95,9 @@ const aspect = computed(() => naturalWidth.value / naturalHeight.value);
 const narrow = computed(() => width.value - 2 * margin.value < NARROW);
 /** The opacity slider takes what Close, the Opacity button and the value leave of the top row. */
 const sliderWidth = computed(() => Math.round(Math.min(112, Math.max(40, width.value - 2 * margin.value - 132))));
+const tiny = computed(() => width.value - 2 * margin.value < TINY);
+const smallest = computed(() => width.value - 2 * margin.value < SMALLEST);
+watch(tiny, (now) => now && (showOpacity.value = false));
 const controls = computed(() => !locked.value && !collapsedFrom.value);
 const percent = (value: number) => t("pin.percent", { p: Math.round(value) });
 
@@ -131,15 +139,30 @@ async function lookForSource(): Promise<void> {
   if (!info.value || isLive.value) return;
   canGoLive.value = await pin_live_available().catch(() => false);
 }
-/** The same part goes on live, in the same place and size. */
+/** The same part goes on live, in the same place and size. A window's image that came with its
+ * shadow is cut to the window (pins/live.rs), and the pin shrinks to that part where it lies. */
 const goLive = () =>
   attempt(async () => {
     if (!info.value || isLive.value || !(await pin_live_start())) return;
-    info.value = { ...info.value, live: true };
+    const { body } = info.value;
+    if (body) await showPart(body);
+    else info.value = { ...info.value, live: true };
     showOpacity.value = false;
     await nextTick();
     await live.follow();
   });
+
+async function showPart(body: LogicalRect): Promise<void> {
+  const frame = collapsedFrom.value ?? (await pin_frame());
+  const image = imageOf(frame);
+  const k = image.width / naturalWidth.value;
+  const part = frameOf({ x: image.x + body.x * k, y: image.y + body.y * k, width: body.width * k, height: body.height * k });
+  await load();
+  zoom.value = 1;
+  offset.value = { x: 0, y: 0 };
+  if (collapsedFrom.value) collapsedFrom.value = part;
+  else setFrame(part);
+}
 
 const togglePause = () => attempt(() => pin_live_pause(!live.paused.value));
 const retryLive = () => attempt(() => pin_live_pause(false));
@@ -380,7 +403,8 @@ async function toggleAllSpaces(): Promise<void> {
 // ------------------------------------------------------------------------------------ actions
 
 const copy = () => attempt(pin_copy);
-const save = () => attempt(pin_save);
+// The core says in a toast what became of a save, also when it failed.
+const save = () => pin_save().catch((cause) => console.warn("pin save", cause));
 // A history pin opens its entry with the drawings; any other pin opens its own copy of the image.
 const edit = () => attempt(pin_edit);
 const close = () => attempt(pin_close);
@@ -388,9 +412,18 @@ const closeAll = () => attempt(pin_close_all);
 
 // --------------------------------------------------------------------------------------- menu
 
-async function contextMenu(event: MouseEvent): Promise<void> {
+function contextMenu(event: MouseEvent): void {
   event.preventDefault();
-  if (locked.value && !optionHeld.value) return;
+  if (!locked.value || optionHeld.value) void openMenu();
+}
+
+/** The same menu under the More button. */
+function moreMenu(event: MouseEvent): void {
+  const button = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  void openMenu(new LogicalPosition(button.left, button.bottom + 4));
+}
+
+async function openMenu(at?: LogicalPosition): Promise<void> {
   const separator = () => PredefinedMenuItem.new({ item: "Separator" });
   try {
     const items: (MenuItem | CheckMenuItem | Submenu | PredefinedMenuItem)[] = [
@@ -448,7 +481,7 @@ async function contextMenu(event: MouseEvent): Promise<void> {
       await MenuItem.new({ text: t("pin.menu.closeAll"), accelerator: "Alt+CmdOrCtrl+W", action: () => void closeAll() }),
     );
     const menu = await Menu.new({ items });
-    await menu.popup();
+    await menu.popup(at);
   } catch (cause) {
     console.warn("pin menu", cause);
   }
@@ -496,16 +529,23 @@ const resized = () => {
   height.value = window.innerHeight;
 };
 
+async function load(): Promise<void> {
+  const now = await pin_info();
+  const bytes = await pin_image();
+  const old = src.value;
+  const blob = new Blob([bytes], { type: now.imageType === "jpeg" ? "image/jpeg" : "image/png" });
+  info.value = now;
+  src.value = URL.createObjectURL(blob);
+  if (old) URL.revokeObjectURL(old);
+}
+
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
   window.addEventListener("resize", resized);
   try {
-    info.value = await pin_info();
-    allSpaces.value = info.value.allSpaces;
-    const bytes = await pin_image();
-    const blob = new Blob([bytes], { type: info.value.imageType === "jpeg" ? "image/jpeg" : "image/png" });
-    src.value = URL.createObjectURL(blob);
-    if (info.value.live) await live.follow();
+    await load();
+    allSpaces.value = info.value?.allSpaces ?? true;
+    if (isLive.value) await live.follow();
     else await lookForSource();
   } catch (cause) {
     error.value = t("pin.loadFailed");
@@ -536,6 +576,7 @@ onUnmounted(() => {
     :title="collapsedFrom ? t('pin.collapsed') : undefined"
     :data-locked="locked && !optionHeld ? '' : undefined"
     :data-collapsed="collapsedFrom ? '' : undefined"
+    :data-shadowed="info?.body ? '' : undefined"
     :style="{ inset: `${margin}px`, '--pin-alpha': alpha }"
     @pointerdown="pinDown"
     @pointerenter="lookForSource"
@@ -568,7 +609,7 @@ onUnmounted(() => {
 
     <template v-if="controls">
       <div class="s-pin-scrim" aria-hidden="true" />
-      <div v-if="!isLive" class="s-pin-close">
+      <div v-if="!isLive && !smallest" class="s-pin-close">
         <TipWrap :tip="t('pin.close')" :caps="['⌘', 'W']" side="below" align="start">
           <button type="button" class="g-btn" data-size="small" :aria-label="t('pin.close')" @click="close">
             <GIcon name="close" :size="16" />
@@ -576,10 +617,10 @@ onUnmounted(() => {
         </TipWrap>
       </div>
       <!-- A live pin's row: what the picture is, then pause, opacity, lock, the source, copy and
-           close. Save and Edit stay in the menu and on their keys. -->
+           the menu, close. Save and Edit are in the menu and on their keys. -->
       <div v-if="isLive" class="s-pin-tools" role="toolbar" :aria-label="t('pin.tools')">
         <template v-if="!showOpacity">
-          <TipWrap v-if="!live.veil.value" :tip="live.paused.value ? t('live.resume') : t('live.pause')" :caps="['Space']" side="below" align="end">
+          <TipWrap v-if="!tiny && !live.veil.value" :tip="live.paused.value ? t('live.resume') : t('live.pause')" :caps="['Space']" side="below" align="end">
             <button type="button" class="g-btn" data-size="small" :aria-label="live.paused.value ? t('live.resume') : t('live.pause')" @click="togglePause">
               <GIcon :name="live.paused.value ? 'play' : 'pause'" :size="16" />
             </button>
@@ -599,9 +640,14 @@ onUnmounted(() => {
               <GIcon name="external-link" :size="16" />
             </button>
           </TipWrap>
-          <TipWrap :tip="t('pin.copy')" :caps="['⌘', 'C']" side="below" align="end">
+          <TipWrap v-if="!tiny" :tip="t('pin.copy')" :caps="['⌘', 'C']" side="below" align="end">
             <button type="button" class="g-btn" data-size="small" :aria-label="t('pin.copy')" @click="copy">
               <GIcon name="copy" :size="16" />
+            </button>
+          </TipWrap>
+          <TipWrap :tip="t('popover.more')" side="below" align="end">
+            <button type="button" class="g-btn" data-size="small" aria-haspopup="menu" :aria-label="t('popover.more')" @click="moreMenu">
+              <GIcon name="more" :size="16" />
             </button>
           </TipWrap>
         </template>
@@ -622,7 +668,7 @@ onUnmounted(() => {
           />
           <span class="s-pin-value">{{ percent(alpha * 100) }}</span>
         </template>
-        <TipWrap :tip="t('pin.close')" :caps="['⌘', 'W']" side="below" align="end">
+        <TipWrap v-if="!smallest" :tip="t('pin.close')" :caps="['⌘', 'W']" side="below" align="end">
           <button type="button" class="g-btn" data-size="small" :aria-label="t('pin.close')" @click="close">
             <GIcon name="close" :size="16" />
           </button>
@@ -630,7 +676,7 @@ onUnmounted(() => {
       </div>
       <div v-else class="s-pin-tools" role="toolbar" :aria-label="t('pin.tools')">
         <template v-if="!showOpacity">
-          <template v-if="canGoLive">
+          <template v-if="canGoLive && !tiny">
             <TipWrap v-if="imageWidth < NARROW_GO_LIVE" :tip="t('live.goLive')" side="below">
               <button type="button" class="g-btn" data-size="small" :aria-label="t('live.goLive')" @click="goLive">
                 <GIcon name="pin-live" :size="16" />
@@ -638,7 +684,7 @@ onUnmounted(() => {
             </TipWrap>
             <button v-else type="button" class="g-button s-pin-go-live" data-variant="primary" @click="goLive">{{ t("live.goLive") }}</button>
           </template>
-          <TipWrap :tip="t('pin.copy')" :caps="['⌘', 'C']" side="below">
+          <TipWrap v-if="!tiny" :tip="t('pin.copy')" :caps="['⌘', 'C']" side="below">
             <button type="button" class="g-btn" data-size="small" :aria-label="t('pin.copy')" @click="copy">
               <GIcon name="copy" :size="16" />
             </button>
@@ -649,7 +695,7 @@ onUnmounted(() => {
             </button>
           </TipWrap>
         </template>
-        <TipWrap :tip="t('pin.opacity')" side="below" align="end">
+        <TipWrap v-if="!tiny" :tip="t('pin.opacity')" side="below" align="end">
           <button
             type="button"
             class="g-btn"
@@ -678,6 +724,11 @@ onUnmounted(() => {
         <TipWrap v-else-if="!narrow" :tip="t('pin.edit')" :caps="['⌘', 'O']" side="below" align="end">
           <button type="button" class="g-btn" data-size="small" :aria-label="t('pin.edit')" @click="edit">
             <GIcon name="external-link" :size="16" />
+          </button>
+        </TipWrap>
+        <TipWrap v-if="!showOpacity" :tip="t('popover.more')" side="below" align="end">
+          <button type="button" class="g-btn" data-size="small" aria-haspopup="menu" :aria-label="t('popover.more')" @click="moreMenu">
+            <GIcon name="more" :size="16" />
           </button>
         </TipWrap>
       </div>
@@ -750,6 +801,9 @@ onUnmounted(() => {
   opacity: var(--pin-alpha);
   pointer-events: none;
 }
+/* A window's own image brings its shadow, so the pin draws no second one around it. */
+.s-pin[data-shadowed]::before,
+.s-pin[data-shadowed]::after { box-shadow: none; }
 .s-pin-media {
   position: absolute;
   inset: 0;

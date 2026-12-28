@@ -54,8 +54,10 @@ export const shelf_state = () => call<ShelfView>("shelf_state");
 export const shelf_image = (id: number) => call<ArrayBuffer>("shelf_image", { id });
 /** Opens the shelf, even an empty one, which then takes in the captures that follow. */
 export const shelf_open = () => call<void>("shelf_open");
-/** Puts the capture a toast reports on the shelf, and opens it. */
-export const shelf_add = (captureId: CaptureId) => call<void>("shelf_add", { captureId });
+/** Puts the capture a toast reports on the shelf, and opens it. A toast says why it failed. */
+export const shelf_add = (captureId: CaptureId, displayId: number | null) => call<void>("shelf_add", { captureId, displayId });
+/** Puts a screenshot of the history on the shelf, and opens it. A toast says why it failed. */
+export const shelf_add_entry = (entryId: string) => call<void>("shelf_add_entry", { entryId });
 /** The page measured its glass; the window takes that size. */
 export const shelf_fit = (width: number, height: number, radius: number) => call<void>("shelf_fit", { width, height, radius });
 export const shelf_collapse = (collapsed: boolean) => call<void>("shelf_collapse", { collapsed });

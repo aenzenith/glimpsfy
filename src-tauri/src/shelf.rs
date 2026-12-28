@@ -24,10 +24,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use glimpsfy_capture::{DisplayId, LogicalPoint, LogicalRect};
-use glimpsfy_history::{Entry, EntryId};
+use glimpsfy_history::{Entry, EntryId, EntryKind};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
 use crate::commands::capture::CaptureId;
@@ -36,9 +36,9 @@ use crate::commands::history;
 use crate::commands::shelf::events::{ShelfItem, ShelfView, CHANGED, COMBINE_REQUESTED};
 use crate::commands::shelf::ShelfToast;
 use crate::commands::windows::WindowKind;
-use crate::output::{self, Origin};
+use crate::output::{self, Origin, OutputAction, Report};
 use crate::settings::ShelfSide;
-use crate::windows::{self, Toast, ToastKind};
+use crate::windows::{self, FailedAct, Toast, ToastKind};
 use crate::{trace, AppState};
 
 pub const LABEL: &str = "shelf";
@@ -79,8 +79,18 @@ struct Item {
     name: String,
     size: (u32, u32),
     thumbnail: Option<PathBuf>,
+    /// What Save made of it, so a second Save writes no second file.
+    saved: Option<Saved>,
     /// The file is there. An image that waits for it keeps its place and is not shown yet.
     ready: bool,
+}
+
+/// A save of an image: from which file, into which folder of the settings, and the file it wrote.
+#[derive(Clone, Debug)]
+struct Saved {
+    from: PathBuf,
+    folder: PathBuf,
+    path: PathBuf,
 }
 
 /// Images that left the shelf together, and where each of them stood.
@@ -115,6 +125,7 @@ impl Contents {
             name: String::new(),
             size,
             thumbnail: None,
+            saved: None,
             ready: false,
         });
         Some(self.next)
@@ -426,7 +437,7 @@ fn fill(app: &AppHandle, id: u64, source: CommandResult<Source>) {
         Err(error) => {
             trace::log(format!("[glimpsfy] shelf: a capture has no file: {}", error.message));
             state().contents.items.retain(|i| i.id != id || i.ready);
-            windows::toast_failure(app, None, &error);
+            windows::toast_failed_act(app, FailedAct::Shelf, &error);
             return changed(app);
         }
     };
@@ -457,6 +468,7 @@ fn fill(app: &AppHandle, id: u64, source: CommandResult<Source>) {
                     name: String::new(),
                     size: (0, 0),
                     thumbnail,
+                    saved: None,
                     ready: false,
                 };
                 (Some(left), false)
@@ -491,24 +503,21 @@ fn thumbnail(app: &AppHandle, file: &Path) -> Option<PathBuf> {
 
 /// Puts the capture a toast reports on the shelf and opens it (the toast's plus button). Not on
 /// the main thread, since the history may still be recording the capture.
-pub fn add(app: &AppHandle, capture: CaptureId) -> CommandResult<()> {
-    let recent = output::recent(capture).ok_or_else(|| CommandError::not_found(format!("capture #{}", capture.0)))?;
-    let display = recent.origin.display.as_ref().map(|d| d.id);
+pub fn add(app: &AppHandle, capture: CaptureId, display: Option<DisplayId>) -> CommandResult<()> {
+    let recent =
+        output::recent(capture, display).ok_or_else(|| CommandError::not_found(format!("capture #{}", capture.0)))?;
+    let key = (capture.0, display.map(|d| d.0));
     let reserved = {
         let mut state = state();
         state.collapsed = false;
-        let known = state.contents.items.iter().any(|i| i.capture.0 == capture.0);
-        if known {
-            None
-        } else {
-            let place = state.contents.reserve((capture.0, display.map(|d| d.0)), recent.size);
-            Some(place.ok_or_else(|| CommandError::invalid("the shelf is full"))?)
-        }
+        let known = state.contents.items.iter().any(|i| i.capture == key);
+        (!known).then(|| state.contents.reserve(key, recent.size))
     };
+    let reserved = reserved.map(|place| place.ok_or_else(|| full(app))).transpose()?;
     open(app, display);
     let Some(id) = reserved else { return Ok(()) };
     let entry = history::records(app)
-        .then(|| history::entry_of_capture(capture.0, Duration::from_secs(3)))
+        .then(|| history::entry_of_capture(key, Duration::from_secs(3)))
         .flatten()
         .and_then(|entry| history::store(app).ok()?.get(&entry).ok());
     let source = match entry {
@@ -517,6 +526,37 @@ pub fn add(app: &AppHandle, capture: CaptureId) -> CommandResult<()> {
     };
     fill(app, id, source);
     Ok(())
+}
+
+/// Puts a screenshot of the history on the shelf and opens it. One that is there already stays
+/// where it is.
+pub fn add_entry(app: &AppHandle, id: EntryId) -> CommandResult<()> {
+    let entry = history::store(app)?.get(&id)?;
+    if entry.kind != EntryKind::Screenshot {
+        return Err(CommandError::invalid("the shelf holds screenshots only"));
+    }
+    let source = source_of_entry(app, &entry)?;
+    let size = entry.size.map_or((0, 0), |s| (s.width, s.height));
+    let reserved = {
+        let mut state = state();
+        state.collapsed = false;
+        let known = state.contents.items.iter().any(|i| i.entry.as_ref() == Some(&id));
+        (!known).then(|| state.contents.reserve((0, None), size))
+    };
+    let reserved = reserved.map(|place| place.ok_or_else(|| full(app))).transpose()?;
+    open(app, None);
+    if let Some(place) = reserved {
+        fill(app, place, Ok(source));
+    }
+    Ok(())
+}
+
+/// Says that the shelf is full. The answer is `cancelled`, because the user was told.
+fn full(app: &AppHandle) -> CommandError {
+    let mut toast = Toast::new(ToastKind::ShelfFull);
+    toast.shelf = Some(ShelfToast { count: MAX as u32, ..Default::default() });
+    windows::toast(app, None, toast);
+    CommandError::new(ErrorCode::Cancelled, "the shelf is full")
 }
 
 /// Entries left the history. Those on the shelf leave it too, and the user is told: the retention
@@ -925,32 +965,74 @@ pub fn copy_as_files(files: &[PathBuf]) -> CommandResult<()> {
     copied.map_err(|reason| CommandError::new(ErrorCode::Io, reason))
 }
 
-/// Saves images into the save folder of Settings › Output, never over a file. One that is saved
-/// there already is left as it is.
+/// Saves images the way every save goes (`output::deliver`): the format, the scale, the name and
+/// the folder of Settings › Output, the default folder when that one cannot be written, and never
+/// over a file. An image that is saved there already is left as it is. One toast tells of all of
+/// them, and an image that failed stays unsaved for the next try.
 pub fn save(app: &AppHandle, ids: &[u64]) -> CommandResult<()> {
     let images = ready(app, ids)?;
     let folder = app.state::<AppState>().settings.get().output.save_folder;
-    let failed = |reason: String| {
-        CommandError::new(ErrorCode::Io, format!("The images could not be saved in “{}” ({reason}).", folder.display()))
-    };
-    output::check_folder(&folder).map_err(|problem| failed(problem.to_string()))?;
-    let mut first = None;
+    let (mut paths, mut fallback, mut failure) = (Vec::with_capacity(images.len()), None, None);
+    // One at a time, so no more than one image is in memory.
     for image in &images {
-        let there = !image.item.own && image.file.parent() == Some(folder.as_path());
-        let path = if there {
-            image.file.clone()
-        } else {
-            save_one(&folder, &image.item.name, &image.file).map_err(|error| failed(error.to_string()))?
-        };
-        first.get_or_insert(path);
+        if !image.item.own && image.file.parent() == Some(folder.as_path()) {
+            paths.push(image.file.clone());
+            continue;
+        }
+        if let Some(saved) =
+            image.item.saved.as_ref().filter(|s| s.from == image.file && s.folder == folder && s.path.is_file())
+        {
+            paths.push(saved.path.clone());
+            continue;
+        }
+        match save_one_image(app, image) {
+            Ok((path, from)) => {
+                let saved = Saved { from: image.file.clone(), folder: folder.clone(), path: path.clone() };
+                if let Some(item) = state().contents.items.iter_mut().find(|i| i.id == image.item.id) {
+                    item.saved = Some(saved);
+                }
+                fallback = fallback.or(from);
+                paths.push(path);
+            }
+            // The folders fail for the next image too.
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
     }
-    let mut toast = Toast::new(ToastKind::ShelfSaved);
-    toast.shelf = Some(ShelfToast { count: images.len() as u32, ..Default::default() });
-    toast.folder = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-    toast.path = first.map(|p| p.to_string_lossy().into_owned());
-    windows::toast(app, None, toast);
-    release(app);
-    Ok(())
+    if let Some(first) = paths.first() {
+        let mut toast = Toast::new(ToastKind::ShelfSaved);
+        toast.shelf = Some(ShelfToast { count: paths.len() as u32, ..Default::default() });
+        toast.folder = first.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        toast.path = Some(first.to_string_lossy().into_owned());
+        toast.fallback_from = fallback;
+        windows::toast(app, None, toast);
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => {
+            release(app);
+            Ok(())
+        }
+    }
+}
+
+/// Saves one image and answers its file and the folder that could not take it. It belongs to no
+/// capture any more, and the history has it already or was off, so nothing else is reported.
+fn save_one_image(app: &AppHandle, image: &Ready) -> CommandResult<(PathBuf, Option<String>)> {
+    let entry = image.item.entry.as_ref().and_then(|id| history::store(app).ok()?.get(id).ok());
+    let frame = output::read_image(&image.file, entry.as_ref().and_then(|e| e.scale))?;
+    let mut origin = Origin::unknown(CaptureId(0));
+    if let Some(entry) = entry {
+        origin.taken_at = UNIX_EPOCH + Duration::from_millis(entry.created_at_ms.max(0) as u64);
+        origin.app_name = entry.source.app_name;
+        origin.window_title = entry.source.window_title;
+    }
+    let quiet = Report { toast: false, handoff: false };
+    let done = output::deliver_reported(app, frame, origin, OutputAction::Save, quiet)?;
+    let path = done.path.ok_or_else(|| CommandError::internal("the save answered no file"))?;
+    Ok((path.into(), done.fallback_from))
 }
 
 /// Takes images off the shelf. With `told`, or when an image exists nowhere else, a toast says so

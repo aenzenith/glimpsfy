@@ -101,7 +101,8 @@ impl Sessions {
         self.starting.lock().unwrap_or_else(|p| p.into_inner()).is_none() && self.current().is_none()
     }
 
-    fn next_id(&self) -> CaptureId {
+    /// A number no other capture has; a saved pin that belongs to no capture takes one too.
+    pub(crate) fn next_id(&self) -> CaptureId {
         CaptureId(self.next_id.fetch_add(1, Ordering::SeqCst) + 1)
     }
 }

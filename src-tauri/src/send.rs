@@ -167,7 +167,7 @@ fn resolve(app: &AppHandle, item: Item) -> CommandResult<Resolved> {
                 kind: EntryKind::Screenshot,
                 thumbnail,
                 display: origin.display.as_ref().map(|d| d.id),
-                retry: (origin.capture_id.0 != 0).then_some(SendSource::Capture { capture_id: origin.capture_id }),
+                retry: retry_of(&origin),
                 entry_id,
             })
         }
@@ -202,24 +202,30 @@ fn resolve(app: &AppHandle, item: Item) -> CommandResult<Resolved> {
                 entry_id: Some(entry_id),
             })
         }
-        Item::Stored(SendSource::Capture { capture_id }) => {
-            let recent = output::recent(capture_id)
+        Item::Stored(SendSource::Capture { capture_id, display_id }) => {
+            let recent = output::recent(capture_id, display_id)
                 .ok_or_else(|| CommandError::not_found(format!("capture #{}", capture_id.0)))?;
             let (file, entry_id) = file_of_recent(app, &recent)?;
-            output::remember_file(capture_id, &file);
+            output::remember_file(capture_id, display_id, &file);
             Ok(Resolved {
                 file: Some(file),
                 text: None,
                 kind: EntryKind::Screenshot,
                 thumbnail: recent.thumbnail.clone(),
-                display: recent.origin.display.as_ref().map(|d| d.id),
-                retry: Some(SendSource::Capture { capture_id }),
+                display: display_id,
+                retry: Some(SendSource::Capture { capture_id, display_id }),
                 entry_id,
             })
         }
         Item::Stored(SendSource::Selection { .. }) => Err(CommandError::internal("a selection is sent as pixels")),
         Item::Stored(SendSource::Shelf { .. }) => Err(CommandError::internal("the shelf is sent as files")),
     }
+}
+
+/// What Try again sends for an image that was just taken; the editor's belong to no capture.
+fn retry_of(origin: &Origin) -> Option<SendSource> {
+    let display_id = origin.display.as_ref().map(|d| d.id);
+    (origin.capture_id.0 != 0).then_some(SendSource::Capture { capture_id: origin.capture_id, display_id })
 }
 
 /// The file of an image that was just taken: the history's own copy while the history is on,
@@ -290,7 +296,8 @@ fn file_of_recent(app: &AppHandle, recent: &Recent) -> CommandResult<(PathBuf, O
         return Ok((output::write_inbox_named(app, &recent.origin, recent.size, png)?, None));
     }
     if history::records(app) {
-        if let Some(id) = history::entry_of_capture(recent.capture_id.0, HISTORY_WAIT) {
+        let key = (recent.capture_id.0, recent.origin.display.as_ref().map(|d| d.id.0));
+        if let Some(id) = history::entry_of_capture(key, HISTORY_WAIT) {
             let entry = history::store(app)?.get(&id)?;
             if let Some(file) = entry.media_path().filter(|p| p.is_file()) {
                 return Ok((file.to_path_buf(), Some(id)));
@@ -431,13 +438,9 @@ fn send_item(app: &AppHandle, item: Item, (target, name): (SendTarget, String)) 
         Item::Pixels(frame, origin) if target.paste == SendPaste::Image => {
             let id = origin.capture_id;
             let display = origin.display.as_ref().map(|d| d.id);
+            let retry = retry_of(&origin);
             output::deliver_reported(app, frame, *origin, OutputAction::Copy, Report { toast: false, handoff: true })?;
-            Seed {
-                thumbnail: output::recent(id).and_then(|r| r.thumbnail),
-                display,
-                retry: (id.0 != 0).then_some(SendSource::Capture { capture_id: id }),
-                entry_id: None,
-            }
+            Seed { thumbnail: output::recent(id, display).and_then(|r| r.thumbnail), display, retry, entry_id: None }
         }
         item => {
             let resolved = resolve(app, item)?;

@@ -47,6 +47,8 @@ export type ToastKind =
   | "shelfTemporary"
   | "shelfGone"
   | "shelfSaved"
+  /** The shelf holds all it can (`shelf.count`), so a capture was not put on it. */
+  | "shelfFull"
   /** `settings.json` could not be read at launch, so no setting is saved. */
   | "settingsUnreadable"
   /** The history's database was lost or damaged and was made again; `frames` counts the captures
@@ -114,6 +116,12 @@ export type Toast = {
   shelf?: ShelfToast | null;
   /** What a `watch` toast tells. */
   watch?: WatchNotice | null;
+  /** What failed when it was not the capture itself; the title of a `failed` toast says it. */
+  failed?: "shelf" | "undo" | "send" | "copyPath" | "reveal" | null;
+  /** Whether a saved capture is on the clipboard too, when the settings copy every save. */
+  copied?: boolean | null;
+  /** The display of the capture `captureId`: a capture of all displays has one toast for each. */
+  displayId?: number | null;
 };
 
 export const window_open = (kind: WindowKind) => call<void>("window_open", { kind });
@@ -312,6 +320,9 @@ export type PinInfo = {
   allSpaces: boolean;
   /** The pin follows its window (`pin_live`). */
   live?: boolean;
+  /** Where the selection lies in an image that also holds the window's shadow, in points; null
+   * when the image is the selection. A pin that goes live keeps that part alone. */
+  body?: LogicalRect | null;
 };
 
 /** What a live pin's picture means now (`LiveState` in src-tauri/src/live.rs). */

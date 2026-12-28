@@ -14,7 +14,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use glimpsfy_capture::{Frame, LogicalRect, PhysicalSize, PngEffort, WindowId};
+use glimpsfy_capture::{selection_to_frame, Frame, LogicalRect, LogicalSize, PhysicalSize, PngEffort, WindowId};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
@@ -167,7 +167,7 @@ pub fn open(app: &AppHandle, selection: &Selection) -> CommandResult<LiveOpening
         return Ok(LiveOpening::Limit);
     }
 
-    let (bytes, name, anchor, scale) = super::capture_image(app, selection)?;
+    let (bytes, name, anchor, scale) = super::area_image(app, selection)?;
     super::open_image(app, bytes, name, anchor, scale, None, Some(|pin| follow(app, pin, origin)))?;
     if let Some(old) = replaced {
         super::close(app, old);
@@ -205,9 +205,18 @@ pub fn go_live(app: &AppHandle, id: u64) -> CommandResult<bool> {
         windows::toast(app, None, Toast::new(ToastKind::LivePinLimit));
         return Ok(false);
     }
+    let part_alone = part_alone(id)?;
     let part = follow(app, id, origin)?;
     match pins().get_mut(&id) {
         Some(pin) => {
+            if let Some((size, png)) = part_alone {
+                let part = pin.file.with_file_name(format!("{id}-part.png"));
+                std::fs::write(&part, png)?;
+                let old = std::mem::replace(&mut pin.file, part);
+                let _ = std::fs::remove_file(old);
+                (pin.info.pixel_width, pin.info.pixel_height) = (size.width, size.height);
+                (pin.info.body, pin.info.image_type) = (None, super::ImageType::Png);
+            }
             pin.live = Some(part);
             pin.info.live = true;
         }
@@ -216,6 +225,26 @@ pub fn go_live(app: &AppHandle, id: u64) -> CommandResult<bool> {
     }
     tell_indicator(app);
     Ok(true)
+}
+
+/// The selected part cut out of a frozen pin's image that came with the window's shadow, because
+/// the live picture has none. `None` when the image is that part already.
+fn part_alone(id: u64) -> CommandResult<Option<(PhysicalSize, Vec<u8>)>> {
+    let (file, info) = {
+        let pins = pins();
+        let pin = pins.get(&id).ok_or_else(|| CommandError::not_found(format!("pin #{id}")))?;
+        (pin.file.clone(), pin.info.clone())
+    };
+    let Some(body) = info.body else { return Ok(None) };
+    let image = crate::output::read_image(&file, Some(info.scale))?;
+    let points = LogicalSize {
+        width: f64::from(image.size.width) / info.scale,
+        height: f64::from(image.size.height) / info.scale,
+    };
+    let rect = selection_to_frame(body, points, image.size)
+        .ok_or_else(|| CommandError::invalid("the pinned part is outside its image"))?;
+    let part = image.crop(rect)?;
+    Ok(Some((part.size, part.encode_png(PngEffort::Fast)?)))
 }
 
 fn describe(pin: u64, token: &str, app: &str, part: LogicalRect, shot: &LiveShot) -> LivePin {

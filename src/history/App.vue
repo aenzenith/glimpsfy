@@ -51,7 +51,7 @@ import { editor_combine, type CombineRequest } from "../lib/api/render";
 import { retake_open } from "../lib/api/retake";
 import { send_copy_path, send_list_targets, send_to_app, type SendTargets } from "../lib/api/send";
 import { settings_get, settings_set } from "../lib/api/settings";
-import { onShelfCombineRequested, shelf_take_combine } from "../lib/api/shelf";
+import { onShelfCombineRequested, shelf_add_entry, shelf_take_combine } from "../lib/api/shelf";
 import {
   SCREEN_TEXT_STATE,
   onTranscriptUnread,
@@ -755,6 +755,9 @@ const act: Actions = {
     if (entryOf(id)?.kind === "series") return;
     pin_open({ kind: "history", entryId: id }).catch((e) => failed(e, t("history.action.pinToScreen")));
   },
+  addToShelf(id) {
+    shelf_add_entry(id).catch((e) => console.warn("shelf_add_entry", e));
+  },
   reveal(id) {
     const entry = entryOf(id);
     if (!entry) return;
@@ -1004,6 +1007,7 @@ function menuItems(): MenuItem[] {
   own.push("separator");
   own.push({ label: entry.pinned ? t("history.action.unpin") : t("history.action.pin"), icon: "pin", run: () => act.setPinned(id, !entry.pinned) });
   if (entry.kind === "screenshot") own.push({ label: t("history.action.pinToScreen"), icon: "pin", keys: "⌘P", run: () => act.pinToScreen(id) });
+  if (entry.kind === "screenshot") own.push({ label: t("shelf.toast.add"), icon: "plus", run: () => act.addToShelf(id) });
   if (retakeable(entry)) own.push({ label: t("retake.action"), icon: "retry", run: () => act.retake(id) });
   if (entry.kind !== "textCopy") {
     own.push({ label: t("history.action.saveAs"), icon: "save-as", keys: "⇧⌘S", run: () => act.saveAs(id) });

@@ -28,7 +28,7 @@ import TipWrap from "../components/TipWrap.vue";
 import { Window } from "@tauri-apps/api/window";
 
 import { agents_state, onAgentsQueueChanged, type AgentQueue } from "../lib/api/agents";
-import { on, onWindow, type ErrorCode } from "../lib/api/core";
+import { on, onWindow } from "../lib/api/core";
 import { history_get, thumbUrl } from "../lib/api/history";
 import { output_open_failed, output_reveal } from "../lib/api/output";
 import { permissions_open_settings } from "../lib/api/permissions";
@@ -68,8 +68,8 @@ import {
 import { TOAST_SHOW } from "../lib/events";
 import { language, t, tp, type Key } from "../lib/i18n";
 import { can } from "../lib/platform";
+import { folderLabel, home } from "../settings/text";
 import { doneText, failureText as uploadFailure } from "../upload/text";
-import { CARD_WIDTH } from "./agent";
 import AgentCard from "./AgentCard.vue";
 import AgentNote from "./AgentNote.vue";
 import WatchNote from "./WatchNote.vue";
@@ -114,10 +114,12 @@ const SHADOW_SIDE = 32;
 const SHADOW_BELOW = 44;
 /** How many characters of a file name or a link a one-row toast shows before it cuts the middle. */
 const NAME_CHARS = 25;
-/** The same beside the four buttons of a saved capture. */
-const NAME_CHARS_TIGHT = 15;
-/** And beside the shelf's button in words. */
-const NAME_CHARS_SHELF = 13;
+/** The stack's width, which a toast with a capture's buttons fills, so the folder's name fits
+ * beside them. The agents' approval card (CARD_WIDTH in agent.ts) and every other toast are
+ * narrower and keep to the stack's right edge. */
+const STACK_WIDTH = 368;
+/** The least a title or a folder needs of the row; a longer one wraps or is shortened. */
+const TEXT_MIN = 112;
 /** How many characters of a copied path fit the toast's row in its mono face (the path toast has
  * only the close button beside it). */
 const PATH_CHARS = 27;
@@ -402,18 +404,13 @@ function glass(now: number): ToastGlass[] {
   return list;
 }
 
-/** The toast's width (`--toast-w`), read once. */
-let toastWidth = 0;
-
-/** The window: the width of the toast or of the agents' approval card, whichever is wider, with
- * the shadow's room on both sides, reaching past the visible area by what the shadow needs beyond
+/** The window: the width of the stack with the shadow's room on both sides, reaching past the visible area by what the shadow needs beyond
  * the stack's gap. It keeps this size and stays on screen, invisible and letting every click
  * through while no toast is shown, so its page keeps drawing at full speed, the first toast rises
  * as smoothly as the others, and the window never resizes under a moving toast when the card
  * comes. */
 function windowFrame(shown: boolean, now: number): ToastFrame {
-  toastWidth ||= parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--toast-w")) || 300;
-  let width = Math.max(toastWidth, CARD_WIDTH) + 2 * SHADOW_SIDE;
+  let width = STACK_WIDTH + 2 * SHADOW_SIDE;
   const open = sendFor.value;
   const list = sendBox.value?.firstElementChild as HTMLElement | null | undefined;
   if (shown && open && list) width = Math.max(width, open.right + list.offsetWidth + SHADOW_SIDE);
@@ -423,6 +420,9 @@ function windowFrame(shown: boolean, now: number): ToastFrame {
 let lastSent = "";
 let queued: [ToastFrame, ToastGlass[]] | null = null;
 let sending = false;
+
+/** Whether the toast follows something that still runs or waits for an answer. */
+const unfinished = (item: Item) => !!item.card || !!item.export || item.upload?.phase === "uploading" || sendFor.value?.key === item.key;
 
 /** Tells the core whether the window shows and where each toast is drawn. One call is on its way
  * at a time; the frames that pass meanwhile leave only the newest waiting. */
@@ -450,6 +450,10 @@ async function flush(): Promise<void> {
 /** After the list or a toast changed: looks at the stack, starts what moves, and draws. */
 async function fit(): Promise<void> {
   await nextTick();
+  // A stack taller than the screen would push its oldest toast and its close button out.
+  const full = (stack.value?.offsetHeight ?? 0) > window.innerHeight - SHADOW_BELOW - GAP_BELOW;
+  const oldest = full ? items.value.find((x) => !x.leaving && !unfinished(x)) : undefined;
+  if (oldest && oldest !== items.value[items.value.length - 1]) return dismiss(oldest.key);
   const now = performance.now();
   relayout(now);
   paint(now);
@@ -653,6 +657,14 @@ function showCapture(toast: Toast): void {
   if (toast.kind === "failed" || toast.format === "mp4" || toast.format === "gif") {
     for (const item of items.value) if (item.export) dismiss(item.key);
   }
+  // The same failure again takes the last one's place, or a repeated try would fill the screen. A
+  // toast that keeps a capture is the way back to it, so only the same capture's takes its place.
+  if (toast.kind === "failed") {
+    for (const { key, leaving, capture } of [...items.value]) {
+      if (leaving || capture?.kind !== "failed" || capture.errorCode !== toast.errorCode || capture.failed !== toast.failed) continue;
+      if (!capture.kept || (capture.captureId === toast.captureId && capture.displayId === toast.displayId)) dismiss(key);
+    }
+  }
   // One notice tells of the area watch: the newest.
   if (toast.kind === "watch") dismissWatch(() => true);
   const key = `t:${toast.id}`;
@@ -661,12 +673,16 @@ function showCapture(toast: Toast): void {
     armSent(key);
     void sentThumb(key);
   } else if (toast.kind === "shelfEmptied") arm(key, STAY_UNDO_MS);
-  else if (!stays(toast) && !speechModelFailed(toast)) arm(key, toast.fallbackFrom || SLOW.has(toast.kind) || SHELF_WARNS.has(toast.kind) ? STAY_WARN_MS : STAY_MS);
+  else if (!stays(toast) && !speechModelFailed(toast)) arm(key, warned(toast) ? STAY_WARN_MS : STAY_MS);
 }
 
 // ------------------------------------------------------------------------------ capture shelf
 
-const SHELF_WARNS: ReadonlySet<Toast["kind"]> = new Set(["shelfTemporary", "shelfGone"]);
+const SHELF_WARNS: ReadonlySet<Toast["kind"]> = new Set(["shelfTemporary", "shelfGone", "shelfFull"]);
+/** The capture was saved, but not where or not as the settings say. */
+const half = (toast: Toast) => !!toast.fallbackFrom || toast.copied === false;
+/** A warning that leaves by itself, later than a success. */
+const warned = (toast: Toast) => half(toast) || SLOW.has(toast.kind) || SHELF_WARNS.has(toast.kind);
 const isShelfToast = (toast: Toast) => SHELF_WARNS.has(toast.kind) || toast.kind === "shelfEmptied" || toast.kind === "shelfSaved";
 
 /** `key.one` or `key.other` for how many images the toast counts. */
@@ -678,6 +694,7 @@ const shelfCount = (toast: Toast, one: Key, other: Key) => {
 function shelfTitle(toast: Toast): string {
   if (toast.kind === "shelfTemporary") return t("shelf.toast.historyOff");
   if (toast.kind === "shelfGone") return shelfCount(toast, "shelf.toast.gone.one", "shelf.toast.gone.other");
+  if (toast.kind === "shelfFull") return t("shelf.toast.full", { n: toast.shelf?.count ?? 0 });
   if (toast.kind === "shelfSaved") return shelfCount(toast, "shelf.toast.saved.one", "shelf.toast.saved.other");
   return toast.shelf?.all ? t("shelf.toast.emptied") : shelfCount(toast, "shelf.toast.removed.one", "shelf.toast.removed.other");
 }
@@ -685,7 +702,8 @@ function shelfTitle(toast: Toast): string {
 function shelfBody(toast: Toast): string {
   if (toast.kind === "shelfTemporary") return t("shelf.toast.historyOffBody");
   if (toast.kind === "shelfGone") return t("shelf.toast.goneBody");
-  if (toast.kind === "shelfSaved") return t("shelf.toast.savedBody", { folder: toast.folder ?? "" });
+  if (toast.kind === "shelfFull") return t("shelf.toast.fullBody");
+  if (toast.kind === "shelfSaved") return t("shelf.toast.savedBody", { folder: savedFolder(toast) });
   if (toast.shelf?.temporary) return t("shelf.toast.deletedSoon");
   return toast.shelf?.inHistory ? shelfCount(toast, "shelf.toast.inHistory.one", "shelf.toast.inHistory.other") : t("shelf.toast.filesStay");
 }
@@ -695,7 +713,7 @@ function addToShelf(item: Item): void {
   const captureId = item.capture?.captureId;
   if (captureId == null) return;
   dismiss(item.key);
-  shelf_add(captureId).catch((error) => console.warn("shelf_add", error));
+  shelf_add(captureId, item.capture?.displayId ?? null).catch((error) => console.warn("shelf_add", error));
 }
 
 /** The area watch's notices that `old` names leave. */
@@ -831,7 +849,7 @@ function sentBody(toast: Toast): string {
     case "timedOut":
       return t("toast.send.timedOutBody");
     case "clipboardChanged":
-      return t("toast.send.clipboardChangedBody");
+      return t("toast.send.clipboardChangedBody", { app: toast.send.targetName });
     case "failed":
       return t("toast.send.failedBody");
     default:
@@ -845,7 +863,7 @@ function retrySend(item: Item): void {
   if (!sent?.retry) return;
   const { retry: source, targetId } = sent;
   dismiss(item.key);
-  send_to_app(source, targetId).catch((error) => console.warn("send_to_app", error));
+  send_to_app(source, targetId, true).catch((error) => console.warn("send_to_app", error));
 }
 
 /** A Copied or Saved toast's Send opens the list beside the toast, level with its bottom edge. */
@@ -860,7 +878,7 @@ async function openSend(item: Item): Promise<void> {
     // Beside the toast rather than above it, where it would lie over the older toasts; the window
     // widens to the left for it (windowFrame).
     const right = layout.right + layout.width + SEND_GAP;
-    sendFor.value = { key: item.key, source: { kind: "capture", captureId }, list, right, bottom: SHADOW_BELOW + layout.place };
+    sendFor.value = { key: item.key, source: { kind: "capture", captureId, displayId: item.capture?.displayId }, list, right, bottom: SHADOW_BELOW + layout.place };
     clearTimer(item.key);
     awaySince = 0;
     void fit();
@@ -887,8 +905,8 @@ function fromList(run: (source: SendSource) => Promise<unknown>, what: string): 
   run(open.source).catch((error) => console.warn(what, error));
 }
 
-const sendCopyPath = () => fromList((source) => send_copy_path(source), "send_copy_path");
-const sendTo = (bundleId: string) => fromList((source) => send_to_app(source, bundleId), "send_to_app");
+const sendCopyPath = () => fromList((source) => send_copy_path(source, true), "send_copy_path");
+const sendTo = (bundleId: string) => fromList((source) => send_to_app(source, bundleId, true), "send_to_app");
 
 function editTargets(): void {
   closeSend();
@@ -905,7 +923,7 @@ function copyPathOf(item: Item): void {
   const captureId = item.capture?.captureId;
   if (captureId == null) return;
   dismiss(item.key);
-  send_copy_path({ kind: "capture", captureId }).catch((error) => console.warn("send_copy_path", error));
+  send_copy_path({ kind: "capture", captureId, displayId: item.capture?.displayId }, true).catch((error) => console.warn("send_copy_path", error));
 }
 
 // ----------------------------------------------------------------------------------- exports
@@ -1121,7 +1139,7 @@ const speechModelFailed = (toast: Toast) => toast.kind === "speechModel" && !!to
  * main action under them. */
 function tall(item: Item): boolean {
   const toast = item.capture;
-  if (toast) return STAYS.has(toast.kind) || !!toast.fallbackFrom || SLOW.has(toast.kind) || SHELF_WARNS.has(toast.kind) || (toast.kind === "sent" && sentTall(toast));
+  if (toast) return STAYS.has(toast.kind) || warned(toast) || (toast.kind === "sent" && sentTall(toast));
   return item.upload?.phase === "failed";
 }
 
@@ -1133,7 +1151,7 @@ function shortTitle(item: Item): string {
   const toast = item.capture;
   if (toast) {
     if (toast.kind === "copied") return t("toast.short.copied");
-    if (toast.kind === "saved") return t(toast.retake ? "retake.toast.saved" : "toast.short.saved");
+    if (toast.kind === "saved") return t(toast.retake ? "retake.toast.saved" : toast.copied ? "toast.short.savedCopied" : "toast.short.saved");
     if (toast.kind === "textCopied") {
       const n = lineCount(toast.text);
       return n === 1 ? t("toast.short.lines.one") : t("toast.short.lines.many", { n });
@@ -1161,7 +1179,7 @@ function sentence(item: Item): string {
   const toast = item.capture;
   if (toast) {
     if (toast.kind === "copied") return t("toast.copied");
-    if (toast.kind === "saved") return t("toast.saved", { folder: toast.folder ?? "" });
+    if (toast.kind === "saved") return t("toast.saved", { folder: savedFolder(toast) });
     if (toast.kind === "textCopied") {
       const n = lineCount(toast.text);
       return n === 1 ? t("toast.lines.one") : t("toast.lines.many", { n });
@@ -1184,7 +1202,7 @@ function sentence(item: Item): string {
     if (toast.kind === "livePinLimit") return t("live.limitTitle");
     if (toast.kind === "livePinIndicator") return t("live.indicatorTitle");
     if (toast.kind === "speechModel") return t(toast.errorCode ? "toast.speechModel.failed" : "toast.speechModel.ready");
-    return t("toast.failed");
+    return t(toast.failed ? `toast.failed.${toast.failed}` : "toast.failed");
   }
   if (item.export) return exportTitle(item.export);
   const upload = item.upload!;
@@ -1194,9 +1212,34 @@ function sentence(item: Item): string {
   return doneText(upload.done);
 }
 
-/** "Saved to Pictures › Glimpsfy." with the folder that could not be reached named under it. */
-function savedFallback(toast: Toast): string | null {
-  return toast.fallbackFrom ? t("toast.savedFallback", { folder: fileName(toast.fallbackFrom) || toast.fallbackFrom }) : null;
+/** The folder a file was saved in, as the user knows it: "Desktop › Glimpsfy". */
+function savedFolder(toast: Toast): string {
+  const path = toast.path;
+  if (!path) return toast.folder ?? "";
+  const label = folderLabel(path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) || 1), home.value);
+  return label === "~" ? (toast.folder ?? label) : label;
+}
+
+/** The same for one row `width` points wide: the folders in the middle give way, then the first,
+ * and the last one stays. Outside the home folder the path's own folders are the parts. */
+function shortFolder(toast: Toast, width: number): string {
+  const whole = savedFolder(toast);
+  const parts = whole.includes(" › ") ? whole.split(" › ") : whole.split(/[\\/]/).filter((part, i) => part && !(i === 1 && part === "Volumes"));
+  if (parts.length < 2) return whole;
+  const last = parts[parts.length - 1];
+  const forms = [parts.join(" › "), `${parts[0]} › … › ${last}`];
+  if (parts.length === 2) forms.pop();
+  return forms.find((form) => textWidth(form, "--type-body") <= width) ?? `… › ${last}`;
+}
+
+/** Under the title of a save that went elsewhere, or that did not reach the clipboard: the folder
+ * that could not be reached with its whole path, so it is told from the one used. */
+function savedNotes(toast: Toast): string[] {
+  const notes = [];
+  if (toast.fallbackFrom) notes.push(t("toast.savedFallback", { folder: folderLabel(toast.fallbackFrom, home.value) }));
+  if (toast.copied === false) notes.push(t("toast.copyFailed"));
+  else if (toast.copied && toast.fallbackFrom) notes.push(t("toast.copied"));
+  return notes;
 }
 
 /** Why a series stopped and what it left: the frames in their folder, or how many were kept. */
@@ -1293,7 +1336,10 @@ function progressText(upload: Upload): string {
 }
 
 /** The failure's reason and what to do, as one or two sentences. */
-function failureText(code: ErrorCode | null): string {
+function failureText({ errorCode: code, failed }: Toast): string {
+  if (failed === "undo") return t("toast.failed.undoBody");
+  // What to do is worded for a capture; of these only the shelf's save has the same answer.
+  if (failed && code !== "internal" && !(failed === "shelf" && code === "io")) return reasonText(code);
   const fix = fixText(code);
   return fix ? `${reasonText(code)} ${fix}` : reasonText(code);
 }
@@ -1331,41 +1377,50 @@ function middlePath(path: string, max = PATH_CHARS): string {
 type Action = { key: string; label: string; icon?: string; primary?: boolean; written?: boolean; run: () => void };
 
 function reveal(path: string): void {
-  output_reveal(path).catch((error) => console.warn("output_reveal", error));
+  output_reveal(path, true).catch((error) => console.warn("output_reveal", error));
 }
 
 /** What a toast as wide as the stack leaves its text and its buttons, in points: without the
  * thumbnail, the gaps and the padding. */
-const WIDE_ROOM = CARD_WIDTH - 77;
+const WIDE_ROOM = STACK_WIDTH - 77;
 const pen = document.createElement("canvas").getContext("2d");
 function textWidth(text: string, type: string): number {
   if (!pen) return Infinity;
   pen.font = getComputedStyle(document.documentElement).getPropertyValue(type).trim();
   return pen.measureText(text).width;
 }
+/** A Copied or Saved toast that still holds its capture: it has the shelf's button and Send. */
+const holdsCapture = (toast: Toast | null) => !!toast && (toast.kind === "copied" || toast.kind === "saved") && toast.captureId != null;
+
+/** What the row leaves the text of such a toast. */
+function textRoom(toast: Toast, written: boolean): number {
+  const icons = toast.kind === "saved" && toast.path ? 3 : 2;
+  return WIDE_ROOM - icons * 30 - (written ? textWidth(t("shelf.toast.add"), "--type-label") + 22 : 30);
+}
+
 /** Whether the shelf's button stands on the row in words, on a toast as wide as the stack. A
- * language whose words would cut the toast's own text keeps the icon. */
+ * language whose words would cut the toast's own text keeps the icon. A warning has its buttons
+ * under the text, where the words always fit. */
 function shelfWritten(item: Item): boolean {
   const toast = item.capture;
-  if (!toast || (toast.kind !== "copied" && toast.kind !== "saved") || toast.captureId == null) return false;
-  const icons = toast.kind === "saved" && toast.path ? 3 : 2;
-  const button = textWidth(t("shelf.toast.add"), "--type-label") + 22;
-  // The name is set in the mono font, whose letters are 6.95 points wide.
-  const body = toast.retake
-    ? textWidth(t("retake.toast.savedBody"), "--type-body")
-    : toast.kind === "copied"
-      ? textWidth(meta(toast), "--type-body")
-      : NAME_CHARS_SHELF * 6.95;
-  const text = Math.max(textWidth(title(item), "--type-title"), body);
-  return text + button + icons * 30 <= WIDE_ROOM;
+  if (!toast || !holdsCapture(toast)) return false;
+  if (tall(item)) return true;
+  const text = toast.kind === "saved" ? TEXT_MIN : Math.max(textWidth(title(item), "--type-title"), textWidth(meta(toast), "--type-body"));
+  return text <= textRoom(toast, true);
 }
+
+/** Whether a toast's icon buttons stand under its text: four of them beside a sentence would
+ * squeeze it into a column. */
+const iconsBelow = (item: Item) => item.capture?.kind === "saved" && half(item.capture);
+const rowIcons = (item: Item) => (iconsBelow(item) ? icons(item).slice(-1) : icons(item));
+const footIcons = (item: Item) => (iconsBelow(item) ? icons(item).slice(0, -1) : []);
 
 /** The icon buttons on a toast's row, the close button last; their names show in their tips. */
 function icons(item: Item): Action[] {
   const list: Action[] = [];
   const toast = item.capture;
   if (toast) {
-    if ((toast.kind === "copied" || toast.kind === "saved") && toast.captureId != null) {
+    if (holdsCapture(toast)) {
       list.push({ key: "shelf", icon: "plus", label: t("shelf.toast.add"), written: shelfWritten(item), run: () => addToShelf(item) });
       if (can("sendToApp")) list.push({ key: "send", icon: "send", label: t("send.send"), run: () => void openSend(item) });
       else list.push({ key: "path", icon: "path", label: t("send.copyPath"), run: () => copyPathOf(item) });
@@ -1492,7 +1547,7 @@ function status(item: Item): "ok" | "warn" | "progress" {
   if (item.capture?.kind === "sent" && item.capture.send?.phase === "opening") return "progress";
   if (item.capture?.kind === "livePinIndicator") return "ok";
   if (item.capture?.kind === "speechModel") return item.capture.errorCode ? "warn" : "ok";
-  if (item.capture) return STAYS.has(item.capture.kind) || item.capture.fallbackFrom || tall(item) ? "warn" : "ok";
+  if (item.capture) return STAYS.has(item.capture.kind) || tall(item) ? "warn" : "ok";
   if (item.upload!.phase === "uploading") return "progress";
   return item.upload!.phase === "failed" ? "warn" : "ok";
 }
@@ -1583,7 +1638,7 @@ onUnmounted(() => {
       :data-key="item.key"
       :role="status(item) === 'warn' ? 'alert' : 'status'"
       :data-tall="tall(item) || undefined"
-      :data-wide="shelfWritten(item) || undefined"
+      :data-wide="holdsCapture(item.capture) || undefined"
     >
       <div class="g-toast-thumb" :data-alpha="item.capture?.kind === 'subjectCopied' || undefined">
         <img v-if="thumbOf(item)" :src="thumbOf(item)!" alt="" draggable="false" />
@@ -1598,21 +1653,20 @@ onUnmounted(() => {
       </div>
 
       <div class="g-toast-text">
-        <div class="g-toast-title" :data-kind="item.capture?.kind === 'sent' ? 'wrap' : undefined" :title="sentence(item)">{{ title(item) }}</div>
+        <div class="g-toast-title" :data-kind="item.capture?.kind === 'sent' || item.capture?.kind === 'saved' ? 'wrap' : undefined" :title="sentence(item)">{{ title(item) }}</div>
 
         <!-- capture toasts -->
         <template v-if="item.capture">
-          <template v-if="item.capture.kind === 'saved' || item.capture.kind === 'diskFull'">
-            <div v-if="item.capture.retake" class="g-toast-body" :title="item.capture.path ?? undefined">{{ t("retake.toast.savedBody") }}</div>
-            <div v-else class="g-toast-body" data-kind="mono" :title="item.capture.path ?? undefined">
-              {{ middle(fileName(item.capture.path), item.capture.captureId == null ? NAME_CHARS : shelfWritten(item) ? NAME_CHARS_SHELF : NAME_CHARS_TIGHT) }}
+          <template v-if="item.capture.kind === 'saved'">
+            <div v-if="item.capture.retake" class="g-toast-body" data-kind="wrap" :title="item.capture.path ?? undefined">{{ t("retake.toast.savedBody") }}</div>
+            <div v-else-if="!tall(item)" class="g-toast-body" :title="item.capture.path ?? undefined">
+              {{ shortFolder(item.capture, holdsCapture(item.capture) ? textRoom(item.capture, shelfWritten(item)) : 160) }}
             </div>
-            <div v-if="item.capture.kind === 'diskFull'" class="g-toast-body" data-kind="wrap">
-              {{ t("toast.diskFullSaved", { folder: item.capture.folder ?? "" }) }}
-            </div>
-            <div v-else-if="savedFallback(item.capture)" class="g-toast-body" data-kind="wrap" :title="item.capture.fallbackFrom ?? undefined">
-              {{ savedFallback(item.capture) }}
-            </div>
+            <div v-for="note in savedNotes(item.capture)" :key="note" class="g-toast-body" data-kind="wrap" :title="item.capture.path ?? undefined">{{ note }}</div>
+          </template>
+          <template v-else-if="item.capture.kind === 'diskFull'">
+            <div class="g-toast-body" data-kind="mono" :title="item.capture.path ?? undefined">{{ middle(fileName(item.capture.path)) }}</div>
+            <div class="g-toast-body" data-kind="wrap">{{ t("toast.diskFullSaved", { folder: item.capture.folder ?? "" }) }}</div>
           </template>
           <div v-else-if="item.capture.kind === 'copied'" class="g-toast-body">{{ meta(item.capture) }}</div>
           <template v-else-if="item.capture.kind === 'pathCopied'">
@@ -1648,7 +1702,10 @@ onUnmounted(() => {
             {{ rebuiltBody(item.capture) }}
           </div>
           <div v-else-if="item.capture.kind === 'clipboardEmpty'" class="g-toast-body" data-kind="wrap">{{ t("clipboard.emptyFix") }}</div>
-          <div v-else-if="isShelfToast(item.capture)" class="g-toast-body" data-kind="wrap">{{ shelfBody(item.capture) }}</div>
+          <template v-else-if="isShelfToast(item.capture)">
+            <div class="g-toast-body" data-kind="wrap" :title="item.capture.path ?? undefined">{{ shelfBody(item.capture) }}</div>
+            <div v-for="note in savedNotes(item.capture)" :key="note" class="g-toast-body" data-kind="wrap">{{ note }}</div>
+          </template>
           <div v-else-if="item.capture.kind === 'livePinLimit'" class="g-toast-body" data-kind="wrap">{{ t("live.limitText") }}</div>
           <div v-else-if="item.capture.kind === 'livePinIndicator'" class="g-toast-body" data-kind="wrap">{{ t("live.indicatorText") }}</div>
           <div v-else-if="item.capture.kind === 'settingsUnreadable'" class="g-toast-body" data-kind="wrap">
@@ -1658,7 +1715,7 @@ onUnmounted(() => {
             {{ t(item.capture.errorCode ? "toast.speechModel.failedBody" : "toast.speechModel.readyBody") }}
           </div>
           <div v-else class="g-toast-body" data-kind="wrap" :title="item.capture.message ?? undefined">
-            {{ item.capture.kept ? `${reasonText(item.capture.errorCode)} ${t("toast.failed.kept")}` : failureText(item.capture.errorCode) }}
+            {{ item.capture.kept ? `${reasonText(item.capture.errorCode)} ${t("toast.failed.kept")}` : failureText(item.capture) }}
           </div>
         </template>
 
@@ -1682,7 +1739,7 @@ onUnmounted(() => {
 
       <div class="g-toast-actions">
         <!-- The tips open to the left: the window leaves no room above or below the stack. -->
-        <template v-for="action in icons(item)" :key="action.key">
+        <template v-for="action in rowIcons(item)" :key="action.key">
           <button v-if="action.written" type="button" class="g-button" @click="action.run">{{ action.label }}</button>
           <TipWrap v-else :tip="action.label" side="left">
             <button type="button" class="g-btn" data-size="small" :aria-label="action.label" @click="action.run">
@@ -1692,7 +1749,15 @@ onUnmounted(() => {
         </template>
       </div>
 
-      <div v-if="foot(item).length" class="g-toast-foot">
+      <div v-if="foot(item).length || footIcons(item).length" class="g-toast-foot">
+        <template v-for="action in footIcons(item)" :key="action.key">
+          <button v-if="action.written" type="button" class="g-button" @click="action.run">{{ action.label }}</button>
+          <TipWrap v-else :tip="action.label" side="left">
+            <button type="button" class="g-btn" data-size="small" :aria-label="action.label" @click="action.run">
+              <GIcon :name="action.icon!" :size="16" />
+            </button>
+          </TipWrap>
+        </template>
         <button
           v-for="action in foot(item)"
           :key="action.key"
@@ -1712,14 +1777,13 @@ onUnmounted(() => {
 <style scoped>
 /* The stack keeps the toast's width even with no toast in its flow: a leaving toast is taken out
    of the flow, and when it was the last one a shrink-to-fit stack fell to 0 px wide, and the
-   toast's max-width: 100% squeezed it from 300 px to its padding as it faded out. It is as wide
-   as the agents' approval card (CARD_WIDTH in agent.ts), and the narrower toasts keep to its
-   right edge. */
+   toast's max-width: 100% squeezed it from 300 px to its padding as it faded out. STACK_WIDTH in
+   the script is the same width. */
 .stack {
   position: absolute;
-  width: max(var(--toast-w), 340px);
+  width: 368px;
 }
-/* A toast with the shelf's button in words is as wide as the stack. */
+/* A toast with a capture's buttons is as wide as the stack. */
 .g-toast[data-wide] {
   width: 100%;
 }

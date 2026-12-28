@@ -525,7 +525,7 @@ pub fn record_capture(app: &AppHandle, handoff: CaptureHandoff) -> CommandResult
     };
     let entry = store.add(new, own)?;
     if let Some(capture) = handoff.capture_id.filter(|id| *id != 0) {
-        remember_capture(capture, &entry.id);
+        remember_capture((capture, handoff.display_id), &entry.id);
         crate::shelf::recorded(app, CaptureId(capture), handoff.display_id, &entry);
     }
     changed(app, HistoryChanged::Added { entry: light(entry.clone()) });
@@ -577,14 +577,18 @@ pub fn recording_replaced(
     Ok(())
 }
 
-/// The entries of the last captures, by capture id, so a toast's Send finds the history's copy of
+/// A capture and the display its image came from: a capture of all displays has one image per
+/// display.
+type ImageKey = (u64, Option<u32>);
+
+/// The entries of the last captures, by capture and display, so a toast's Send finds the history's copy of
 /// the capture it reports (`send::resolve_file`). The hand-off arrives a moment after the toast,
 /// so [`entry_of_capture`] waits for it.
-static CAPTURE_ENTRIES: Mutex<VecDeque<(u64, EntryId)>> = Mutex::new(VecDeque::new());
+static CAPTURE_ENTRIES: Mutex<VecDeque<(ImageKey, EntryId)>> = Mutex::new(VecDeque::new());
 static CAPTURE_RECORDED: Condvar = Condvar::new();
 const CAPTURE_ENTRIES_KEPT: usize = 32;
 
-fn remember_capture(capture: u64, entry: &EntryId) {
+fn remember_capture(capture: ImageKey, entry: &EntryId) {
     let mut list = CAPTURE_ENTRIES.lock().unwrap_or_else(|p| p.into_inner());
     list.retain(|(id, _)| *id != capture);
     list.push_front((capture, entry.clone()));
@@ -594,8 +598,9 @@ fn remember_capture(capture: u64, entry: &EntryId) {
 
 /// The entry the history recorded for `capture`, waiting up to `wait` for a hand-off on its way.
 /// Call it from a blocking thread only.
-pub fn entry_of_capture(capture: u64, wait: Duration) -> Option<EntryId> {
-    let find = |list: &VecDeque<(u64, EntryId)>| list.iter().find(|(id, _)| *id == capture).map(|(_, e)| e.clone());
+pub fn entry_of_capture(capture: ImageKey, wait: Duration) -> Option<EntryId> {
+    let find =
+        |list: &VecDeque<(ImageKey, EntryId)>| list.iter().find(|(id, _)| *id == capture).map(|(_, e)| e.clone());
     let list = CAPTURE_ENTRIES.lock().unwrap_or_else(|p| p.into_inner());
     let (list, _) =
         CAPTURE_RECORDED.wait_timeout_while(list, wait, |list| find(list).is_none()).unwrap_or_else(|p| p.into_inner());

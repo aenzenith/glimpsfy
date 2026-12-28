@@ -39,7 +39,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use glimpsfy_annotate::BeautifyStyle;
-use glimpsfy_capture::{selection_to_frame, ColorInfo, Display, Frame, ImageEncoding, PixelFormat, PngEffort};
+use glimpsfy_capture::{
+    selection_to_frame, ColorInfo, ColorSpace, Display, DisplayId, Frame, ImageEncoding, PhysicalSize, PixelFormat,
+    PngEffort, ScaleFactor,
+};
 use glimpsfy_history::{EntryKind, TakenFrom};
 use glimpsfy_ocr::CancelToken;
 use tauri::{AppHandle, Emitter, Manager};
@@ -53,8 +56,7 @@ use crate::windows::{Toast, ToastKind};
 use crate::{events, session, trace, windows, AppState};
 
 pub use naming::{
-    check_folder, copy_named, file_stem, file_stem_titled, first_line, save_named, save_unique, save_unique_titled,
-    Naming,
+    copy_named, file_stem, file_stem_titled, first_line, save_named, save_unique, save_unique_titled, Naming,
 };
 pub(crate) use platform::bring_forward;
 
@@ -290,6 +292,22 @@ pub fn save_as(app: &AppHandle, selection: Selection, path: Option<PathBuf>) -> 
 /// window, the crop of the frozen frame otherwise. The capture stays open; `deliver` closes it.
 /// Upload takes its pixels here too, so an upload and a copy of one selection are the same image.
 pub(crate) fn take(app: &AppHandle, selection: &Selection) -> CommandResult<(Frame, Origin)> {
+    let taken = pixels(app, selection, true)?;
+    let state = app.state::<AppState>();
+    // Repeat Last Area repeats areas, so a picked window leaves none.
+    if let Some(session) = state.sessions.get(selection.capture_id).filter(|s| s.picked_for(selection).is_none()) {
+        session::remember_area(app, &session, selection);
+    }
+    Ok(taken)
+}
+
+/// The image of a selection as it is, for a pin: [`take`] without the beautify style, so a picked
+/// window has the fill of Settings › Output › Window background behind it.
+pub(crate) fn take_plain(app: &AppHandle, selection: &Selection) -> CommandResult<(Frame, Origin)> {
+    pixels(app, selection, false)
+}
+
+fn pixels(app: &AppHandle, selection: &Selection, styled: bool) -> CommandResult<(Frame, Origin)> {
     let state = app.state::<AppState>();
     let id = selection.capture_id;
     let session = state.sessions.get(id).ok_or_else(|| CommandError::not_found(format!("capture #{}", id.0)))?;
@@ -297,6 +315,9 @@ pub(crate) fn take(app: &AppHandle, selection: &Selection) -> CommandResult<(Fra
         .display(selection.display_id)
         .ok_or_else(|| CommandError::not_found(format!("display {}", selection.display_id.0)))?;
     let mut origin = session.origin(selection.display_id);
+    if !styled {
+        origin.beautify = None;
+    }
 
     if let Some(picked) = session.picked_for(selection) {
         origin.mode = CaptureMode::Window;
@@ -316,8 +337,26 @@ pub(crate) fn take(app: &AppHandle, selection: &Selection) -> CommandResult<(Fra
         .ok_or_else(|| CommandError::invalid("the selection is empty or outside its display"))?;
     let frame = entry.frame.crop(rect)?;
     origin.taken_from = session.taken_from(selection);
-    session::remember_area(app, &session, selection);
     Ok((frame, origin))
+}
+
+/// An image file the app holds (a pin's copy, an image on the shelf) as a frame that can go through
+/// [`deliver`]. A PNG keeps its pixels and its colour profile as they are; the system reads any
+/// other format. `scale` is its pixels per point when the caller knows it; otherwise the file's own
+/// resolution counts, and an image that carries none is never made smaller.
+pub(crate) fn read_image(file: &Path, scale: Option<f64>) -> CommandResult<Frame> {
+    let bytes = fs::read(file)?;
+    let unreadable = |error: String| CommandError::new(ErrorCode::Io, format!("{}: {error}", file.display()));
+    let facts = crate::commands::render::png_facts(&bytes);
+    let scale = ScaleFactor(scale.filter(|s| *s > 0.0).or(facts.and_then(|(_, _, own)| own)).unwrap_or(1.0));
+    let Some((space, ..)) = facts else {
+        let frame = glimpsfy_ocr::decode_image_as(&bytes, ColorSpace::Srgb).map_err(|e| unreadable(e.to_string()))?;
+        return Ok(Frame { scale, ..frame });
+    };
+    let image = glimpsfy_history::thumbnail::decode_png(file).map_err(|e| unreadable(e.to_string()))?;
+    let color = ColorInfo { space, icc_profile: image.icc_profile.map(Arc::from) };
+    let size = PhysicalSize::new(image.width, image.height);
+    Ok(Frame::new(size, image.width as usize * 4, PixelFormat::Rgba8, color, scale, image.rgba)?)
 }
 
 // ------------------------------------------------------------------------------ delivering
@@ -820,6 +859,7 @@ fn report(
         }
     };
 
+    let copy_after_save = app.state::<AppState>().settings.read(|s| s.output.copy_after_save);
     let mut dones = Vec::with_capacity(results.len());
     let mut failure = None;
     for (index, (result, (frame, origin))) in results.into_iter().zip(images).enumerate() {
@@ -846,7 +886,8 @@ fn report(
         });
 
         // An open shelf takes the capture in place of its toast. A save that went to the fallback
-        // folder still says so.
+        // folder, or whose copy the clipboard refused, still says so.
+        let copied = (saved && copy_after_save).then_some(delivered.copied);
         let shelved = report_to.toast
             && crate::shelf::take_in(
                 app,
@@ -859,7 +900,7 @@ fn report(
                     recorded: report_to.handoff,
                 },
             );
-        if report_to.toast && (!shelved || done.fallback_from.is_some()) {
+        if report_to.toast && (!shelved || done.fallback_from.is_some() || copied == Some(false)) {
             let kind = match (saved, subjects) {
                 (true, _) => ToastKind::Saved,
                 (false, Some(_)) => ToastKind::SubjectCopied,
@@ -868,6 +909,8 @@ fn report(
             let mut toast = Toast::new(kind);
             toast.subjects = subjects;
             toast.capture_id = (origin.capture_id.0 != 0).then_some(origin.capture_id);
+            toast.display_id = origin.display.as_ref().map(|d| d.id);
+            toast.copied = copied;
             toast.thumbnail = small;
             toast.width = Some(done.width);
             toast.height = Some(done.height);
@@ -950,6 +993,8 @@ fn report_failure(
         // The editor still holds its own image (`CaptureId(0)`).
         let kept = origin.capture_id.0 != 0 && keep_failure(app, toast.id, origin, frame, index, report_to.handoff);
         toast.kept = kept.then_some(what);
+        toast.capture_id = kept.then_some(origin.capture_id);
+        toast.display_id = origin.display.as_ref().map(|d| d.id);
         toast.thumbnail = thumbnail(frame);
     }
     if !report_to.toast {
@@ -964,8 +1009,8 @@ fn report_failure(
 #[derive(Clone)]
 pub struct KeptFailure {
     toast: u64,
-    /// The capture, when the history was handed the image too.
-    pub recorded: Option<CaptureId>,
+    /// The capture and its display, when the history was handed the image too.
+    pub recorded: Option<(u64, Option<u32>)>,
     pub png: Arc<Vec<u8>>,
     /// The name the file would have had, without its extension.
     pub name: String,
@@ -991,7 +1036,7 @@ fn keep_failure(app: &AppHandle, toast: u64, origin: &Origin, frame: &Frame, ind
     let recorded = inbox.and_then(|dir| write_inbox(&dir, origin, index, &png)).map(|path| {
         let done = done(origin, frame, png.len(), None, "png", None);
         let _ = app.emit(HANDOFF, handoff(origin, frame, &done, false, Some(path)));
-        origin.capture_id
+        (origin.capture_id.0, origin.display.as_ref().map(|d| d.id.0))
     });
     let (date, time) = Naming::clock(chrono::DateTime::<chrono::Local>::from(origin.taken_at));
     let naming = Naming {
@@ -1003,13 +1048,16 @@ fn keep_failure(app: &AppHandle, toast: u64, origin: &Origin, frame: &Frame, ind
         height: frame.size.height,
     };
     let name = file_stem_titled(&output.file_name_template, &naming, origin.window_title.as_deref(), 1);
-    // The history knows a capture by its id alone, which every display's image shares, so only the
-    // first of several opens as its entry.
-    let recorded = recorded.filter(|_| index == 0);
     let mut kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
     kept.push_front(KeptFailure { toast, recorded, png: Arc::new(png), name, scale: frame.scale.0 });
     kept.truncate(FAILURES);
     true
+}
+
+/// Whether a delivery of this image failed and the history was handed it then.
+pub(crate) fn failure_recorded(capture_id: CaptureId, display: Option<DisplayId>) -> bool {
+    let key = (capture_id.0, display.map(|d| d.0));
+    KEPT.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|k| k.recorded == Some(key))
 }
 
 pub(crate) fn kept_failure(toast: u64) -> Option<KeptFailure> {
@@ -1131,14 +1179,21 @@ const RECENT: usize = 8;
 const RECENT_PNGS: usize = 3;
 static RECENTS: Mutex<VecDeque<Recent>> = Mutex::new(VecDeque::new());
 
-/// Remembers a delivery. The first image of a capture stands for it: a capture of all displays
-/// has one toast per image but one capture id.
+impl Recent {
+    /// A capture of all displays has one toast per image but one capture id, so the display is
+    /// part of the key.
+    fn is(&self, capture_id: CaptureId, display: Option<DisplayId>) -> bool {
+        self.capture_id == capture_id && self.origin.display.as_ref().map(|d| d.id) == display
+    }
+}
+
+/// Remembers a delivery. The first one of an image stands for the later ones.
 pub(crate) fn remember(recent: Recent) {
     if recent.capture_id.0 == 0 {
         return;
     }
     let mut list = RECENTS.lock().unwrap_or_else(|p| p.into_inner());
-    if list.iter().any(|r| r.capture_id == recent.capture_id) {
+    if list.iter().any(|r| r.is(recent.capture_id, recent.origin.display.as_ref().map(|d| d.id))) {
         return;
     }
     list.push_front(recent);
@@ -1148,14 +1203,14 @@ pub(crate) fn remember(recent: Recent) {
     }
 }
 
-pub(crate) fn recent(capture_id: CaptureId) -> Option<Recent> {
-    RECENTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|r| r.capture_id == capture_id).cloned()
+pub(crate) fn recent(capture_id: CaptureId, display: Option<DisplayId>) -> Option<Recent> {
+    RECENTS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|r| r.is(capture_id, display)).cloned()
 }
 
 /// Notes the file a send used for a remembered delivery.
-pub(crate) fn remember_file(capture_id: CaptureId, file: &Path) {
+pub(crate) fn remember_file(capture_id: CaptureId, display: Option<DisplayId>, file: &Path) {
     let mut list = RECENTS.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(recent) = list.iter_mut().find(|r| r.capture_id == capture_id) {
+    if let Some(recent) = list.iter_mut().find(|r| r.is(capture_id, display)) {
         recent.file = Some(file.to_path_buf());
     }
 }
@@ -1272,6 +1327,25 @@ mod tests {
             png::ColorType::GrayscaleAlpha => pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
             other => panic!("{} came out as {other:?}", path.display()),
         }
+    }
+
+    /// Save of a pin and of the shelf writes what `read_image` made of the file, so the pixels
+    /// (the clear ones too), the colour profile and the scale must come back as they were.
+    #[test]
+    fn an_image_read_back_for_a_save_is_the_same() {
+        let color = ColorInfo::for_space(ColorSpace::DisplayP3);
+        let data: Vec<u8> = (0..4 * 3 * 4u32).map(|i| (i * 5) as u8).collect();
+        let size = PhysicalSize::new(4, 3);
+        let frame = Frame::new(size, 16, PixelFormat::Rgba8, color, ScaleFactor(2.0), data).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.png"), dir.path().join("b.png"));
+        fs::write(&first, frame.encode_png(PngEffort::Fast).unwrap()).unwrap();
+        let read = read_image(&first, None).unwrap();
+        fs::write(&second, read.encode_png(PngEffort::Fast).unwrap()).unwrap();
+        assert_eq!((read.size, read.scale), (size, ScaleFactor(2.0)));
+        assert_eq!(read.color, frame.color);
+        assert_eq!(png_pixels(&first), png_pixels(&second));
+        assert_eq!(read_image(&first, Some(1.0)).unwrap().scale, ScaleFactor(1.0));
     }
 
     /// The text in a saved file's name is read from that file's own pixels and nothing else.

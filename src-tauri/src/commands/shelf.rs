@@ -2,6 +2,7 @@
 //! thread, because the shelf waits for files, for the history and for the screens. Ids name
 //! images on the shelf, and an empty list of them means all of its images.
 
+use glimpsfy_capture::DisplayId;
 use glimpsfy_history::EntryId;
 use serde::Serialize;
 use tauri::ipc::Response;
@@ -10,6 +11,7 @@ use tauri::{AppHandle, WebviewWindow};
 use super::capture::CaptureId;
 use super::error::{CommandError, CommandResult, ErrorCode};
 use crate::shelf;
+use crate::windows::FailedAct;
 
 /// Event names of the shelf and their payloads. The TypeScript copy is in `src/lib/api/shelf.ts`.
 pub mod events {
@@ -80,7 +82,7 @@ async fn told<T: Send + 'static>(
     off_main(move || {
         work(&app).inspect_err(|error| {
             if error.code != ErrorCode::Cancelled {
-                crate::windows::toast_failure(&app, None, error);
+                crate::windows::toast_failed_act(&app, FailedAct::Shelf, error);
             }
         })
     })
@@ -109,10 +111,17 @@ pub async fn shelf_open(app: AppHandle) -> CommandResult<()> {
     .await
 }
 
-/// Puts the capture a toast reports on the shelf, and opens it.
+/// Puts the image a toast reports on the shelf, and opens it. `display_id` tells the images of a
+/// capture of all displays apart.
 #[tauri::command]
-pub async fn shelf_add(app: AppHandle, capture_id: CaptureId) -> CommandResult<()> {
-    told(app, move |app| shelf::add(app, capture_id)).await
+pub async fn shelf_add(app: AppHandle, capture_id: CaptureId, display_id: Option<DisplayId>) -> CommandResult<()> {
+    told(app, move |app| shelf::add(app, capture_id, display_id)).await
+}
+
+/// Puts a screenshot of the history on the shelf, and opens it.
+#[tauri::command]
+pub async fn shelf_add_entry(app: AppHandle, entry_id: EntryId) -> CommandResult<()> {
+    told(app, move |app| shelf::add_entry(app, entry_id)).await
 }
 
 /// The page measured its glass: the window takes that size, with the blur cut to `radius`.
@@ -158,10 +167,18 @@ pub async fn shelf_remove(app: AppHandle, ids: Vec<u64>, told: bool) -> CommandR
     off_main(move || shelf::remove(&app, &ids, told)).await
 }
 
-/// Puts back what a removal took off; `false` when it is too late.
+/// Puts back what a removal took off; `false` when it is too late, which a toast then says.
 #[tauri::command]
 pub async fn shelf_restore(app: AppHandle, token: u64) -> CommandResult<bool> {
-    off_main(move || Ok(shelf::restore(&app, token))).await
+    off_main(move || {
+        let restored = shelf::restore(&app, token);
+        if !restored {
+            let late = CommandError::not_found("the time to put the images back has passed");
+            crate::windows::toast_failed_act(&app, FailedAct::Undo, &late);
+        }
+        Ok(restored)
+    })
+    .await
 }
 
 /// Copies images: one as its picture, several as files.

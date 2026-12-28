@@ -71,8 +71,17 @@ export function formatBytes(bytes: number): string {
 
 export const formatCount = (n: number) => new Intl.NumberFormat(language.value).format(n);
 
+/** The home folder's own folders, which Finder and Explorer show under translated names. */
+const KNOWN_FOLDERS: Record<string, Key> = {
+  Desktop: "folder.desktop",
+  Documents: "folder.documents",
+  Downloads: "folder.downloads",
+  Pictures: "folder.pictures",
+  Movies: "folder.movies",
+};
+
 /** A folder as the user knows it: the part under the home folder joined with "›", such as
- * "Pictures › Glimpsfy", or the whole path outside it. Windows separates folders with either
+ * "Pictures › Glimpsfy" with the names Finder gives the folders, or the whole path outside it. Windows separates folders with either
  * slash, the other systems with "/" alone. */
 export function folderLabel(path: string, home: string | null): string {
   const separator = platform.os === "windows" ? /[\\/]/ : /\//;
@@ -81,7 +90,11 @@ export function folderLabel(path: string, home: string | null): string {
   if (home) {
     const base = home.replace(trailing, "");
     if (trimmed === base) return "~";
-    if (trimmed.startsWith(base) && separator.test(trimmed.charAt(base.length))) return trimmed.slice(base.length + 1).split(separator).join(" › ");
+    if (trimmed.startsWith(base) && separator.test(trimmed.charAt(base.length))) {
+      const [first, ...rest] = trimmed.slice(base.length + 1).split(separator);
+      const known = platform.os === "linux" ? undefined : KNOWN_FOLDERS[first];
+      return [known ? t(known) : first, ...rest].join(" › ");
+    }
   }
   return trimmed || "/";
 }

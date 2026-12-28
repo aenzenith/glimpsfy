@@ -14,16 +14,17 @@
 pub mod live;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use glimpsfy_capture::{selection_to_frame, LogicalRect, PngEffort};
+use glimpsfy_capture::{selection_to_frame, Frame, LogicalRect, PngEffort};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::commands::capture::Selection;
 use crate::commands::error::{CommandError, CommandResult};
+use crate::output::{self, Origin, OutputAction, Report};
 use crate::AppState;
 
 pub const PREFIX: &str = "pin-";
@@ -98,6 +99,10 @@ pub struct PinInfo {
     pub all_spaces: bool,
     /// The pin follows its window (`pins/live.rs`).
     pub live: bool,
+    /// Where the selection lies in the image, in points from its top-left corner, when the image
+    /// is larger than it: a picked window's comes with its shadow. A live pin shows that part
+    /// alone, so the page shrinks to it when the pin goes live.
+    pub body: Option<LogicalRect>,
 }
 
 struct Pin {
@@ -107,6 +112,12 @@ struct Pin {
     live: Option<live::LivePart>,
     /// What the pin follows when it goes live; `None` when its image is not a part of one window.
     origin: Option<live::Origin>,
+    /// Where the image came from, for Save; `None` for a history entry's, which the history has.
+    source: Option<Origin>,
+    /// The image's own pixels per point, when they are known.
+    scale: Option<f64>,
+    /// Save put the image into the history, so the next one adds no second entry.
+    recorded: bool,
 }
 
 /// The open pins by id.
@@ -152,8 +163,13 @@ pub async fn open(app: &AppHandle, source: PinSource) -> CommandResult<PinInfo> 
         PinSource::Capture { selection } if live::offered() => live::origin(app, selection)?,
         _ => None,
     };
+    let (mut body, mut from) = (None, None);
     let (bytes, name, anchor, scale) = match source {
-        PinSource::Capture { selection } => capture_image(app, &selection)?,
+        PinSource::Capture { selection } => {
+            let shot = capture_image(app, &selection)?;
+            (body, from) = (shot.body, Some(shot.origin));
+            (shot.png, shot.name, Some(shot.at), shot.scale)
+        }
         PinSource::History { entry_id } => {
             let entry = crate::commands::history::history_get(app.clone(), entry_id).await?;
             // A saved capture has no copy of its own in the history, only the user's file.
@@ -171,6 +187,8 @@ pub async fn open(app: &AppHandle, source: PinSource) -> CommandResult<PinInfo> 
         }
         PinSource::Rendered { path, selection } => {
             let bytes = std::fs::read(&path)?;
+            // The pin shows the drawing as it is, so its Save gives no beautify style either.
+            from = Some(Origin { beautify: None, ..Origin::of_selection(app, &selection) });
             let (name, anchor) = match captured_at(app, &selection) {
                 Some((name, at)) => (name, Some(at)),
                 None => (path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), None),
@@ -182,6 +200,12 @@ pub async fn open(app: &AppHandle, source: PinSource) -> CommandResult<PinInfo> 
     let info = open_bytes(app, bytes, name, anchor, scale, entry_id)?;
     if let Some(pin) = pins().get_mut(&info.id) {
         pin.origin = origin;
+        pin.info.body = body;
+        if from.is_some() {
+            pin.source = from;
+            // The image fills what it was captured from, so the pin's scale is its own.
+            pin.scale = Some(info.scale);
+        }
     }
     Ok(info)
 }
@@ -212,6 +236,8 @@ fn open_image(
     entry_id: Option<glimpsfy_history::EntryId>,
     start: Option<impl FnOnce(u64) -> CommandResult<live::LivePart>>,
 ) -> CommandResult<PinInfo> {
+    let source = entry_id.is_none().then(|| Origin::unknown(app.state::<AppState>().sessions.next_id()));
+    let own_scale = Some(scale).filter(|s| *s > 0.0);
     let (image_type, pixel_width, pixel_height) = image_size(&bytes).ok_or_else(|| {
         CommandError::invalid(
             "Glimpsfy can pin PNG and JPEG images only, so open this file in Preview and export it as PNG",
@@ -243,6 +269,7 @@ fn open_image(
         entry_id,
         all_spaces: true,
         live: start.is_some(),
+        body: None,
     };
     let live = match start.map(|start| start(id)).transpose() {
         Ok(live) => live,
@@ -251,7 +278,9 @@ fn open_image(
             return Err(error);
         }
     };
-    pins().insert(id, Pin { info: info.clone(), file, locked: false, live, origin: None });
+    let pin =
+        Pin { info: info.clone(), file, locked: false, live, origin: None, source, scale: own_scale, recorded: false };
+    pins().insert(id, pin);
 
     if let Err(error) = build(app, &info) {
         forget(app, id);
@@ -260,8 +289,77 @@ fn open_image(
     Ok(info)
 }
 
-/// The selection's pixels as a PNG, its place on the desktop and its scale.
-fn capture_image(app: &AppHandle, selection: &Selection) -> CommandResult<(Vec<u8>, String, Option<LogicalRect>, f64)> {
+/// A capture's image for a pin.
+struct Shot {
+    png: Vec<u8>,
+    name: String,
+    /// Where the image lies on the desktop.
+    at: LogicalRect,
+    scale: f64,
+    /// `PinInfo::body`.
+    body: Option<LogicalRect>,
+    origin: Origin,
+}
+
+/// The image Copy and Save give for the selection, without the beautify style: a picked window's
+/// own image, whatever lies over the window on the screen, or the part of the frozen frame.
+fn capture_image(app: &AppHandle, selection: &Selection) -> CommandResult<Shot> {
+    let (frame, origin) = crate::output::take_plain(app, selection)?;
+    let gone = || CommandError::not_found(format!("capture #{}", selection.capture_id.0));
+    let session = app.state::<AppState>().sessions.get(selection.capture_id).ok_or_else(gone)?;
+    let (name, at) = captured_at(app, selection).ok_or_else(gone)?;
+    let scale = frame.scale.0;
+    let (at, body) = match session.picked_for(selection) {
+        Some(picked) => {
+            // The picked rectangle and the selection are on the same display.
+            let window = LogicalRect {
+                x: at.x + picked.rect.x - selection.rect.x,
+                y: at.y + picked.rect.y - selection.rect.y,
+                ..picked.rect
+            };
+            // The window's own image, because the fill of Settings › Output hides where its edge is.
+            let (at, body) = around(&picked.frame, scale, window, at);
+            // The pin's buttons stand at the image's edge, so a shadow that reaches past the screen
+            // moves and shrinks the pin until all of it is inside.
+            (if body.is_some() { inside(at, work_area(app, Some((at.x, at.y)))) } else { at }, body)
+        }
+        None => (LogicalRect { width: f64::from(frame.size.width) / scale, ..at }, None),
+    };
+    Ok(Shot { png: frame.encode_png(PngEffort::Fast)?, name, at, scale, body, origin })
+}
+
+/// Where a window's own image lies on the desktop when `window` is the window's place, and where
+/// the selection `at` lies in it. The image reaches past the window by its shadow, which is deeper
+/// under the window than over it, so the window's edge is looked up in the pixels: the first solid
+/// one of the middle row and of the middle column.
+fn around(image: &Frame, scale: f64, window: LogicalRect, at: LogicalRect) -> (LogicalRect, Option<LogicalRect>) {
+    let (width, height) = (f64::from(image.size.width) / scale, f64::from(image.size.height) / scale);
+    if (width - at.width).abs() <= 1.0 && (height - at.height).abs() <= 1.0 {
+        return (LogicalRect { width, height, ..at }, None);
+    }
+    let solid = |x: u32, y: u32| image.rgba_at(x, y).is_some_and(|p| p[3] == 255);
+    let left = (0..image.size.width / 2).find(|x| solid(*x, image.size.height / 2));
+    let top = (0..image.size.height / 2).find(|y| solid(image.size.width / 2, *y));
+    let x = left.map_or((width - window.width) / 2.0, |x| f64::from(x) / scale);
+    let y = top.map_or((height - window.height) / 2.0, |y| f64::from(y) / scale);
+    let place = LogicalRect { x: window.x - x, y: window.y - y, width, height };
+    (place, Some(LogicalRect { x: at.x - place.x, y: at.y - place.y, ..at }))
+}
+
+fn inside(r: LogicalRect, visible: LogicalRect) -> LogicalRect {
+    let fit = (visible.width / r.width).min(visible.height / r.height).min(1.0);
+    let (width, height) = (r.width * fit, r.height * fit);
+    LogicalRect {
+        x: r.x.clamp(visible.x, visible.x + visible.width - width),
+        y: r.y.clamp(visible.y, visible.y + visible.height - height),
+        width,
+        height,
+    }
+}
+
+/// The selection's part of the frozen frame, as a PNG with its name, its place on the desktop and
+/// its scale: what a live pin shows until its first picture, which is that part of the window.
+fn area_image(app: &AppHandle, selection: &Selection) -> CommandResult<(Vec<u8>, String, Option<LogicalRect>, f64)> {
     let state = app.state::<AppState>();
     let id = selection.capture_id;
     let session = state.sessions.get(id).ok_or_else(|| CommandError::not_found(format!("capture #{}", id.0)))?;
@@ -270,8 +368,7 @@ fn capture_image(app: &AppHandle, selection: &Selection) -> CommandResult<(Vec<u
         .ok_or_else(|| CommandError::not_found(format!("display {}", selection.display_id.0)))?;
     let rect = selection_to_frame(selection.rect, entry.display.frame.size(), entry.frame.size)
         .ok_or_else(|| CommandError::invalid("the selection is empty or outside its display"))?;
-    let frame = entry.frame.crop(rect)?;
-    let png = frame.encode_png(PngEffort::Fast)?;
+    let png = entry.frame.crop(rect)?.encode_png(PngEffort::Fast)?;
     let (name, at) =
         captured_at(app, selection).ok_or_else(|| CommandError::not_found(format!("capture #{}", id.0)))?;
     Ok((png, name, Some(at), entry.display.scale.0))
@@ -328,7 +425,7 @@ fn shown(id: u64) -> CommandResult<Shown> {
 /// shrunk to fit four fifths of it.
 fn place(anchor: Option<LogicalRect>, width: f64, height: f64, visible: LogicalRect) -> LogicalRect {
     if let Some(at) = anchor {
-        return LogicalRect { width, height, ..at };
+        return LogicalRect { height: height * at.width / width, ..at };
     }
     let fit = (visible.width * 0.8 / width).min(visible.height * 0.8 / height).min(1.0);
     let (width, height) = ((width * fit).round(), (height * fit).round());
@@ -515,34 +612,51 @@ pub fn copy(id: u64) -> CommandResult<(u32, u32)> {
     Ok((width, height))
 }
 
-/// Saves the pin's image into the save folder under the file name template, never over a file.
+/// Saves the pin's image the way every save goes (`output::deliver`): the format, the scale and
+/// the folder of Settings › Output, the default folder when that one cannot be written, the toast
+/// and the history. A pin of a history entry adds no second entry, and neither does a second save
+/// of the same picture. Every failure gets its toast here.
 pub fn save(app: &AppHandle, id: u64) -> CommandResult<PathBuf> {
-    let (bytes, kind) = image(id)?;
-    let (_, width, height) = image_size(&bytes).ok_or_else(|| CommandError::internal("the pin's image is broken"))?;
-    let output = app.state::<AppState>().settings.get().output;
-    // The pin's own copy is a quick PNG (or the file it opened); the saved file is made smaller
-    // the way a capture's is. A JPEG is written as it is.
-    let bytes = if kind == ImageType::Png && output.optimise_png {
-        glimpsfy_capture::encode::optimise_png(bytes, None)
-    } else {
-        bytes
+    let save = to_save(app, id).inspect_err(|error| crate::windows::toast_failure(app, None, error))?;
+    let report = Report { toast: true, handoff: save.handoff };
+    let (capture_id, display) = (save.origin.capture_id, save.origin.display.as_ref().map(|d| d.id));
+    let done = output::deliver_reported(app, save.image, save.origin, OutputAction::Save, report);
+    // A save that failed left its image in the history too, so the next try adds no second entry.
+    let recorded = save.handoff && (done.is_ok() || output::failure_recorded(capture_id, display));
+    if let Some(pin) = pins().get_mut(&id).filter(|_| !save.is_live) {
+        pin.recorded |= recorded;
+    }
+    done?.path.map(PathBuf::from).ok_or_else(|| CommandError::internal("the save answered no file"))
+}
+
+/// What a save of the pin writes and where it says the image came from.
+struct ToSave {
+    image: Frame,
+    origin: Origin,
+    /// Whether the history is told.
+    handoff: bool,
+    /// The newest picture of a live pin, which is another one at every save.
+    is_live: bool,
+}
+
+fn to_save(app: &AppHandle, id: u64) -> CommandResult<ToSave> {
+    let ((file, frame), _) = shown(id)?;
+    let (source, scale, recorded) = {
+        let pins = pins();
+        let pin = pins.get(&id).ok_or_else(|| CommandError::not_found(format!("pin #{id}")))?;
+        (pin.source.clone(), pin.scale, pin.recorded)
     };
-    let (date, time) = crate::output::Naming::clock(chrono::Local::now());
-    let naming = crate::output::Naming { date, time, app: None, text: None, width, height };
-    let path =
-        crate::output::save_unique(&output.save_folder, &output.file_name_template, &naming, kind.extension(), &bytes)?;
-    let mut toast = crate::windows::Toast::new(crate::windows::ToastKind::Saved);
-    toast.format = Some(match kind {
-        ImageType::Png => "png",
-        ImageType::Jpeg => "jpeg",
-    });
-    toast.width = Some(width);
-    toast.height = Some(height);
-    toast.bytes = Some(bytes.len() as u64);
-    toast.folder = Path::new(&path).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-    toast.path = Some(path.to_string_lossy().into_owned());
-    crate::windows::toast(app, None, toast);
-    Ok(path)
+    let nowhere = Origin::unknown(crate::commands::capture::CaptureId(0));
+    if let Some(frame) = frame {
+        // Its own number, so the toast's Send finds this picture and not the one saved before.
+        let capture_id = app.state::<AppState>().sessions.next_id();
+        let taken_at = std::time::SystemTime::now();
+        let origin = Origin { capture_id, taken_at, taken_from: None, ..source.unwrap_or(nowhere) };
+        return Ok(ToSave { image: (*frame).clone(), origin, handoff: true, is_live: true });
+    }
+    let image = output::read_image(&file, scale)?;
+    let handoff = source.is_some() && !recorded;
+    Ok(ToSave { image, origin: source.unwrap_or(nowhere), handoff, is_live: false })
 }
 
 pub fn close(app: &AppHandle, id: u64) {

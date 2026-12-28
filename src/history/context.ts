@@ -45,6 +45,8 @@ export type Actions = {
   copyText(id: EntryId): void;
   saveAs(id: EntryId): void;
   pinToScreen(id: EntryId): void;
+  /** Puts a screenshot on the capture shelf; the shelf says it when that fails. */
+  addToShelf(id: EntryId): void;
   /** Captures a screenshot's window again and carries its drawings over. */
   retake(id: EntryId): void;
   reveal(id: EntryId): void;

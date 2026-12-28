@@ -20,7 +20,7 @@ export type SendState = { sendId: number; targetName: string; phase: SendPhase }
 export type SendSource =
   | { kind: "selection"; selection: Selection }
   | { kind: "entry"; entryId: string }
-  | { kind: "capture"; captureId: CaptureId }
+  | { kind: "capture"; captureId: CaptureId; displayId?: number | null }
   | { kind: "shelf"; ids: number[] };
 
 /** What a `sent` toast carries. */
@@ -69,11 +69,13 @@ export type Sent = {
 export const send_list_targets = () => call<SendTargets>("send_list_targets");
 /** Lets the user pick an app; `null` when they cancel. The caller adds it to the settings. */
 export const send_pick_app = () => call<PickedApp | null>("send_pick_app");
-/** Copies the path of the source's file, quoted for a shell. A selection closes its capture. */
-export const send_copy_path = (source: SendSource) => call<Sent>("send_copy_path", { source });
+/** Copies the path of the source's file, quoted for a shell. A selection closes its capture.
+ * `told` asks for a toast when it fails, for a page with no room to say it. */
+export const send_copy_path = (source: SendSource, told = false) => call<Sent>("send_copy_path", { source, told });
 /** Sends the source to the target whose bundle identifier is `targetId`; the progress arrives as
- * `send://state`. A selection closes its capture once the target is known to be sendable. */
-export const send_to_app = (source: SendSource, targetId: string) => call<Sent>("send_to_app", { source, targetId });
+ * `send://state`. A selection closes its capture once the target is known to be sendable. `told` is
+ * `send_copy_path`'s. */
+export const send_to_app = (source: SendSource, targetId: string, told = false) => call<Sent>("send_to_app", { source, targetId, told });
 /** Stops waiting for the app of a send that is still opening. */
 export const send_cancel = (sendId: number) => call<void>("send_cancel", { sendId });
 

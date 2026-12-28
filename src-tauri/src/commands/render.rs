@@ -41,6 +41,7 @@ use super::upload::UploadStarted;
 use super::windows::WindowKind;
 use crate::retake::{Part, Place};
 use crate::settings::ImageFormat;
+use crate::windows::FailedAct;
 use crate::{session, AppState};
 
 /// Events this area owns. The TypeScript copy is in `src/lib/api/render.ts`.
@@ -566,14 +567,15 @@ pub async fn output_save_as_rendered(app: AppHandle, request: Request<'_>) -> Co
 #[tauri::command]
 pub async fn send_rendered(app: AppHandle, request: Request<'_>) -> CommandResult<super::send::Sent> {
     let (header, pixels) = read_rendered(&request)?;
-    if !matches!(header.source, RenderSource::Capture { .. }) {
+    let RenderSource::Capture { capture_id, .. } = header.source else {
         return Err(CommandError::invalid("only the overlay sends a rendered image"));
-    }
-    off_main(move || {
-        let target = header.send_target.as_deref().map(|id| crate::send::target(&app, id)).transpose()?;
-        let ready = prepare(&app, header, pixels, Some(CloseReason::Copied), true)?;
-        let origin = ready.output_origin(&app);
-        crate::send::send_pixels(&app, ready.frame, origin, target)
+    };
+    let act = if header.send_target.is_some() { FailedAct::Send } else { FailedAct::CopyPath };
+    super::send::telling(app, Some(capture_id), false, act, move |app| {
+        let target = header.send_target.as_deref().map(|id| crate::send::target(app, id)).transpose()?;
+        let ready = prepare(app, header, pixels, Some(CloseReason::Copied), true)?;
+        let origin = ready.output_origin(app);
+        crate::send::send_pixels(app, ready.frame, origin, target)
     })
     .await
 }
@@ -954,7 +956,7 @@ pub async fn editor_open_clipboard(app: AppHandle) -> CommandResult<Option<Edito
 pub async fn editor_open_kept(app: AppHandle, kept: crate::output::KeptFailure) -> CommandResult<EditorImage> {
     if let Some(capture) = kept.recorded {
         let wait = std::time::Duration::from_secs(2);
-        let entry = off_main(move || Ok(super::history::entry_of_capture(capture.0, wait))).await?;
+        let entry = off_main(move || Ok(super::history::entry_of_capture(capture, wait))).await?;
         if let Some(id) = entry {
             if let Ok(entry) = super::history::history_get(app.clone(), id).await {
                 if let Ok(image) = editor_open_entry(app.clone(), entry).await {

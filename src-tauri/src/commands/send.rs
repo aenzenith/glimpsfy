@@ -6,13 +6,16 @@
 //! brings the app forward, starting it when it is not running, and presses ⌘V in it; it never
 //! presses Return. Send to app is macOS only for now (`Capabilities::send_to_app`).
 
+use glimpsfy_capture::DisplayId;
 use glimpsfy_history::EntryId;
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use super::capture::{CaptureId, Selection};
-use super::error::{CommandError, CommandResult};
+use super::error::{CommandError, CommandResult, ErrorCode};
 use crate::settings::SendPaste;
+use crate::windows::FailedAct;
+use crate::AppState;
 
 /// Event names of the send area and their payloads. The TypeScript copy is in
 /// `src/lib/api/send.ts`.
@@ -71,6 +74,9 @@ pub enum SendSource {
     },
     Capture {
         capture_id: CaptureId,
+        /// The display of the image, when the capture took several.
+        #[serde(default)]
+        display_id: Option<DisplayId>,
     },
     /// Images on the capture shelf by their ids, all of them when the list is empty.
     Shelf {
@@ -150,6 +156,35 @@ async fn off_main<T: Send + 'static>(work: impl FnOnce() -> CommandResult<T> + S
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| CommandError::internal(e.to_string()))?
 }
 
+/// [`off_main`] for a send, whose failure gets a toast when nothing else can tell it: the page asks
+/// for one (`told`: the toast and the shelf have no room for a sentence), or the overlay it came
+/// from closed before the failure (`capture`).
+pub(super) async fn telling<T: Send + 'static>(
+    app: AppHandle,
+    capture: Option<CaptureId>,
+    told: bool,
+    act: FailedAct,
+    work: impl FnOnce(&AppHandle) -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    off_main(move || {
+        work(&app).inspect_err(|error| {
+            let closed = capture.is_some_and(|id| app.state::<AppState>().sessions.get(id).is_none());
+            // A cancelled one was told already: the shelf says itself that its images are gone.
+            if (told || closed) && error.code != ErrorCode::Cancelled {
+                crate::windows::toast_failed_act(&app, act, error);
+            }
+        })
+    })
+    .await
+}
+
+fn capture_of(source: &SendSource) -> Option<CaptureId> {
+    match source {
+        SendSource::Selection { selection } => Some(selection.capture_id),
+        _ => None,
+    }
+}
+
 /// The targets of the send list, in the order of Settings › Output, with their icons and whether
 /// each is installed and running. Runs on the main thread, where AppKit draws the icons.
 #[tauri::command]
@@ -167,20 +202,28 @@ pub async fn send_pick_app(app: AppHandle) -> CommandResult<Option<PickedApp>> {
 /// Puts the path of the source's file on the clipboard as text, quoted for a shell when it needs
 /// quotes, and shows a toast. A selection closes its capture; while the history is off its file is
 /// written into the inbox, where it is deleted after a day. `invalid_argument` for a text copy,
-/// which has no file, and `not_found` for a file that is gone.
+/// which has no file, and `not_found` for a file that is gone. With `told`, a failure gets a toast.
 #[tauri::command]
-pub async fn send_copy_path(app: AppHandle, source: SendSource) -> CommandResult<Sent> {
-    off_main(move || crate::send::copy_path(&app, source)).await
+pub async fn send_copy_path(app: AppHandle, source: SendSource, told: Option<bool>) -> CommandResult<Sent> {
+    let told = told.unwrap_or(false);
+    telling(app, capture_of(&source), told, FailedAct::CopyPath, |app| crate::send::copy_path(app, source)).await
 }
 
 /// Sends the source to the target of Settings › Output whose bundle identifier is `target_id`:
 /// the clipboard gets the image, the path or the file, and the app comes forward and gets ⌘V. It
 /// answers once the clipboard is ready; the rest arrives as `send://state`. `not_found` for a
 /// target that is not in the settings or not on this Mac (a selection then stays open), and
-/// `not_implemented` outside macOS.
+/// `not_implemented` outside macOS. With `told`, a failure gets a toast.
 #[tauri::command]
-pub async fn send_to_app(app: AppHandle, source: SendSource, target_id: String) -> CommandResult<Sent> {
-    off_main(move || crate::send::send(&app, source, &target_id)).await
+pub async fn send_to_app(
+    app: AppHandle,
+    source: SendSource,
+    target_id: String,
+    told: Option<bool>,
+) -> CommandResult<Sent> {
+    let told = told.unwrap_or(false);
+    telling(app, capture_of(&source), told, FailedAct::Send, move |app| crate::send::send(app, source, &target_id))
+        .await
 }
 
 /// Stops waiting for the app of a send that is still opening; nothing is pasted.

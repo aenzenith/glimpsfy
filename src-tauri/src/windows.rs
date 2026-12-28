@@ -291,6 +291,8 @@ pub enum ToastKind {
     ShelfGone,
     /// The shelf's images were saved into `folder`; `path` is the first of them.
     ShelfSaved,
+    /// The shelf holds all it can, so a capture was not put on it (amber).
+    ShelfFull,
     /// `settings.json` could not be read at launch: the app runs on the defaults and saves no
     /// setting. It stays until dismissed.
     SettingsUnreadable,
@@ -323,6 +325,20 @@ pub enum SeriesStop {
     WindowGone,
 }
 
+/// What failed, for a `Failed` toast that is not about taking or saving a capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FailedAct {
+    /// An action of the capture shelf.
+    Shelf,
+    /// The time to put images back on the shelf has passed.
+    Undo,
+    Send,
+    CopyPath,
+    /// Show in Finder.
+    Reveal,
+}
+
 /// One toast; the toast page words it in the user's language from `kind` and the details.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,6 +355,8 @@ pub struct Toast {
     /// The folder's own name, for "Saved to …".
     pub folder: Option<String>,
     pub error_code: Option<ErrorCode>,
+    /// What failed when it was not the capture itself; the title says it.
+    pub failed: Option<FailedAct>,
     /// The failure's English message, for the log line under the title.
     pub message: Option<String>,
     /// The copied text of a `TextCopied` toast.
@@ -349,11 +367,16 @@ pub struct Toast {
     /// The save folder that could not take the file, so it went to Pictures › Glimpsfy instead;
     /// the toast names it (capture area).
     pub fallback_from: Option<String>,
+    /// Whether a saved capture is on the clipboard too, when the settings copy every save; `None`
+    /// when they do not.
+    pub copied: Option<bool>,
     /// The saved file is a new version of an older capture, which stays as it is.
     pub retake: bool,
     /// The capture a Copied or Saved toast reports, which its Send button sends; `None` for the
     /// editor's images.
     pub capture_id: Option<CaptureId>,
+    /// The display of that image: a capture of all displays has one toast per display.
+    pub display_id: Option<DisplayId>,
     /// The send a `Sent` toast follows.
     pub send: Option<crate::commands::send::SentToast>,
     /// A copied path points into the inbox, whose files are deleted after a day (history off).
@@ -394,12 +417,15 @@ impl Toast {
             path: None,
             folder: None,
             error_code: None,
+            failed: None,
             message: None,
             text: None,
             format: None,
             fallback_from: None,
+            copied: None,
             retake: false,
             capture_id: None,
+            display_id: None,
             send: None,
             temporary: false,
             swatch: None,
@@ -482,6 +508,15 @@ pub fn toast_failure(app: &AppHandle, display: Option<DisplayId>, error: &Comman
     failure.error_code = Some(error.code);
     failure.message = Some(error.message.clone());
     toast(app, display, failure);
+}
+
+/// [`toast_failure`] of something other than a capture, which the title names.
+pub fn toast_failed_act(app: &AppHandle, act: FailedAct, error: &CommandError) {
+    let mut failure = Toast::new(ToastKind::Failed);
+    failure.failed = Some(act);
+    failure.error_code = Some(error.code);
+    failure.message = Some(error.message.clone());
+    toast(app, None, failure);
 }
 
 /// The toast page drew a frame: the window takes `frame` at the bottom-right corner of the

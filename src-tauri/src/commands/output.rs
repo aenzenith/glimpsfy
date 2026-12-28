@@ -132,13 +132,20 @@ pub async fn output_save_as(app: AppHandle, selection: Selection, path: Option<P
     off_main(move || crate::output::save_as(&app, selection, path)).await
 }
 
-/// Shows a saved file in Finder (or the platform's file manager).
+/// Shows a saved file in Finder (or the platform's file manager). With `told`, a failure gets a
+/// toast, for the toast page, which has no room for a sentence of its own.
 #[tauri::command]
-pub fn output_reveal(app: AppHandle, path: PathBuf) -> CommandResult<()> {
-    if !path.exists() {
-        return Err(CommandError::not_found(path.to_string_lossy()));
-    }
-    app.opener().reveal_item_in_dir(&path).map_err(|e| CommandError::new(ErrorCode::Io, e.to_string()))
+pub fn output_reveal(app: AppHandle, path: PathBuf, told: Option<bool>) -> CommandResult<()> {
+    let shown = if path.exists() {
+        app.opener().reveal_item_in_dir(&path).map_err(|e| CommandError::new(ErrorCode::Io, e.to_string()))
+    } else {
+        Err(CommandError::not_found(path.to_string_lossy()))
+    };
+    shown.inspect_err(|error| {
+        if told == Some(true) {
+            crate::windows::toast_failed_act(&app, crate::windows::FailedAct::Reveal, error);
+        }
+    })
 }
 
 /// Opens the capture of a failure toast in the editor (`Toast::kept`), where it can be saved
