@@ -1333,7 +1333,9 @@ mod tests {
     /// (the clear ones too), the colour profile and the scale must come back as they were.
     #[test]
     fn an_image_read_back_for_a_save_is_the_same() {
-        let color = ColorInfo::for_space(ColorSpace::DisplayP3);
+        // Only macOS captures in Display P3 and has its profile to write into the file.
+        let space = if cfg!(target_os = "macos") { ColorSpace::DisplayP3 } else { ColorSpace::Srgb };
+        let color = ColorInfo::for_space(space);
         let data: Vec<u8> = (0..4 * 3 * 4u32).map(|i| (i * 5) as u8).collect();
         let size = PhysicalSize::new(4, 3);
         let frame = Frame::new(size, 16, PixelFormat::Rgba8, color, ScaleFactor(2.0), data).unwrap();
