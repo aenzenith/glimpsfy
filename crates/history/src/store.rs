@@ -112,7 +112,7 @@ pub struct Revision<'a> {
 }
 
 pub struct HistoryStore {
-    paths: HistoryPaths,
+    pub(crate) paths: HistoryPaths,
     writer: Mutex<Connection>,
     readers: Mutex<Vec<Connection>>,
     trash: Arc<dyn Trash>,
@@ -147,7 +147,8 @@ fn leave_nothing(conn: &Connection) {
 
 impl HistoryStore {
     /// Opens (or makes) the history in `paths`, migrating an older database. A database from a
-    /// newer Glimpsfy is refused and left as it is.
+    /// newer Glimpsfy is refused and left as it is, and so is a damaged one: the app opens the
+    /// history with [`HistoryStore::open_or_rebuild`].
     pub fn open(paths: HistoryPaths, trash: Arc<dyn Trash>) -> Result<HistoryStore> {
         paths.create()?;
         let mut conn = Connection::open(paths.database())?;
@@ -155,6 +156,7 @@ impl HistoryStore {
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         schema::migrate(&mut conn)?;
+        schema::check(&conn)?;
         // Recognised text may hold a password, so what is deleted is overwritten in the file.
         let _on: i64 = conn.query_row("PRAGMA secure_delete = ON", [], |row| row.get(0))?;
         Ok(HistoryStore { paths, writer: Mutex::new(conn), readers: Mutex::new(Vec::new()), trash })
@@ -184,7 +186,7 @@ impl HistoryStore {
         &self.paths
     }
 
-    fn write(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn write(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves the connection usable: SQLite rolls back the
         // transaction that was open, so the poison is cleared rather than spread.
         self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -246,7 +248,7 @@ impl HistoryStore {
                 Some((path, bytes))
             }
         };
-        match self.insert(&id, kind, &new, file.as_ref()) {
+        match self.insert(&self.write(), &id, kind, &new, file.as_ref()) {
             Ok(()) => {
                 if let Some(from) = own_source.filter(|from| from.exists()) {
                     let _ = fs::remove_file(from);
@@ -266,7 +268,14 @@ impl HistoryStore {
         }
     }
 
-    fn insert(&self, id: &EntryId, kind: EntryKind, new: &NewEntry, file: Option<&(PathBuf, u64)>) -> Result<()> {
+    pub(crate) fn insert(
+        &self,
+        conn: &Connection,
+        id: &EntryId,
+        kind: EntryKind,
+        new: &NewEntry,
+        file: Option<&(PathBuf, u64)>,
+    ) -> Result<()> {
         let lines_json = new.text_lines.as_ref().map(serde_json::to_string).transpose().map_err(json_error)?;
         let line_count = match (&new.text_lines, &new.text) {
             (Some(lines), _) => lines.lines.len(),
@@ -297,7 +306,7 @@ impl HistoryStore {
             }
             _ => None,
         };
-        self.write().execute(
+        conn.execute(
             "INSERT INTO entries (id, kind, name, created_at_ms, file, annotations, saved_path, width, height, scale,
                 duration_ms, file_bytes, app_name, bundle_id, window_title, display_id, display_name, text, text_lines,
                 text_line_count, text_state, hosted_provider, hosted_url, hosted_deletion, hosted_uploaded_at_ms,
@@ -1078,7 +1087,9 @@ impl HistoryStore {
             // A series is its folder of frames, so deleting it moves the folder to the Trash.
             let trash_saved = options.trash_saved_file || entry.kind == EntryKind::Series;
 
-            if options.delete_hosted_copy && entry.hosted.is_some() {
+            // A host without a deletion key (Catbox) can delete nothing, so asking it would only keep
+            // an entry the user deleted. The page says that such a copy stays online.
+            if options.delete_hosted_copy && entry.hosted.as_ref().is_some_and(|h| h.deletion.is_some()) {
                 // A deletion that has not happened yet (a refusal, or a page the user has still to
                 // use) keeps the whole entry, so its link is there for the next try.
                 let unfinished = match hosted.delete(&entry) {

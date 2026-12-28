@@ -226,6 +226,11 @@ pub fn run() {
             // A restart cannot be held, because Tauri ignores `prevent_exit` for it; the commands
             // that restart end the take themselves first (`recording::end_for_restart`).
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                // Exports still running: the trim window asks first, and nothing ends yet.
+                if *code != Some(tauri::RESTART_EXIT_CODE) && recording::media::hold_exit(app) {
+                    api.prevent_exit();
+                    return;
+                }
                 // A transcription is cancelled first, a restart included: its model has to leave
                 // the GPU before the process ends.
                 recording::transcript::end_for_exit(app);

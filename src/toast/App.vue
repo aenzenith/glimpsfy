@@ -30,7 +30,7 @@ import { Window } from "@tauri-apps/api/window";
 import { agents_state, onAgentsQueueChanged, type AgentQueue } from "../lib/api/agents";
 import { on, onWindow, type ErrorCode } from "../lib/api/core";
 import { history_get, thumbUrl } from "../lib/api/history";
-import { output_reveal } from "../lib/api/output";
+import { output_open_failed, output_reveal } from "../lib/api/output";
 import { permissions_open_settings } from "../lib/api/permissions";
 import { onRecordExportProgress, record_export_cancel, record_open_trim, type ExportProgress } from "../lib/api/record";
 import {
@@ -642,7 +642,7 @@ function add(item: Item): void {
 }
 
 /** Toasts that stay until they are dismissed, because they ask for the user's attention. */
-const STAYS: ReadonlySet<Toast["kind"]> = new Set(["failed", "diskFull", "seriesStopped", "agentLocked", "settingsUnreadable", "watch"]);
+const STAYS: ReadonlySet<Toast["kind"]> = new Set(["failed", "diskFull", "seriesStopped", "agentLocked", "settingsUnreadable", "historyRebuilt", "recordingCut", "watch"]);
 /** A warning that leaves by itself, and a note that needs the time of two sentences. */
 const SLOW: ReadonlySet<Toast["kind"]> = new Set(["clipboardEmpty", "livePinLimit", "livePinIndicator", "speechModel"]);
 /** Marks that reached the agent need nothing more; the other news about marks do. */
@@ -1177,6 +1177,9 @@ function sentence(item: Item): string {
     }
     if (toast.kind === "clipboardEmpty") return t("clipboard.empty");
     if (isShelfToast(toast)) return shelfTitle(toast);
+    if (toast.kind === "historyRebuilt") return t("toast.historyRebuilt");
+    if (toast.kind === "recordingCut") return t("toast.recordingCut");
+    if (toast.kind === "failed" && toast.kept) return t(toast.kept === "copy" ? "toast.failed.copy" : "toast.failed.save");
     if (toast.kind === "settingsUnreadable") return t("toast.settingsUnreadable");
     if (toast.kind === "livePinLimit") return t("live.limitTitle");
     if (toast.kind === "livePinIndicator") return t("live.indicatorTitle");
@@ -1213,7 +1216,14 @@ function seriesBody(toast: Toast): string {
   return `${why} ${kept}`;
 }
 
-/** "5:00 · 48 MB · MP4" for a recording its time limit stopped. */
+/** How many captures came back into a history that was made again, and what became of the old file. */
+function rebuiltBody(toast: Toast): string {
+  const n = toast.frames ?? 0;
+  const back = n === 0 ? t("toast.historyRebuilt.none") : n === 1 ? t("toast.historyRebuilt.one") : t("toast.historyRebuilt.many", { n });
+  return toast.path ? `${back} ${t("toast.historyRebuilt.aside")}` : back;
+}
+
+/** "5:00 · 48 MB · MP4" for a recording its time limit stopped, or that was cut short. */
 function timeUpLine(toast: Toast): string {
   const parts = [];
   if (toast.durationMs != null) {
@@ -1383,7 +1393,7 @@ function icons(item: Item): Action[] {
       const path = toast.path;
       list.push({ key: "reveal", icon: "folder", label: tp("toast.showInFinder"), run: () => reveal(path) });
     }
-    if (toast.kind === "timeUp") {
+    if (toast.kind === "timeUp" || toast.kind === "recordingCut") {
       const id = toast.recordingId;
       if (id) list.push({ key: "trim", icon: "trim", label: t("popover.act.trim"), run: () => trimRecording(item, id) });
       const path = toast.path;
@@ -1429,6 +1439,9 @@ function foot(item: Item): Action[] {
     if (toast.kind === "sent" && ["timedOut", "clipboardChanged", "failed"].includes(toast.send?.phase ?? "") && toast.send?.retry) {
       return [{ key: "retry", label: t("toast.send.retry"), primary: true, run: () => retrySend(item) }];
     }
+    if (toast.kind === "failed" && toast.kept) {
+      return [{ key: "open", label: t("toast.failed.open"), primary: true, run: () => openFailed(item, toast.id) }];
+    }
     if (toast.kind === "failed" && toast.errorCode === "permission_denied" && can("systemSettingsPanes")) {
       const run = () => void permissions_open_settings("screenRecording").catch((error) => console.warn("permissions_open_settings", error));
       return [{ key: "settings", label: tp("toast.openSettings"), primary: true, run }];
@@ -1463,6 +1476,12 @@ function seriesFoot(item: Item, toast: Toast): Action[] {
   return [];
 }
 
+function openFailed(item: Item, toastId: number): void {
+  output_open_failed(toastId)
+    .then(() => dismiss(item.key))
+    .catch((error) => console.warn("output_open_failed", error));
+}
+
 function trimRecording(item: Item, recordingId: string): void {
   dismiss(item.key);
   record_open_trim({ recordingId }).catch((error) => console.warn("record_open_trim", error));
@@ -1490,7 +1509,7 @@ function placeholderIcon(item: Item): string {
   if (item.capture?.kind === "speechModel") return "microphone";
   if (item.capture?.kind === "seriesStopped") return "grid";
   if (item.capture?.kind === "shelfEmptied") return "trash";
-  if (item.capture?.kind === "shelfTemporary") return "history";
+  if (item.capture?.kind === "shelfTemporary" || item.capture?.kind === "historyRebuilt") return "history";
   if (item.capture?.kind === "livePinLimit" || item.capture?.kind === "livePinIndicator") return "pin";
   if (item.export) return "record";
   return item.upload ? "upload" : "image";
@@ -1619,6 +1638,15 @@ onUnmounted(() => {
             {{ seriesBody(item.capture) }}
           </div>
           <div v-else-if="item.capture.kind === 'timeUp'" class="g-toast-body">{{ timeUpLine(item.capture) }}</div>
+          <template v-else-if="item.capture.kind === 'recordingCut'">
+            <div class="g-toast-body">{{ timeUpLine(item.capture) }}</div>
+            <div class="g-toast-body" data-kind="wrap" :title="item.capture.path ?? undefined">
+              {{ t("toast.diskFullSaved", { folder: item.capture.folder ?? "" }) }}
+            </div>
+          </template>
+          <div v-else-if="item.capture.kind === 'historyRebuilt'" class="g-toast-body" data-kind="wrap" :title="item.capture.path ?? undefined">
+            {{ rebuiltBody(item.capture) }}
+          </div>
           <div v-else-if="item.capture.kind === 'clipboardEmpty'" class="g-toast-body" data-kind="wrap">{{ t("clipboard.emptyFix") }}</div>
           <div v-else-if="isShelfToast(item.capture)" class="g-toast-body" data-kind="wrap">{{ shelfBody(item.capture) }}</div>
           <div v-else-if="item.capture.kind === 'livePinLimit'" class="g-toast-body" data-kind="wrap">{{ t("live.limitText") }}</div>
@@ -1630,7 +1658,7 @@ onUnmounted(() => {
             {{ t(item.capture.errorCode ? "toast.speechModel.failedBody" : "toast.speechModel.readyBody") }}
           </div>
           <div v-else class="g-toast-body" data-kind="wrap" :title="item.capture.message ?? undefined">
-            {{ failureText(item.capture.errorCode) }}
+            {{ item.capture.kept ? `${reasonText(item.capture.errorCode)} ${t("toast.failed.kept")}` : failureText(item.capture.errorCode) }}
           </div>
         </template>
 

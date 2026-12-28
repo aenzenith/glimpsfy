@@ -13,7 +13,7 @@ use glimpsfy_record::{
 use tauri::AppHandle;
 
 use crate::commands::error::{CommandError, CommandResult, ErrorCode};
-use crate::recording::media::{self, OpenAt, RecordingInfo, StartFormat, TrimSource};
+use crate::recording::media::{self, OpenAt, QuitAnswer, RecordingInfo, StartFormat, TrimSource};
 use crate::recording::present::{self, PresentChange, PresentState, RailSize};
 use crate::recording::setup::{BarGlass, BarLayout, RecordSetup, SetupRequest, SetupUpdate, Size};
 use crate::recording::{self, BubbleChange, BubbleState, CanvasConfig};
@@ -57,6 +57,8 @@ pub mod events {
     /// Once per take, after the state returned to idle. Payload: `glimpsfy_record::RecordingOutcome`
     /// with a failure's `code` as one of the UI's `ErrorCode`s.
     pub const FINISHED: &str = "record://finished";
+    /// To the trim window: a quit waits for its answer about the exports that still run.
+    pub const QUIT_ASKED: &str = "record://quit-asked";
     /// An export moved forward. Payload: `crate::recording::media::ExportProgress`.
     pub const EXPORT_PROGRESS: &str = "record://export-progress";
     /// The setup surface changed or closed. Payload: `RecordSetup` or `null`.
@@ -287,6 +289,19 @@ pub async fn record_export(
 #[tauri::command]
 pub fn record_export_cancel(app: AppHandle, recording_id: RecordingId) {
     media::cancel_export(&app, &recording_id);
+}
+
+/// Whether a quit waits for an answer about the exports that still run. The trim window asks when
+/// it hears `record://quit-asked` and when it opens, which also says that the question is heard.
+#[tauri::command]
+pub fn record_quit_question(app: AppHandle) -> bool {
+    media::quit_question(&app)
+}
+
+/// The answer to that question.
+#[tauri::command]
+pub fn record_quit_answer(app: AppHandle, answer: QuitAnswer) {
+    media::quit_answer(&app, answer);
 }
 
 /// Moves a finished take to the Trash (the trim window's Discard, after its own question).

@@ -140,3 +140,14 @@ pub fn output_reveal(app: AppHandle, path: PathBuf) -> CommandResult<()> {
     }
     app.opener().reveal_item_in_dir(&path).map_err(|e| CommandError::new(ErrorCode::Io, e.to_string()))
 }
+
+/// Opens the capture of a failure toast in the editor (`Toast::kept`), where it can be saved
+/// again or somewhere else: as its history entry, with its drawings, or as the image that failed.
+#[tauri::command]
+pub async fn output_open_failed(app: AppHandle, toast_id: u64) -> CommandResult<()> {
+    let kept = crate::output::kept_failure(toast_id)
+        .ok_or_else(|| CommandError::not_found("the capture of this toast is not kept any more"))?;
+    super::render::editor_open_kept(app, kept).await?;
+    crate::output::forget_failure(toast_id);
+    Ok(())
+}

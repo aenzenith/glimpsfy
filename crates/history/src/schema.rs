@@ -306,8 +306,12 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         return Err(HistoryError::NewerSchema { found, known: SCHEMA_VERSION });
     }
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(found.max(0) as usize) {
-        tx.execute_batch(sql)
-            .map_err(|error| HistoryError::Storage(format!("the migration to schema {} failed: {error}", index + 1)))?;
+        tx.execute_batch(sql).map_err(|error| match HistoryError::from(error) {
+            HistoryError::Storage(why) => {
+                HistoryError::Storage(format!("the migration to schema {} failed: {why}", index + 1))
+            }
+            other => other,
+        })?;
     }
     if found != SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -330,4 +334,15 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Fails with [`HistoryError::Damaged`] when the file's pages do not hold together, the search
+/// index's included: a damaged index refuses every new entry, and nothing would say so.
+pub(crate) fn check(conn: &Connection) -> Result<()> {
+    let answer: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    if answer == "ok" {
+        Ok(())
+    } else {
+        Err(HistoryError::Damaged(answer))
+    }
 }

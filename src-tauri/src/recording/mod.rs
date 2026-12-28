@@ -1761,7 +1761,7 @@ fn keep_take(
     failure: Option<CommandError>,
 ) {
     use crate::commands::history::{record_capture, CaptureHandoff};
-    use crate::windows::{toast, toast_failure, Toast, ToastKind};
+    use crate::windows::{toast, Toast, ToastKind};
 
     state(app).library.remember(result.clone(), None);
     let poster = poster_dir(app).and_then(|dir| {
@@ -1813,41 +1813,35 @@ fn keep_take(
     }
 
     let display = take.map(|t| t.display.id);
-    match failure {
-        Some(error) => {
-            let error = CommandError::new(
-                error.code,
-                format!("{}; what was recorded is kept at {}", error.message, result.path.display()),
-            );
-            toast_failure(app, display, &error);
-        }
-        None => {
-            // A take the full disk stopped is saved all the same: one toast says both. A take
-            // that reached its time limit says so, with its length.
-            let kind = match result.stopped_because {
-                Some(StopReason::DiskFull) => ToastKind::DiskFull,
-                Some(StopReason::TimeLimit) => ToastKind::TimeUp,
-                None => ToastKind::Saved,
-            };
-            let mut saved = Toast::new(kind);
-            if kind == ToastKind::TimeUp {
-                saved.duration_ms = Some(result.duration_ms);
-                saved.recording_id = Some(result.id.0.clone());
-            }
-            saved.path = Some(result.path.display().to_string());
-            saved.folder = result.path.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
-            saved.width = Some(result.size.width);
-            saved.height = Some(result.size.height);
-            saved.bytes = Some(result.file_bytes);
-            saved.format = Some("mp4");
-            saved.thumbnail = thumbnail(&result.path);
-            toast(app, display, saved);
-            // The trim window follows every take; the history already holds the full one.
-            let source = media::TrimSource::Recording { recording_id: result.id.clone() };
-            if let Err(error) = media::open_trim(app, source, media::StartFormat::Mp4, None) {
-                trace::log(format!("[glimpsfy] trim window: {error}"));
-            }
-        }
+    // A take that failed on its way or that the full disk stopped is saved all the same: one toast
+    // says both. A take that reached its time limit says so, with its length.
+    let kind = match (&failure, result.stopped_because) {
+        (Some(_), _) => ToastKind::RecordingCut,
+        (None, Some(StopReason::DiskFull)) => ToastKind::DiskFull,
+        (None, Some(StopReason::TimeLimit)) => ToastKind::TimeUp,
+        (None, None) => ToastKind::Saved,
+    };
+    let mut saved = Toast::new(kind);
+    if let Some(error) = failure {
+        trace::log(format!("[glimpsfy] recording {} was cut short: {}", result.id.0, error.message));
+        saved.message = Some(error.message);
+    }
+    if matches!(kind, ToastKind::TimeUp | ToastKind::RecordingCut) {
+        saved.duration_ms = Some(result.duration_ms);
+        saved.recording_id = Some(result.id.0.clone());
+    }
+    saved.path = Some(result.path.display().to_string());
+    saved.folder = result.path.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+    saved.width = Some(result.size.width);
+    saved.height = Some(result.size.height);
+    saved.bytes = Some(result.file_bytes);
+    saved.format = Some("mp4");
+    saved.thumbnail = thumbnail(&result.path);
+    toast(app, display, saved);
+    // The trim window follows every take; the history already holds the full one.
+    let source = media::TrimSource::Recording { recording_id: result.id.clone() };
+    if let Err(error) = media::open_trim(app, source, media::StartFormat::Mp4, None) {
+        trace::log(format!("[glimpsfy] trim window: {error}"));
     }
 }
 
@@ -2041,8 +2035,8 @@ fn end_for_quit(app: &AppHandle, deadline: Instant) {
     app.exit(0);
 }
 
-/// Ends a running take before a restart, as a quit does, and returns once its file is complete
-/// and in the history, or after [`QUIT_WAIT`]. A restart cannot be held the way [`hold_exit`]
+/// Ends a running take before a restart, as a quit does, and waits for the exports; returns once
+/// the file is complete and in the history, or after [`QUIT_WAIT`]. A restart cannot be held the way [`hold_exit`]
 /// holds a quit, so whoever restarts calls this first, off the main thread, which finishing a
 /// take needs.
 pub fn end_for_restart(app: &AppHandle) {
@@ -2052,6 +2046,7 @@ pub fn end_for_restart(app: &AppHandle) {
         *quitting.get_or_insert_with(|| Instant::now() + QUIT_WAIT)
     };
     end_take(app, deadline);
+    media::end_exports(app, deadline);
 }
 
 /// The restart [`end_for_restart`] prepared did not happen: takes end with their toast and trim

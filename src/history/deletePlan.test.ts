@@ -36,6 +36,13 @@ describe("the delete sheet with a hosted copy it cannot delete", () => {
     expect(many.summary).toBe(`${t("history.delete.many.none", { n: 2 })} ${t("history.delete.many.linkLost")}`);
   });
 
+  it("names the host whose copies stay online while the others are deleted", () => {
+    const keyless = { ...hosted("b"), hosted: { ...hosted("b").hosted!, provider: "catbox", deletion: null } } as unknown as Entry;
+    const plan = deletePlan({ ...base, hostName: (id) => id, entries: [hosted("a"), keyless], uploadsAllowed: true, online: true });
+    expect(plan.options.deleteHostedCopy).toBe(true);
+    expect(plan.summary).toBe(`${tp("history.delete.many.host", { n: 2, host: "imgur" })} ${t("history.delete.many.hostStays", { host: "catbox" })}`);
+  });
+
   it("deletes the copy again once uploads are allowed", () => {
     const plan = deletePlan({ ...base, entries: [hosted("a")], uploadsAllowed: true, online: true });
     expect(plan.locked).toBeNull();

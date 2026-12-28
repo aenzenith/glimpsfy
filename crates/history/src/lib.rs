@@ -24,6 +24,10 @@
 //! at any point therefore leaves, at worst, files that no row names; the app never lists or
 //! searches them, and [`HistoryStore::reconcile`] removes them at the next start.
 //!
+//! That holds only while the database knows its files. A database that was lost, or that holds no
+//! entry, knows none of them, so [`HistoryStore::open_or_rebuild`] makes entries of the files it
+//! finds then, before `reconcile` could take them for leftovers.
+//!
 //! # Threads
 //!
 //! Every method blocks on the database and the disk. Call them on a worker thread. The store is
@@ -37,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod fold;
 mod paths;
+mod rebuild;
 mod schema;
 mod search;
 mod store;
@@ -46,6 +51,7 @@ pub mod thumbnail;
 mod trash;
 
 pub use paths::HistoryPaths;
+pub use rebuild::Rebuilt;
 pub use schema::SCHEMA_VERSION;
 pub use store::{HistoryStore, Media, OwnFile, ReconcileReport, Revision, TextJob};
 pub use trash::{SystemTrash, Trash};
@@ -63,6 +69,10 @@ pub enum HistoryError {
     /// The database failed, or a migration from an older version could not finish.
     #[error("the history database failed: {0}")]
     Storage(String),
+    /// The database file is not one SQLite can read any more. [`HistoryStore::open_or_rebuild`]
+    /// moves it aside and makes the history again.
+    #[error("the history database is damaged: {0}")]
+    Damaged(String),
     /// The database was written by a newer Glimpsfy, whose layout this build does not know. The
     /// file is left as it is.
     #[error("the history was written by a newer Glimpsfy (schema {found}, this build knows {known})")]
@@ -76,7 +86,11 @@ pub enum HistoryError {
 
 impl From<rusqlite::Error> for HistoryError {
     fn from(error: rusqlite::Error) -> Self {
-        HistoryError::Storage(error.to_string())
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        match error.sqlite_error_code() {
+            Some(DatabaseCorrupt | NotADatabase) => HistoryError::Damaged(error.to_string()),
+            _ => HistoryError::Storage(error.to_string()),
+        }
     }
 }
 

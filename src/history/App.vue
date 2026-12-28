@@ -30,6 +30,7 @@ import {
   history_set_pinned,
   history_screen_text,
   history_speech,
+  history_reopen,
   history_usage,
   onHistoryChanged,
   thumbUrl,
@@ -336,6 +337,13 @@ function firstPage(inPlace: boolean): number {
   const cards = Math.ceil(window.innerWidth / 148) * Math.ceil((window.innerHeight + 600) / 130);
   const first = searching.value ? Math.max(FIRST_RESULTS, cards) : FIRST_PAGE;
   return inPlace ? Math.min(PAGE, Math.max(first, items.value.length)) : first;
+}
+
+/** Try again on the page that says the history cannot be opened. */
+async function reopen(): Promise<void> {
+  // The reload shows the reason when the database still cannot be opened.
+  await history_reopen().catch(() => {});
+  await reload();
 }
 
 async function reload(keepScroll = false): Promise<void> {
@@ -1108,11 +1116,14 @@ const confirmText = computed(() => {
   return { title: t("history.deleteHosted.title", { host }), text: t("history.delete.hostHelp"), label: t("history.delete.label.host", { host }) };
 });
 
+/** Turns the history on with the retention it had. An unknown one becomes Forever, since a shorter
+ * one could delete old captures at the next sweep. */
 async function turnOn(): Promise<void> {
   try {
     const current = await settings_get();
-    await settings_set({ ...current, output: { ...current.output, historyRetention: "days30" } });
-    settings.value = { ...current, output: { ...current.output, historyRetention: "days30" } };
+    const next = { ...current, output: { ...current.output, historyRetention: current.output.historyRetentionBefore ?? ("forever" as const) } };
+    await settings_set(next);
+    settings.value = next;
   } catch (error) {
     failed(error, t("history.off.turnOn"));
   }
@@ -1641,7 +1652,7 @@ const zoomPercent = computed(() => `${(((zoom.value - 140) / 140) * 100).toFixed
         <!-- empty and error states -->
         <div v-if="emptyKind" class="hv-scroll">
           <EmptyState v-if="emptyKind === 'error'" icon="warning" :title="t('history.error.title')" :text="t('history.error.text', { reason: errorText })">
-            <button type="button" class="g-button" data-variant="primary" @click="reload()"><GIcon name="retry" :size="16" />{{ t("history.error.retry") }}</button>
+            <button type="button" class="g-button" data-variant="primary" @click="reopen"><GIcon name="retry" :size="16" />{{ t("history.error.retry") }}</button>
           </EmptyState>
           <EmptyState v-else-if="emptyKind === 'first'" icon="history" :title="t('history.empty.first.title')" :text="captureKeys ? t('history.empty.first.text') : tp('history.empty.first.textNoKeys')" :keys="captureKeys">
             <button type="button" class="g-button" data-variant="primary" @click="capture_start('area').catch((e) => failed(e, t('history.empty.first.capture')))">

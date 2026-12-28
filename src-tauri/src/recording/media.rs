@@ -94,6 +94,9 @@ pub struct Library {
     known: Mutex<HashMap<String, Known>>,
     exports: Mutex<HashMap<String, Arc<AtomicBool>>>,
     current: Mutex<Option<RecordingInfo>>,
+    leaving: Mutex<Leaving>,
+    /// The video this run put on the clipboard last, which stays while a paste may still read it.
+    copied: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -361,6 +364,7 @@ pub fn trash(app: &AppHandle, id: &RecordingId) -> CommandResult<()> {
         }
     }
     super::transcript::forget(app, &known);
+    forget_copies(app, [id.0.as_str()]);
     let lib = library(app);
     lib.forget(&id.0);
     let mut current = lock(&lib.current);
@@ -400,7 +404,9 @@ pub async fn export(app: AppHandle, id: RecordingId, options: ExportOptions) -> 
         let outcome = run_export(&handle, &known, &options, &cancel);
         lock(&library(&handle).exports).remove(&known.result.id.0);
         report(&handle, &known, &options, &outcome);
+        let failed = matches!(&outcome, Err(error) if error.code != ErrorCode::Cancelled);
         let _ = tx.blocking_send(outcome);
+        leave_when_done(&handle, failed, options.purpose == ExportPurpose::Upload);
     });
     let mut rx = rx;
     rx.recv().await.unwrap_or_else(|| Err(CommandError::internal("the export stopped without an answer")))
@@ -410,6 +416,220 @@ pub fn cancel_export(app: &AppHandle, id: &RecordingId) {
     if let Some(flag) = lock(&library(app).exports).get(&id.0) {
         flag.store(true, Ordering::SeqCst);
     }
+}
+
+// ------------------------------------------------------------------- quitting during an export
+
+/// What a quit that met a running export waits for.
+#[derive(Default)]
+struct Leaving {
+    /// When the trim window was asked, until it answers.
+    asked: Option<Instant>,
+    /// The page took the question.
+    heard: bool,
+    /// Quit once the exports have ended.
+    when_done: bool,
+    /// The user chose to quit now, so the next exit goes through.
+    now: bool,
+}
+
+/// The answers of the trim window's question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuitAnswer {
+    Now,
+    WhenDone,
+    /// Neither: Glimpsfy goes on.
+    Stay,
+}
+
+/// How long the page has to take the question. A page that crashed or hangs never does, and it
+/// must not keep Glimpsfy from quitting for good, so a quit after this goes through.
+const QUIT_HEARD: Duration = Duration::from_secs(4);
+/// How long a cancelled export has to remove its working files before the app exits.
+const CANCEL_WAIT: Duration = Duration::from_secs(10);
+
+/// Asked when the app is about to exit. While an export runs, the trim window comes forward with
+/// the question and this exit has to wait; the answer starts it again.
+pub fn hold_exit(app: &AppHandle) -> bool {
+    let Some(recording) = app.try_state::<super::RecordingApp>() else { return false };
+    let lib = &recording.library;
+    if lock(&lib.exports).is_empty() {
+        return false;
+    }
+    {
+        let mut leaving = lock(&lib.leaving);
+        let unheard = !leaving.heard && leaving.asked.is_some_and(|at| at.elapsed() >= QUIT_HEARD);
+        if leaving.now || unheard {
+            return false;
+        }
+        // The first unanswered question keeps its time, so a dead page cannot win more of it.
+        let asked = leaving.asked.filter(|_| !leaving.heard).unwrap_or_else(Instant::now);
+        *leaving = Leaving { asked: Some(asked), ..Leaving::default() };
+    }
+    // The window may have to be made, which must not happen inside the event loop's own callback.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        crate::windows::open(&app, crate::commands::windows::WindowKind::Recorder);
+        let _ = app.emit_to(tauri::EventTarget::webview_window("recorder"), events::QUIT_ASKED, ());
+    });
+    true
+}
+
+pub fn quit_question(app: &AppHandle) -> bool {
+    let mut leaving = lock(&library(app).leaving);
+    leaving.heard = true;
+    leaving.asked.is_some()
+}
+
+pub fn quit_answer(app: &AppHandle, answer: QuitAnswer) {
+    let lib = library(app);
+    *lock(&lib.leaving) =
+        Leaving { when_done: answer == QuitAnswer::WhenDone, now: answer == QuitAnswer::Now, ..Leaving::default() };
+    match answer {
+        QuitAnswer::Stay => {}
+        // The last export may have ended while the question stood.
+        QuitAnswer::WhenDone => leave_when_done(app, false, false),
+        QuitAnswer::Now => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                end_exports(&app, Instant::now());
+                app.exit(0);
+            });
+        }
+    }
+}
+
+/// Quits after the last export when the user asked for that. An export that failed keeps the app
+/// open, so its toast is read. A video made for an upload is waited for until the upload ended.
+fn leave_when_done(app: &AppHandle, failed: bool, uploads: bool) {
+    let lib = library(app);
+    {
+        let mut leaving = lock(&lib.leaving);
+        if failed {
+            leaving.when_done = false;
+        }
+        if !leaving.when_done || !lock(&lib.exports).is_empty() {
+            return;
+        }
+        leaving.when_done = false;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if uploads {
+            // The page starts the upload once it has the file.
+            let begin = Instant::now() + Duration::from_secs(5);
+            while !crate::commands::upload::busy() && Instant::now() < begin {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            while crate::commands::upload::busy() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            // The link still has to reach the history and the clipboard.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        crate::commands::windows::app_quit(app);
+    });
+}
+
+/// Waits for the exports until `deadline`, then cancels what still runs and waits until it has
+/// removed its working files.
+pub fn end_exports(app: &AppHandle, deadline: Instant) {
+    let exports = &library(app).exports;
+    let ended = |deadline: Instant| {
+        while !lock(exports).is_empty() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    };
+    if ended(deadline) {
+        return;
+    }
+    lock(exports).values().for_each(|cancel| cancel.store(true, Ordering::SeqCst));
+    if !ended(Instant::now() + CANCEL_WAIT) {
+        crate::trace::log("[glimpsfy] quit: an export did not stop in time");
+    }
+}
+
+// ------------------------------------------------------------------ videos for a copy or upload
+
+/// Where the exports for Copy and Upload go: a folder per recording, under its history entry's id
+/// or its own. Nobody else writes here.
+fn copies_dir(app: &AppHandle) -> Option<PathBuf> {
+    crate::paths::cache_dir(app).ok().map(|dir| dir.join("exports"))
+}
+
+/// Whether `path` is a video made for a copy or an upload.
+pub fn is_copy(app: &AppHandle, path: &Path) -> bool {
+    copies_dir(app).is_some_and(|dir| path.starts_with(dir))
+}
+
+/// Deletes the videos made from the recordings `ids` for a copy or an upload, since a recording
+/// the user deleted must not live on in the cache. A paste of one that is still on the clipboard
+/// then finds nothing.
+pub fn forget_copies<'a>(app: &AppHandle, ids: impl IntoIterator<Item = &'a str>) {
+    let Some(root) = copies_dir(app) else { return };
+    for id in ids {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            continue;
+        }
+        let folder = root.join(id);
+        for file in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let _ = std::fs::remove_file(file.path());
+        }
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
+/// A copy or an upload is over long before this, and a clipboard rarely lives longer.
+const COPY_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Deletes the day-old videos made for a copy or an upload, at start and every hour (`send.rs`).
+pub fn sweep_copies(app: &AppHandle) {
+    let Some(root) = copies_dir(app) else { return };
+    let copied = app.try_state::<super::RecordingApp>().and_then(|r| lock(&r.library.copied).clone());
+    let removed = sweep_copies_in(&root, std::time::SystemTime::now(), copied.as_deref());
+    if removed > 0 {
+        crate::trace::log(format!("[glimpsfy] deleted {removed} day-old video(s) made for a copy or an upload"));
+    }
+}
+
+/// The sweep of `root` and the folders in it: plain videos and their subtitles, never a link, a
+/// folder that is not empty, or `copied` with its subtitles.
+fn sweep_copies_in(root: &Path, now: std::time::SystemTime, copied: Option<&Path>) -> usize {
+    let mut removed = 0;
+    let mut sweep = |folder: &Path| {
+        glimpsfy_record::files::remove_stale_parts(folder, COPY_KEEP);
+        for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = file.path();
+            let ours = path.extension().is_some_and(|e| ["mp4", "gif", "srt", "vtt"].iter().any(|own| e == *own))
+                && !file.file_name().to_string_lossy().starts_with('.');
+            // `DirEntry::metadata` does not follow a link.
+            let old = file
+                .metadata()
+                .ok()
+                .filter(|m| m.is_file())
+                .and_then(|m| m.modified().ok())
+                .and_then(|written| now.duration_since(written).ok())
+                .is_some_and(|age| age > COPY_KEEP);
+            let pasted = copied.is_some_and(|c| c.with_extension("") == path.with_extension(""));
+            if ours && old && !pasted && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    };
+    sweep(root);
+    for folder in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        if folder.file_type().is_ok_and(|t| t.is_dir()) {
+            sweep(&folder.path());
+            // Goes only when it is empty.
+            let _ = std::fs::remove_dir(folder.path());
+        }
+    }
+    removed
 }
 
 fn run_export(
@@ -425,7 +645,8 @@ fn run_export(
             options.destination.clone().unwrap_or_else(|| settings.recording.recordings_folder.clone())
         }
         ExportPurpose::Copy | ExportPurpose::Upload => {
-            crate::paths::cache_dir(app).map_err(|e| CommandError::new(ErrorCode::Io, e.to_string()))?.join("exports")
+            let owner = known.entry_id.as_deref().unwrap_or(&known.result.id.0);
+            copies_dir(app).ok_or_else(|| CommandError::new(ErrorCode::Io, "the cache folder is unknown"))?.join(owner)
         }
     };
     // A file with cuts is a trimmed copy too, so it never takes the recording's own name.
@@ -467,6 +688,7 @@ fn run_export(
     )?;
     if options.purpose == ExportPurpose::Copy {
         copy_file(&result.path)?;
+        *lock(&library(app).copied) = Some(result.path.clone());
     }
     let replaces = options.replace_original
         && options.purpose == ExportPurpose::Save
@@ -730,6 +952,46 @@ fn file(request: &Request<Vec<u8>>, path: &Path) -> Response<Cow<'static, [u8]>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sweep reaches only old videos in the exports folder: a fresh one, the one on the
+    /// clipboard, another kind of file and what a link points to all stay.
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_of_copies_deletes_only_old_videos_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, users) = (dir.path().join("exports"), dir.path().join("Recordings"));
+        let entry = root.join("entry-1");
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::create_dir_all(root.join("entry-2")).unwrap();
+        std::fs::create_dir_all(&users).unwrap();
+        let now = std::time::SystemTime::now();
+        let write = |path: PathBuf, hours: u64| {
+            std::fs::write(&path, b"video").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(now - Duration::from_secs(hours * 3600)).unwrap();
+            path
+        };
+        let gone = [
+            write(root.join("Take.mp4"), 25),
+            write(entry.join("Take (trimmed).gif"), 25),
+            write(root.join("entry-2").join("Take.mp4"), 25),
+        ];
+        let copied = write(entry.join("Copied.mp4"), 25);
+        let stay = [
+            copied.clone(),
+            write(entry.join("Copied.srt"), 25),
+            write(entry.join("Fresh.mp4"), 1),
+            write(entry.join("notes.txt"), 25),
+            write(users.join("Take.mp4"), 25),
+        ];
+        std::os::unix::fs::symlink(&users, root.join("linked")).unwrap();
+        std::os::unix::fs::symlink(users.join("Take.mp4"), entry.join("Link.mp4")).unwrap();
+
+        assert_eq!(sweep_copies_in(&root, now, Some(&copied)), gone.len());
+        assert!(gone.iter().all(|path| !path.exists()));
+        assert!(stay.iter().all(|path| path.exists()));
+        assert!(!root.join("entry-2").exists());
+    }
 
     #[test]
     fn a_reused_name_does_not_authorize_discarding_the_new_file() {

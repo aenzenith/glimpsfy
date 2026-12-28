@@ -78,6 +78,8 @@ export function deletePlan(f: DeleteFacts): DeletePlan {
   function summary(): string {
     if (oneSeries) return tp("history.series.deleteSummary");
     let rest = own();
+    const staying = hostOn ? uploaded.filter((e) => !e.hosted?.deletion) : [];
+    if (staying.length) rest = `${rest} ${t("history.delete.many.hostStays", { host: hostsOf(staying) })}`;
     if (locked) rest = `${rest} ${t(many ? "history.delete.many.linkLost" : "history.delete.linkLost")}`;
     return many && series ? `${rest} ${tp("history.series.deleteSummaryMany", { n: series })}` : rest;
   }

@@ -27,11 +27,14 @@ import TipWrap from "../components/TipWrap.vue";
 import { keyLetter } from "../lib/key-letter";
 import {
   onRecordExportProgress,
+  onRecordQuitAsked,
   onRecordTrim,
   type OpenAt,
   record_export,
   record_export_cancel,
   record_info,
+  record_quit_answer,
+  record_quit_question,
   record_trash,
   record_trim_current,
   recordingFrameUrl,
@@ -123,6 +126,8 @@ const note = ref<string | null>(null);
 const preparing = ref(false);
 const confirming = ref(false);
 const trashing = ref(false);
+/** A quit waits for the answer whether to wait for the export. */
+const quitting = ref(false);
 const asking = shallowRef<ConsentInfo | null>(null);
 /** The question before an upload that would replace the deletion key of an earlier one. */
 const again = shallowRef<ReturnType<typeof againText> | null>(null);
@@ -703,8 +708,27 @@ async function trash(): Promise<void> {
 
 // ------------------------------------------------------------------------------ keyboard
 
+/** A quit met a running export (`record://quit-asked`); a window made for the question asks the core
+ * once it is mounted. */
+async function askQuit(): Promise<void> {
+  if (await record_quit_question().catch(() => false)) quitting.value = true;
+}
+
+function answerQuit(answer: "now" | "whenDone" | "stay"): void {
+  quitting.value = false;
+  record_quit_answer(answer).catch((error) => fail(error, "export"));
+}
+
+/** Esc leaves the question without quitting at all; the dialog alone would take it as its default. */
+function onQuitKey(event: KeyboardEvent): void {
+  if (!quitting.value || event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  answerQuit("stay");
+}
+
 function onKeyDown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || confirming.value || asking.value || again.value || !info.value) return;
+  if (event.defaultPrevented || confirming.value || asking.value || again.value || quitting.value || !info.value) return;
   const target = event.target as Element | null;
   // ⌘ on macOS, where ⌃ has always worked too; Ctrl elsewhere, where the Windows key is the system's.
   const mod = isMac() ? event.metaKey || event.ctrlKey : event.ctrlKey;
@@ -796,6 +820,7 @@ watch(stageEl, (el, old) => {
 
 onMounted(async () => {
   window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keydown", onQuitKey, true);
   window.addEventListener("pagehide", flushSave);
   WIDE?.addEventListener("change", onWidth);
   let heard = false;
@@ -807,6 +832,8 @@ onMounted(async () => {
       }),
     );
     stops.push(await onRecordExportProgress(onProgress));
+    stops.push(await onRecordQuitAsked(() => void askQuit()));
+    void askQuit();
     stops.push(
       await onUploadProgress((p) => {
         const u = upload.value;
@@ -831,6 +858,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeyDown);
+  window.removeEventListener("keydown", onQuitKey, true);
   window.removeEventListener("pagehide", flushSave);
   WIDE?.removeEventListener("change", onWidth);
   flushSave();
@@ -1053,6 +1081,16 @@ onUnmounted(() => {
       :cancel-label="t('record.cancel')"
       @confirm="uploadAgain"
       @cancel="again = null"
+    />
+    <ConfirmDialog
+      v-if="quitting"
+      :title="t('record.export.quit.title')"
+      :text="t('record.export.quit.text')"
+      tone="warn"
+      :confirm-label="t('record.export.quit.now')"
+      :cancel-label="t('record.export.quit.whenDone')"
+      @confirm="answerQuit('now')"
+      @cancel="answerQuit('whenDone')"
     />
     <FirstUploadDialog
       v-if="asking"

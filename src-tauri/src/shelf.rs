@@ -58,6 +58,8 @@ const HISTORY_WAIT: Duration = Duration::from_secs(10);
 const DRAG_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 /// Their folder in the shelf's own.
 const DRAGS: &str = "drag";
+/// The folder of the images' thumbnails under the shelf's.
+const THUMBS: &str = "thumbs";
 
 // ----------------------------------------------------------------------------------- the list
 
@@ -290,6 +292,8 @@ fn clear(shelf: &Path) {
     for file in std::fs::read_dir(shelf).into_iter().flatten().flatten().filter(|f| f.file_name() != DRAGS) {
         let _ = std::fs::remove_file(file.path());
     }
+    // The thumbnails are Glimpsfy's own files in a folder of their own, which `remove_file` leaves.
+    let _ = std::fs::remove_dir_all(shelf.join(THUMBS));
     sweep_drags(&shelf.join(DRAGS));
 }
 
@@ -478,7 +482,7 @@ fn thumbnail(app: &AppHandle, file: &Path) -> Option<PathBuf> {
         glimpsfy_history::thumbnail::ThumbnailFormat::Jpeg => "jpg",
         glimpsfy_history::thumbnail::ThumbnailFormat::Png => "png",
     };
-    let folder = dir(app).ok()?.join("thumbs");
+    let folder = dir(app).ok()?.join(THUMBS);
     std::fs::create_dir_all(&folder).ok()?;
     let path = folder.join(format!("{}.{extension}", NEXT.fetch_add(1, Ordering::SeqCst)));
     std::fs::write(&path, made.bytes).ok()?;

@@ -4,8 +4,10 @@
 //! Owner: history (milestone 4).
 //!
 //! - **Store.** `setup` opens `<app data dir>/history/history.sqlite3` (`glimpsfy_history`). A
-//!   database that cannot be opened (damaged, or from a newer Glimpsfy) is left alone, and every
-//!   command then fails with `internal` and the reason, so the window can say so.
+//!   damaged database is moved aside and the history made again from what can still be read and
+//!   from the captures on disk (`HistoryStore::open_or_rebuild`), and one toast says so. When the
+//!   database cannot be opened for another reason (a newer Glimpsfy wrote it, a full disk), it is
+//!   left alone and every command fails with the reason until `history_reopen` succeeds.
 //! - **Ingestion.** Output's `output://handoff` (a [`CaptureHandoff`]) reaches [`record_capture`],
 //!   which other areas (recording, text copies) may also call directly; the entry is written at
 //!   once, its thumbnail is made on the `glimpsfy-history-thumbs` thread and its text read on the
@@ -64,7 +66,9 @@ impl From<HistoryError> for CommandError {
             HistoryError::NotImplemented(_) => ErrorCode::NotImplemented,
             HistoryError::NotFound(_) => ErrorCode::NotFound,
             HistoryError::InvalidArgument(_) | HistoryError::Image(_) => ErrorCode::InvalidArgument,
-            HistoryError::Storage(_) | HistoryError::NewerSchema { .. } => ErrorCode::Internal,
+            HistoryError::Storage(_) | HistoryError::Damaged(_) | HistoryError::NewerSchema { .. } => {
+                ErrorCode::Internal
+            }
             HistoryError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => ErrorCode::NotFound,
             HistoryError::Io(_) => ErrorCode::Io,
         };
@@ -105,7 +109,8 @@ use events::HistoryChanged;
 
 /// The history's part of the app's state.
 pub struct HistoryState {
-    /// `None` until the `glimpsfy-history` thread has opened the database.
+    /// `None` until the `glimpsfy-history` thread has opened the database, and again from the
+    /// moment `history_reopen` asks it for another try.
     store: Mutex<Option<Result<Arc<HistoryStore>, String>>>,
     opened: Condvar,
     thumbnails: Mutex<Option<Sender<EntryId>>>,
@@ -158,6 +163,7 @@ fn changed(app: &AppHandle, change: HistoryChanged) {
     if let HistoryChanged::Removed { ids } = &change {
         crate::recording::transcript::forget_entries(app, ids);
         crate::recording::screen_text::forget(app, ids);
+        crate::recording::media::forget_copies(app, ids.iter().map(|id| id.0.as_str()));
         crate::shelf::entries_removed(app, ids);
     }
     let _ = app.emit(events::CHANGED, change);
@@ -211,22 +217,7 @@ pub fn setup(app: &AppHandle) {
     {
         let app = app.clone();
         let _ = std::thread::Builder::new().name("glimpsfy-history".into()).spawn(move || {
-            let opened = crate::paths::data_dir(&app)
-                .map_err(|error| format!("the app data folder is unknown: {error}"))
-                .and_then(|dir| {
-                    HistoryStore::open(HistoryPaths::new(dir.join("history")), Arc::new(SystemTrash))
-                        .map_err(|e| e.to_string())
-                })
-                .map(Arc::new);
-            if let Err(error) = &opened {
-                trace::log(format!("[glimpsfy] the history is unavailable: {error}"));
-            }
-            if let Some(state) = app.try_state::<HistoryState>() {
-                *state.store.lock().unwrap_or_else(|p| p.into_inner()) = Some(opened.clone());
-                state.opened.notify_all();
-            }
-            let Ok(store) = opened else { return };
-
+            let store = open_store(&app);
             // Thumbnails, one at a time, in order of arrival.
             {
                 let (app, store) = (app.clone(), store.clone());
@@ -337,6 +328,73 @@ pub fn setup(app: &AppHandle) {
             }
         });
     }
+}
+
+/// Opens the database, on the history's thread, and tells whoever waits for the store. A failure
+/// is kept and shown until `history_reopen` asks for another try.
+fn open_store(app: &AppHandle) -> Arc<HistoryStore> {
+    loop {
+        let keep = retention(app);
+        let opened = crate::paths::data_dir(app)
+            .map_err(|error| format!("the app data folder is unknown: {error}"))
+            .and_then(|dir| {
+                HistoryStore::open_or_rebuild(
+                    HistoryPaths::new(dir.join("history")),
+                    Arc::new(SystemTrash),
+                    now_ms(),
+                    keep,
+                )
+                .map_err(|e| e.to_string())
+            })
+            .map(|(store, rebuilt)| (Arc::new(store), rebuilt));
+        if let Err(error) = &opened {
+            trace::log(format!("[glimpsfy] the history is unavailable: {error}"));
+        }
+        let state = app.state::<HistoryState>();
+        let mut slot = state.store.lock().unwrap_or_else(|p| p.into_inner());
+        *slot = Some(opened.as_ref().map(|(store, _)| store.clone()).map_err(Clone::clone));
+        state.opened.notify_all();
+        match opened {
+            Ok((store, rebuilt)) => {
+                drop(slot);
+                if let Some(rebuilt) = rebuilt {
+                    trace::log(format!("[glimpsfy] history: made again: {rebuilt:?}"));
+                    let app = app.clone();
+                    std::thread::spawn(move || tell_rebuilt(&app, rebuilt));
+                }
+                return store;
+            }
+            Err(_) => {
+                let asked = state.opened.wait_while(slot, |store| store.is_some());
+                drop(asked.unwrap_or_else(|p| p.into_inner()));
+            }
+        }
+    }
+}
+
+/// Says once that the history was made again and how many captures came back.
+fn tell_rebuilt(app: &AppHandle, rebuilt: glimpsfy_history::Rebuilt) {
+    // An event sent before the toast page listens is lost, and this can come right at launch.
+    std::thread::sleep(Duration::from_secs(3));
+    let mut toast = crate::windows::Toast::new(crate::windows::ToastKind::HistoryRebuilt);
+    toast.frames = Some((rebuilt.rows + rebuilt.files) as u32);
+    toast.path = rebuilt.damaged.map(|path| path.display().to_string());
+    crate::windows::toast(app, None, toast);
+}
+
+/// Try again in the history window: opens the database again when it could not be opened. Fails
+/// with the new reason when it still cannot.
+#[tauri::command]
+pub async fn history_reopen(app: AppHandle) -> CommandResult<()> {
+    {
+        let state = app.state::<HistoryState>();
+        let mut slot = state.store.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(*slot, Some(Err(_))) {
+            *slot = None;
+            state.opened.notify_all();
+        }
+    }
+    with_store(&app, |_| Ok(())).await
 }
 
 const SWEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);

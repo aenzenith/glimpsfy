@@ -1,7 +1,7 @@
 //! The history deletes user data, so these tests cover what would fail silently and could not be
 //! undone: what a sweep and a delete remove, migrations of older databases, the Turkish and CJK
-//! search with its index rebuild, the crash invariant, an edit revised by later outputs, and text
-//! read from an image the entry no longer shows.
+//! search with its index rebuild, the crash invariant, a database that was lost or damaged, an edit
+//! revised by later outputs, and text read from an image the entry no longer shows.
 
 use std::fs;
 use std::io;
@@ -1109,4 +1109,135 @@ fn text_read_from_an_image_the_entry_no_longer_shows_is_not_stored() {
     let none = Hosts { host: Host::Deletes, calls: Mutex::new(Vec::new()) };
     f.store.delete(std::slice::from_ref(&gone.id), &DeleteOptions::default(), &none).unwrap();
     assert!(f.store.set_text(&job, Some("late".into()), None).unwrap().is_none());
+}
+
+/// Every file in the history's own folders.
+fn own_files(paths: &HistoryPaths) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = [paths.captures(), paths.thumbnails(), paths.edits()]
+        .iter()
+        .flat_map(|folder| fs::read_dir(folder).unwrap())
+        .map(|item| item.unwrap().path())
+        .collect();
+    files.sort();
+    files
+}
+
+fn drop_database(paths: &HistoryPaths) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{suffix}", paths.database().display()));
+    }
+}
+
+/// What the app does at every start: open, check the files, sweep.
+fn start(f: &Fixture, paths: &HistoryPaths, keep: Retention) -> (HistoryStore, Option<Rebuilt>) {
+    let (store, rebuilt) = HistoryStore::open_or_rebuild(paths.clone(), f.trash.clone(), NOW, keep).unwrap();
+    store.reconcile(None).unwrap();
+    store.sweep(NOW, keep, SweepOptions::default()).unwrap();
+    (store, rebuilt)
+}
+
+/// A database that is gone knows no file, and the start-up check deletes the files no row names:
+/// without the rebuild, losing the one file cost every capture. Each comes back as an entry with
+/// its own time and thumbnail, one that only a pin kept past the period comes back pinned, and an
+/// edit finds its drawings.
+#[test]
+fn a_lost_database_costs_no_capture() {
+    let mut f = fixture(false);
+    let recent: Vec<Entry> = (0..3).map(|n| add_owned(&f, &format!("c{n}"), NOW - n * DAY, false)).collect();
+    let old = add_owned(&f, "old and pinned", NOW - 60 * DAY, false);
+    f.store.set_pinned(&old.id, true).unwrap();
+    let document = f.store.write_edit(b"{}", Some(b"base"), None).unwrap();
+    let paths = f.store.paths().clone();
+    // The files of the others were written long before the edit; one capture came with it.
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for entry in recent.iter().skip(1).chain([&old]) {
+        fs::File::options().write(true).open(entry.file.as_ref().unwrap()).unwrap().set_modified(long_ago).unwrap();
+    }
+    let before = own_files(&paths);
+    f.store = HistoryStore::open(HistoryPaths::new(f.user.join("elsewhere")), f.trash.clone()).unwrap();
+    drop_database(&paths);
+
+    let (store, rebuilt) = start(&f, &paths, Retention::Days30);
+    assert_eq!(rebuilt, Some(Rebuilt { damaged: None, rows: 0, files: 4 }));
+    assert_eq!(own_files(&paths), before, "no file may go because the database is new");
+    for entry in recent.iter().chain([&old]) {
+        let back = store.get(&entry.id).unwrap();
+        assert_eq!(
+            (back.created_at_ms, &back.file, &back.thumbnail),
+            (entry.created_at_ms, &entry.file, &entry.thumbnail)
+        );
+        assert_eq!(back.pinned, entry.id == old.id);
+        assert_eq!(back.annotations, (entry.id == recent[0].id).then(|| document.clone()));
+    }
+    drop(store);
+
+    // The next start finds a history like any other, and its leftovers go again.
+    let orphan = paths.captures().join(format!("{}.png", EntryId::new(NOW)));
+    fs::write(&orphan, b"left by a crash").unwrap();
+    let (store, rebuilt) = start(&f, &paths, Retention::Days30);
+    assert_eq!((rebuilt, store.usage().unwrap().entries), (None, 4));
+    assert!(!orphan.exists());
+    assert!(f.trash.moved.lock().unwrap().is_empty());
+}
+
+/// A damaged database never closed the history for good again: it is moved aside whole, and the
+/// captures come back from the rows that can be read and from the files.
+#[test]
+fn a_damaged_database_is_set_aside_and_the_history_goes_on() {
+    // Not a database at all, a file cut short, and one page in the middle overwritten.
+    for (case, keeps_names) in [("garbage", false), ("cut", false), ("one page", true)] {
+        let mut f = fixture(false);
+        for n in 0..40 {
+            let mut new = screenshot(&format!("Capture {n}"), NOW - n * 1000);
+            new.text = Some("words ".repeat(200));
+            let entry = f.store.add(new, OwnFile::Bytes { bytes: b"own png", extension: "png" }).unwrap();
+            f.store.set_thumbnail(&entry.id, &thumbnail()).unwrap();
+        }
+        let paths = f.store.paths().clone();
+        f.store = HistoryStore::open(HistoryPaths::new(f.user.join("elsewhere")), f.trash.clone()).unwrap();
+        let mut bytes = fs::read(paths.database()).unwrap();
+        match case {
+            "garbage" => bytes = b"not a database, and long enough to be read as one ".repeat(40),
+            "cut" => bytes.truncate(8192),
+            _ => {
+                let conn = Connection::open(paths.database()).unwrap();
+                let page: u32 = conn
+                    .query_row("SELECT rootpage FROM sqlite_master WHERE name = 'entries_by_time'", [], |r| r.get(0))
+                    .unwrap();
+                drop(conn);
+                let end = page as usize * 4096;
+                bytes[end - 4096..end].fill(0xAA);
+            }
+        }
+        fs::write(paths.database(), &bytes).unwrap();
+        let before = own_files(&paths);
+
+        let (store, rebuilt) = start(&f, &paths, Retention::Days30);
+        let rebuilt = rebuilt.unwrap_or_else(|| panic!("{case}: the damage was not seen"));
+        assert_eq!(rebuilt.rows + rebuilt.files, 40, "{case}");
+        assert_eq!(fs::read(rebuilt.damaged.unwrap()).unwrap(), bytes, "{case}: the damaged file is kept as it was");
+        assert_eq!(own_files(&paths), before, "{case}");
+        assert_eq!(store.usage().unwrap().entries, 40, "{case}");
+        assert_eq!(store.search("Capture 7", &HistoryQuery::default()).unwrap().total > 0, keeps_names, "{case}");
+        f.store = store;
+        add_owned(&f, "new", NOW, false);
+
+        let reopened = HistoryStore::open(paths, Arc::new(SystemTrash)).unwrap();
+        assert_eq!(reopened.usage().unwrap().entries, 41, "{case}");
+    }
+}
+
+/// Deleting captures with their hosted copies asks only the hosts that can delete: a copy without
+/// a deletion key (Catbox) kept its whole entry, which the user had deleted.
+#[test]
+fn a_copy_without_a_deletion_key_does_not_keep_its_entry() {
+    let f = fixture(false);
+    let (with, without) = (add_owned(&f, "s3", NOW, false), add_owned(&f, "catbox", NOW, false));
+    f.store.set_hosted(&with.id, Some(hosted())).unwrap();
+    f.store.set_hosted(&without.id, Some(HostedCopy { deletion: None, ..hosted() })).unwrap();
+    let hosts = Hosts { host: Host::Deletes, calls: Mutex::new(Vec::new()) };
+    let options = DeleteOptions { trash_saved_file: false, delete_hosted_copy: true };
+    let report = f.store.delete(&[with.id.clone(), without.id.clone()], &options, &hosts).unwrap();
+    assert_eq!(report.removed(), vec![with.id.clone(), without.id]);
+    assert_eq!(*hosts.calls.lock().unwrap(), vec![with.id]);
 }

@@ -21,6 +21,9 @@
 //! - **Files.** A save never replaces a file (`output/naming.rs`). A save folder that is not
 //!   there (an unplugged drive), read-only or full sends the file to the default folder
 //!   (Pictures › Glimpsfy) instead, and the toast names the folder that failed.
+//! - **Failures.** The capture is closed by the time a write or the clipboard fails, so its image
+//!   is kept ([`keep_failure`]): in the history with its drawings, while that is on, and in memory,
+//!   so the failure toast can open it in the editor even when the disk is full.
 
 pub mod beautify;
 mod naming;
@@ -805,19 +808,25 @@ fn report(
     let results = match result {
         Ok(results) => results,
         Err(error) => {
-            report_failure(app, first, None, &error, report_to.toast);
+            // A cancelled panel is one answer for all of them, and there is nothing to keep.
+            if error.code == ErrorCode::Cancelled || images.is_empty() {
+                report_failure(app, first, None, &error, report_to);
+                return Err(error);
+            }
+            for (index, (frame, origin)) in images.iter().enumerate() {
+                report_failure(app, origin, Some((index, frame, "copy")), &error, report_to);
+            }
             return Err(error);
         }
     };
 
     let mut dones = Vec::with_capacity(results.len());
     let mut failure = None;
-    for (result, (frame, origin)) in results.into_iter().zip(images) {
+    for (index, (result, (frame, origin))) in results.into_iter().zip(images).enumerate() {
         let delivered = match result {
             Ok(delivered) => delivered,
             Err(error) => {
-                // Among several images, the toast shows the one that failed.
-                report_failure(app, origin, (images.len() > 1).then_some(frame), &error, report_to.toast);
+                report_failure(app, origin, Some((index, frame, "save")), &error, report_to);
                 failure.get_or_insert(error);
                 continue;
             }
@@ -878,28 +887,7 @@ fn report(
             continue;
         }
 
-        let handoff = CaptureHandoff {
-            kind: EntryKind::Screenshot,
-            capture_id: origin.capture_id,
-            mode: origin.mode,
-            copied: delivered.copied,
-            saved_path: done.path.as_ref().map(PathBuf::from),
-            image_path: delivered.image_path,
-            format: done.format,
-            width: done.width,
-            height: done.height,
-            scale: frame.scale.0,
-            bytes: done.bytes,
-            color_space: frame.color.space,
-            app_name: origin.app_name.clone(),
-            bundle_id: origin.bundle_id.clone(),
-            window_title: origin.window_title.clone(),
-            display_id: origin.display.as_ref().map(|d| d.id.0),
-            display_name: origin.display.as_ref().map(|d| d.name.clone()),
-            created_at_ms: origin.taken_at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
-            taken_from: origin.taken_from.clone(),
-        };
-        let _ = app.emit(HANDOFF, handoff);
+        let _ = app.emit(HANDOFF, handoff(origin, frame, &done, delivered.copied, delivered.image_path));
         dones.push(done);
     }
     match failure {
@@ -908,21 +896,128 @@ fn report(
     }
 }
 
-/// `output://failed`, and with `toast` a failure toast unless the user cancelled.
-fn report_failure(app: &AppHandle, origin: &Origin, frame: Option<&Frame>, error: &CommandError, toast: bool) {
+/// What the history is told of one image.
+fn handoff(
+    origin: &Origin,
+    frame: &Frame,
+    done: &OutputDone,
+    copied: bool,
+    image_path: Option<PathBuf>,
+) -> CaptureHandoff {
+    CaptureHandoff {
+        kind: EntryKind::Screenshot,
+        capture_id: origin.capture_id,
+        mode: origin.mode,
+        copied,
+        saved_path: done.path.as_ref().map(PathBuf::from),
+        image_path,
+        format: done.format,
+        width: done.width,
+        height: done.height,
+        scale: frame.scale.0,
+        bytes: done.bytes,
+        color_space: frame.color.space,
+        app_name: origin.app_name.clone(),
+        bundle_id: origin.bundle_id.clone(),
+        window_title: origin.window_title.clone(),
+        display_id: origin.display.as_ref().map(|d| d.id.0),
+        display_name: origin.display.as_ref().map(|d| d.name.clone()),
+        created_at_ms: origin.taken_at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
+        taken_from: origin.taken_from.clone(),
+    }
+}
+
+/// `output://failed`, and with a toast asked for a failure toast, unless the user cancelled.
+/// `image` is the image that failed, with its place among the delivered ones and what failed
+/// ("save" or "copy"); a capture's is kept, and the toast then opens it.
+fn report_failure(
+    app: &AppHandle,
+    origin: &Origin,
+    image: Option<(usize, &Frame, &'static str)>,
+    error: &CommandError,
+    report_to: Report,
+) {
     let _ = app.emit(
         events::OUTPUT_FAILED,
         OutputFailed { capture_id: origin.capture_id, code: error.code, message: error.message.clone() },
     );
-    if error.code == ErrorCode::Cancelled || !toast {
+    if error.code == ErrorCode::Cancelled {
         return;
     }
     trace::log(format!("[glimpsfy] output failed: {}", error.message));
     let mut toast = Toast::new(ToastKind::Failed);
+    if let Some((index, frame, what)) = image {
+        // The editor still holds its own image (`CaptureId(0)`).
+        let kept = origin.capture_id.0 != 0 && keep_failure(app, toast.id, origin, frame, index, report_to.handoff);
+        toast.kept = kept.then_some(what);
+        toast.thumbnail = thumbnail(frame);
+    }
+    if !report_to.toast {
+        return;
+    }
     toast.error_code = Some(error.code);
     toast.message = Some(error.message.clone());
-    toast.thumbnail = frame.and_then(thumbnail);
     windows::toast(app, origin.display.as_ref().map(|d| d.id), toast);
+}
+
+/// The image of a delivery that failed, for the toast that says so (`output_open_failed`).
+#[derive(Clone)]
+pub struct KeptFailure {
+    toast: u64,
+    /// The capture, when the history was handed the image too.
+    pub recorded: Option<CaptureId>,
+    pub png: Arc<Vec<u8>>,
+    /// The name the file would have had, without its extension.
+    pub name: String,
+    pub scale: f64,
+}
+
+/// How many failed images stay in memory: one per display of a capture of all of them, and a few.
+const FAILURES: usize = 6;
+static KEPT: Mutex<VecDeque<KeptFailure>> = Mutex::new(VecDeque::new());
+
+/// Keeps an image whose delivery failed; its capture is closed, so nothing else holds it. The
+/// history takes it as it takes a copy, with the drawings the overlay left for it (`retake.rs`).
+fn keep_failure(app: &AppHandle, toast: u64, origin: &Origin, frame: &Frame, index: usize, hand_off: bool) -> bool {
+    let png = match frame.encode(ImageEncoding::Png(PngEffort::Fast)) {
+        Ok(png) => png,
+        Err(error) => {
+            trace::log(format!("[glimpsfy] a failed output was not kept: {error}"));
+            return false;
+        }
+    };
+    let output = app.state::<AppState>().settings.get().output;
+    let inbox = (hand_off && output.history_retention != HistoryRetention::Off).then(|| inbox_dir(app)).flatten();
+    let recorded = inbox.and_then(|dir| write_inbox(&dir, origin, index, &png)).map(|path| {
+        let done = done(origin, frame, png.len(), None, "png", None);
+        let _ = app.emit(HANDOFF, handoff(origin, frame, &done, false, Some(path)));
+        origin.capture_id
+    });
+    let (date, time) = Naming::clock(chrono::DateTime::<chrono::Local>::from(origin.taken_at));
+    let naming = Naming {
+        date,
+        time,
+        app: origin.app_name.as_deref(),
+        text: None,
+        width: frame.size.width,
+        height: frame.size.height,
+    };
+    let name = file_stem_titled(&output.file_name_template, &naming, origin.window_title.as_deref(), 1);
+    // The history knows a capture by its id alone, which every display's image shares, so only the
+    // first of several opens as its entry.
+    let recorded = recorded.filter(|_| index == 0);
+    let mut kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
+    kept.push_front(KeptFailure { toast, recorded, png: Arc::new(png), name, scale: frame.scale.0 });
+    kept.truncate(FAILURES);
+    true
+}
+
+pub(crate) fn kept_failure(toast: u64) -> Option<KeptFailure> {
+    KEPT.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|k| k.toast == toast).cloned()
+}
+
+pub(crate) fn forget_failure(toast: u64) {
+    KEPT.lock().unwrap_or_else(|p| p.into_inner()).retain(|k| k.toast != toast);
 }
 
 /// The shutter plays once per capture, at its first delivery (a copy after an annotation counts

@@ -343,18 +343,10 @@ fn unmounted_volume(folder: &Path) -> Option<String> {
     (!mount.exists()).then_some(name)
 }
 
-/// Whether a write error means the folder itself is unusable (gone, read-only, full or locked),
-/// so another folder should be tried, rather than a fault of this one file.
+/// Whether another folder should be tried after a write error: always, unless the file's own name
+/// is at fault. A network disk that stopped answering fails with whatever its driver says.
 pub fn folder_failed(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        ErrorKind::NotFound
-            | ErrorKind::PermissionDenied
-            | ErrorKind::ReadOnlyFilesystem
-            | ErrorKind::StorageFull
-            | ErrorKind::NotADirectory
-            | ErrorKind::QuotaExceeded
-    )
+    !matches!(error.kind(), ErrorKind::InvalidInput | ErrorKind::InvalidFilename)
 }
 
 #[cfg(test)]

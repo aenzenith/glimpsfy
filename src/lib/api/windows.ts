@@ -30,6 +30,8 @@ export type ToastKind =
   | "diskFull"
   | "seriesStopped"
   | "timeUp"
+  /** A recording failed on its way; what was recorded until then is saved at `path`. */
+  | "recordingCut"
   | "pathCopied"
   | "sent"
   | "subjectCopied"
@@ -47,6 +49,9 @@ export type ToastKind =
   | "shelfSaved"
   /** `settings.json` could not be read at launch, so no setting is saved. */
   | "settingsUnreadable"
+  /** The history's database was lost or damaged and was made again; `frames` counts the captures
+   * that came back and `path` is the damaged file, kept aside. */
+  | "historyRebuilt"
   | "livePinLimit"
   | "livePinIndicator"
   /** The speech model that a voice note's card downloaded is ready, or `errorCode` says why not. */
@@ -85,6 +90,9 @@ export type Toast = {
   seriesStop?: SeriesStop | null;
   /** The frames a `seriesStopped` toast's series wrote. */
   frames?: number | null;
+  /** A `failed` toast's capture is kept: `output_open_failed` opens it in the editor. It says what
+   * failed. */
+  kept?: "save" | "copy" | null;
   /** The length of a `timeUp` toast's recording. */
   durationMs?: number | null;
   /** The recording a `timeUp` toast's trim button opens. */

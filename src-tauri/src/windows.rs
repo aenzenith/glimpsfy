@@ -264,6 +264,9 @@ pub enum ToastKind {
     /// A recording reached Recording › Time limit and was saved at `path`; `duration_ms`,
     /// `bytes` and `format` make its meta line.
     TimeUp,
+    /// A recording failed on its way (its window closed, the stream broke), and what was recorded
+    /// until then is saved at `path`; it carries what `TimeUp` does and stays until dismissed.
+    RecordingCut,
     /// A timed permission sent a capture to an agent; `agent` names it and the minutes left.
     AgentSent,
     /// An agent's request was not answered within 60 seconds and was denied; a quiet card that
@@ -291,6 +294,9 @@ pub enum ToastKind {
     /// `settings.json` could not be read at launch: the app runs on the defaults and saves no
     /// setting. It stays until dismissed.
     SettingsUnreadable,
+    /// The history's database was lost or damaged and was made again: `frames` counts the captures
+    /// that came back, and `path` is the damaged file, kept aside. It stays until dismissed.
+    HistoryRebuilt,
     /// Four live pins run already, so a paused one could not go on.
     LivePinLimit,
     /// The first live pin opened: macOS shows its recording indicator while one runs. Told once.
@@ -364,6 +370,9 @@ pub struct Toast {
     pub duration_ms: Option<u64>,
     /// The recording a `TimeUp` toast's trim button opens.
     pub recording_id: Option<String>,
+    /// A `Failed` toast's capture is kept, and `output_open_failed` opens it in the editor: "save"
+    /// or "copy", for what failed.
+    pub kept: Option<&'static str>,
     /// What an agent's toast tells.
     pub agent: Option<crate::commands::agents::AgentToast>,
     /// What a toast of the capture shelf counts.
@@ -399,6 +408,7 @@ impl Toast {
             frames: None,
             duration_ms: None,
             recording_id: None,
+            kept: None,
             agent: None,
             shelf: None,
             watch: None,

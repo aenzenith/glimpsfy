@@ -353,6 +353,11 @@ impl Uploader {
         }
     }
 
+    /// Whether an upload was admitted and has not ended.
+    pub fn busy(&self) -> bool {
+        !self.running_uploads().is_empty()
+    }
+
     /// Forgets an upload that never reached `run` (its preparation failed after `begin`).
     pub fn abandon(&self, id: &UploadId) {
         self.running_uploads().remove(id);

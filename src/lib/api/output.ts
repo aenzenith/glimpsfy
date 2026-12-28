@@ -59,3 +59,5 @@ export const output_save = (selection: Selection, format: ImageFormat | null = n
 export const output_save_as = (selection: Selection, path?: string) =>
   call<OutputDone>("output_save_as", { selection, path: path ?? null });
 export const output_reveal = (path: string) => call<void>("output_reveal", { path });
+/** Opens the capture of a failure toast in the editor (`Toast.kept`), to save it again or elsewhere. */
+export const output_open_failed = (toastId: number) => call<void>("output_open_failed", { toastId });

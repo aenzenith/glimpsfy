@@ -54,13 +54,18 @@ pub fn part_path(final_path: &Path, job: &str) -> PathBuf {
 }
 
 /// Removes the working files in `dir` that a run which died left behind and nothing has written
-/// to for `age`. Only the names [`part_path`] makes are touched.
+/// to for `age`. Only the names [`part_path`] makes are touched, and those with the `.sb-…` that
+/// macOS' MP4 writer adds to the file it holds the data in until it is finished.
 pub fn remove_stale_parts(dir: &Path, age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
+        let part = match name.rsplit_once(".sb-") {
+            Some((part, tail)) if tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => part,
+            _ => &name,
+        };
         let Some((prefix, run)) =
-            name.strip_prefix('.').and_then(|n| n.strip_suffix(".part")).and_then(|n| n.rsplit_once(PART_MARK))
+            part.strip_prefix('.').and_then(|n| n.strip_suffix(".part")).and_then(|n| n.rsplit_once(PART_MARK))
         else {
             continue;
         };
@@ -369,17 +374,22 @@ mod tests {
         let root = dir.path();
         let nonce = run_nonce() ^ 1;
         let stale = root.join(format!(".clip.mp4.job.glimpsfy-{nonce:016x}-3.part"));
+        // What macOS' writer leaves beside it, with the data.
+        let data = root.join(format!(".clip.mp4.job.glimpsfy-{nonce:016x}-3.part.sb-1a2b3c4d-Xy12Zq"));
         let keep = [
             part_path(&root.join("clip.mp4"), "job"),
             root.join(".notes.glimpsfy-a-3.part"),
             root.join(format!(".notes.glimpsfy-{nonce:016x}-3.part")),
             root.join(format!(".clip.mp4.job.glimpsfy-{nonce:016x}-03.part")),
+            root.join(".notes.txt.sb-1a2b3c4d-Xy12Zq"),
+            root.join(format!(".clip.mp4.job.glimpsfy-{nonce:016x}-3.part.sb-my notes")),
+            part_path(&root.join("clip.mp4"), "job").with_extension("part.sb-1a2b3c4d-Xy12Zq"),
         ];
-        for path in keep.iter().chain([&stale]) {
+        for path in keep.iter().chain([&stale, &data]) {
             std::fs::write(path, b"data").unwrap();
         }
         remove_stale_parts(root, Duration::ZERO);
-        assert!(!stale.exists());
+        assert!(!stale.exists() && !data.exists());
         assert!(keep.iter().all(|p| p.exists()));
     }
 

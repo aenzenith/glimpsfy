@@ -949,6 +949,26 @@ pub async fn editor_open_clipboard(app: AppHandle) -> CommandResult<Option<Edito
     Ok(Some(image))
 }
 
+/// Opens the image of a delivery that failed: the entry the history made of it, whose drawings are
+/// still objects, or the image itself, which is saved like a capture.
+pub async fn editor_open_kept(app: AppHandle, kept: crate::output::KeptFailure) -> CommandResult<EditorImage> {
+    if let Some(capture) = kept.recorded {
+        let wait = std::time::Duration::from_secs(2);
+        let entry = off_main(move || Ok(super::history::entry_of_capture(capture.0, wait))).await?;
+        if let Some(id) = entry {
+            if let Ok(entry) = super::history::history_get(app.clone(), id).await {
+                if let Ok(image) = editor_open_entry(app.clone(), entry).await {
+                    return Ok(image);
+                }
+            }
+        }
+    }
+    let image =
+        off_main(move || Ok(open_bytes(kept.png.to_vec(), kept.name.clone(), None, kept.name, || kept.scale))).await?;
+    show_editor(&app, &image);
+    Ok(image)
+}
+
 /// Opens a history entry in the editor under its name and with its pixels per point. An entry
 /// the editor made comes back as the image under its drawings with its document, so the drawings
 /// are still objects, and the editor's outputs revise that entry. Any other capture opens as its

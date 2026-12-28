@@ -16,7 +16,8 @@
 //!   something else was copied meanwhile, nothing is pasted and the toast says so. The macOS side is
 //!   `macos::send`; elsewhere Send to app answers `not_implemented` (`Capabilities::send_to_app`).
 //! - **Thread.** `glimpsfy-send` runs one send at a time, in order; between sends it sweeps the
-//!   inbox, at start and every hour, whether the history is on or not.
+//!   inbox and the videos made for a copy or an upload (`recording::media::sweep_copies`), at
+//!   start and every hour, whether the history is on or not.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -626,6 +627,7 @@ pub fn setup(app: &AppHandle) {
 }
 
 fn sweep(app: &AppHandle) {
+    crate::recording::media::sweep_copies(app);
     let Some(dir) = output::inbox_dir(app) else {
         return;
     };

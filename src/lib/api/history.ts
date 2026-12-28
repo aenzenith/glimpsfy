@@ -334,6 +334,11 @@ export function history_usage(): Promise<HistoryUsage> {
   return call("history_usage");
 }
 
+/** Opens the database again when it could not be opened; fails with the reason when it still cannot. */
+export function history_reopen(): Promise<void> {
+  return call("history_reopen");
+}
+
 /** Records the link of an upload the history started with `upload_file`. */
 export function history_record_upload(entryId: EntryId, result: UploadResult): Promise<Entry> {
   return call("history_record_upload", { entryId, result });

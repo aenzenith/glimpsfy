@@ -679,6 +679,9 @@ pub struct Output {
     pub window_border: bool,
     pub window_background: WindowBackground,
     pub history_retention: HistoryRetention,
+    /// The retention from before the history was turned off, for turning it on again. The store
+    /// keeps it (`SettingsStore::write`), whatever a page sends.
+    pub history_retention_before: Option<HistoryRetention>,
     /// Whether the history's retention sweep also moves an expired entry's saved file (the copy
     /// in the save folder) to the Trash. Off, the saved files are the user's and stay.
     pub trash_saved_files: bool,
@@ -757,6 +760,7 @@ impl Default for Output {
             window_border: false,
             window_background: WindowBackground::Transparent,
             history_retention: HistoryRetention::Days30,
+            history_retention_before: None,
             trash_saved_files: false,
             shelf_always: false,
             shelf_side: ShelfSide::Right,
@@ -1401,6 +1405,12 @@ impl SettingsStore {
             ));
         }
         settings.version = SETTINGS_VERSION;
+        settings.output.history_retention_before =
+            match (current.output.history_retention, settings.output.history_retention) {
+                (HistoryRetention::Off, HistoryRetention::Off) => current.output.history_retention_before,
+                (before, HistoryRetention::Off) => Some(before),
+                _ => None,
+            };
         let cleared_shortcuts = settings.shortcuts.resolve_clashes(Some(&current.shortcuts));
         strip_secrets(&mut settings, &self.secrets);
         let bytes = serde_json::to_vec_pretty(&settings).map_err(std::io::Error::other)?;

@@ -147,6 +147,11 @@ pub fn setup(app: &AppHandle) {
     let _ = APP.set(app.clone());
 }
 
+/// Whether an upload runs now.
+pub fn busy() -> bool {
+    matches!(UPLOADER.get(), Some(Ok(uploader)) if uploader.busy())
+}
+
 /// The one engine, with the system keychain and the shared HTTP client, whose gate is the app's
 /// switches. It is made on first use, so the app starts without touching the keychain.
 fn uploader() -> CommandResult<&'static Uploader> {
@@ -504,8 +509,10 @@ pub async fn upload_file(
         let provider = chosen(provider_id, &settings)?;
         let (file_name, content_type) = file_type(&path)?;
         let path_for_retry = path.clone();
+        // A video made only for this upload is of no use once the host has it.
+        let staged = crate::recording::media::is_copy(&app, &path);
         let pending = begin(&app, &provider, UploadData::File(path), &file_name, content_type)?;
-        start(&app, &settings, pending, Source { entry_id, path: Some(path_for_retry), staged: false })
+        start(&app, &settings, pending, Source { entry_id, path: Some(path_for_retry), staged })
     })
     .await
 }
@@ -552,7 +559,7 @@ pub(crate) struct After {
 pub(crate) struct Source {
     pub entry_id: Option<EntryId>,
     pub path: Option<PathBuf>,
-    /// `path` is a copy staged only for Retry, deleted once the upload succeeded or was cancelled.
+    /// `path` is a copy staged only for the upload or its Retry, deleted once the upload succeeded or was cancelled.
     pub staged: bool,
 }
 

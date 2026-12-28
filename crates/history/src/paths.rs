@@ -37,6 +37,30 @@ impl HistoryPaths {
         self.root.join(DATABASE)
     }
 
+    /// Moves a damaged database aside as `history.damaged.sqlite3` (then `-2`, `-3`…) with its
+    /// write-ahead log, which a later look at it needs. Nothing deletes these files.
+    pub(crate) fn set_database_aside(&self) -> io::Result<PathBuf> {
+        let beside = |path: &Path, suffix: &str| {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        let aside = (1u32..)
+            .map(|n| match n {
+                1 => self.root.join("history.damaged.sqlite3"),
+                n => self.root.join(format!("history.damaged-{n}.sqlite3")),
+            })
+            .find(|path| fs::symlink_metadata(path).is_err())
+            .ok_or_else(|| io::Error::other("no name is free for the damaged database"))?;
+        for suffix in ["-wal", "-shm", ""] {
+            let from = beside(&self.database(), suffix);
+            if from.exists() {
+                fs::rename(from, beside(&aside, suffix))?;
+            }
+        }
+        Ok(aside)
+    }
+
     pub fn thumbnails(&self) -> PathBuf {
         self.root.join(THUMBNAILS)
     }

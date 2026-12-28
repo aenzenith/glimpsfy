@@ -77,6 +77,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         output::output_save,
         output::output_save_as,
         output::output_reveal,
+        output::output_open_failed,
         // copy path and send to app
         send::send_list_targets,
         send::send_pick_app,
@@ -155,6 +156,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         history::history_rename,
         history::history_clear,
         history::history_usage,
+        history::history_reopen,
         history::history_record_upload,
         history::history_copy,
         history::history_open_in_editor,
@@ -193,6 +195,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         record::record_info,
         record::record_export,
         record::record_export_cancel,
+        record::record_quit_question,
+        record::record_quit_answer,
         record::record_trash,
         // cut-by-text
         transcript::transcript_model,

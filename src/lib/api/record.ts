@@ -372,6 +372,8 @@ export const RECORD_TICK = "record://tick";
 export const RECORD_STATE = "record://state";
 export const RECORD_FINISHED = "record://finished";
 export const RECORD_EXPORT_PROGRESS = "record://export-progress";
+/** To the trim window: a quit waits for its answer about the exports that still run. */
+export const RECORD_QUIT_ASKED = "record://quit-asked";
 export const RECORD_SETUP = "record://setup";
 export const RECORD_LEVELS = "record://levels";
 export const RECORD_BUBBLE = "record://bubble";
@@ -557,6 +559,17 @@ export function record_export_cancel(recordingId: RecordingId): Promise<void> {
   return call("record_export_cancel", { recordingId });
 }
 
+/** Whether a quit waits for an answer about the exports that still run; the core takes the question
+ * as heard. */
+export function record_quit_question(): Promise<boolean> {
+  return call("record_quit_question");
+}
+
+/** Quit now and cancel the exports, quit once they are done, or stay. */
+export function record_quit_answer(answer: "now" | "whenDone" | "stay"): Promise<void> {
+  return call("record_quit_answer", { answer });
+}
+
 /** Moves a finished take to the Trash (the trim window's Discard, after its own question). */
 export function record_trash(recordingId: RecordingId): Promise<void> {
   return call("record_trash", { recordingId });
@@ -578,6 +591,10 @@ export function onRecordFinished(handler: (outcome: RecordingOutcome) => void) {
 
 export function onRecordExportProgress(handler: (progress: ExportProgress) => void) {
   return on<ExportProgress>(RECORD_EXPORT_PROGRESS, handler);
+}
+
+export function onRecordQuitAsked(handler: () => void) {
+  return on<null>(RECORD_QUIT_ASKED, handler);
 }
 
 export function onRecordSetup(handler: (setup: RecordSetup | null) => void) {

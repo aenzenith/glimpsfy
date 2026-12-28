@@ -119,6 +119,8 @@ export type Output = Extra & {
   windowBorder: boolean;
   windowBackground: WindowBackground;
   historyRetention: HistoryRetention;
+  /** The retention from before the history was turned off; the core keeps it. */
+  historyRetentionBefore: HistoryRetention | null;
   /** The retention sweep also moves an expired entry's saved file to the Trash. */
   trashSavedFiles: boolean;
   /** Opens the capture shelf by itself at the first capture and puts every capture on it. */
