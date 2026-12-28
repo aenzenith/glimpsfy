@@ -10,6 +10,9 @@ export const OVERLAY_SELECTION_STARTED = "overlay://selection-started";
 export const OVERLAY_SELECTION_ENDED = "overlay://selection-ended";
 /** Sent by an overlay page to the others when its selection starts or stops holding marks. */
 export const OVERLAY_MARKS_HELD = "overlay://marks-held";
+/** Sent by an overlay page to the others when the user changes a choice that holds for the whole
+ * capture and not for one display (`src/overlay/shared.ts`). */
+export const OVERLAY_CHOICES_CHANGED = "overlay://choices-changed";
 
 export const OUTPUT_COPIED = "output://copied";
 export const OUTPUT_SAVED = "output://saved";

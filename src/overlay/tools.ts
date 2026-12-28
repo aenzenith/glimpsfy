@@ -34,6 +34,10 @@ export type ActionId =
   | "pin-live"
   | "scroll"
   | "record"
+  | "more"
+  | "open-editor"
+  | "save-as"
+  | "watch"
   | "close";
 
 export type Tool = { id: ToolId; label: Key; key: string; momentary?: boolean };
@@ -75,18 +79,29 @@ export const ACTIONS: (Action | null)[] = [
   { id: "save", icon: "save", label: "action.save", key: "⌘S" },
   { id: "upload", icon: "upload", label: "action.upload", key: "⌘U" },
   { id: "copy-text", icon: "text-recognition", label: "action.copyText", key: "⇧⌘C" },
-  // macOS 14 only (`subjectLift`); the page leaves it out elsewhere.
-  { id: "copy-subject", icon: "subject", label: "action.copySubject", key: "⌥⌘B" },
   { id: "pin", icon: "pin", label: "action.pin", key: "⌘P" },
-  // Where a window can be followed (`livePin`); the page leaves it out elsewhere.
-  { id: "pin-live", icon: "pin-live", label: "live.pin", key: "⌥⌘P" },
-  // macOS only (`scrollCapture`); the page leaves it out elsewhere. App.vue catches ⌘↓ before
-  // the arrows move the selection.
-  { id: "scroll", icon: "chevron-up-down", label: "action.scrollCapture", key: "⌘↓" },
   null,
   { id: "record", icon: "record", label: "action.record", key: "⌘R" },
   null,
+  // It opens the list of `MORE`; every row there has its own key, so the button has none.
+  { id: "more", icon: "more", label: "action.more", key: "" },
   { id: "close", icon: "close", label: "action.close", key: "Esc" },
+];
+
+/** The rows behind More (`MoreMenu.vue`): the actions used less often. The page leaves out those
+ * the platform does not offer. */
+export const MORE: (Action | null)[] = [
+  { id: "open-editor", icon: "external-link", label: "popover.act.editor", key: "⌘O" },
+  { id: "save-as", icon: "save", label: "editor.saveAs", key: "⇧⌘S" },
+  // `areaWatch`.
+  { id: "watch", icon: "eye", label: "watch.open", key: "W" },
+  null,
+  // macOS 14 only (`subjectLift`).
+  { id: "copy-subject", icon: "subject", label: "action.copySubject", key: "⌥⌘B" },
+  // Where a window can be followed (`livePin`).
+  { id: "pin-live", icon: "pin-live", label: "live.pin", key: "⌥⌘P" },
+  // macOS only (`scrollCapture`). App.vue catches ⌘↓ before the arrows move the selection.
+  { id: "scroll", icon: "chevron-up-down", label: "action.scrollCapture", key: "⌘↓" },
 ];
 
 /** The actions that work in this build; the others say so when used. */

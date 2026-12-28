@@ -104,15 +104,18 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import * as annotations from "./annotations";
 import { read as readColor } from "../lib/color";
 import { cssColor, drawLens, ensureContext, hex, loadFrame, pixelAt } from "./frame";
-import { place, placeLoupe, type Placement, type Rect } from "./layout";
+import { clear, place, placeLoupe, type Placement, type Rect } from "./layout";
 import { keyLetter } from "../lib/key-letter";
-import { ACTIONS, TOOLS, WORKING_ACTIONS, actionForChord, toolForKey, toolIcon, type ActionId, type ToolId } from "./tools";
+import { ACTIONS, MORE, TOOLS, WORKING_ACTIONS, actionForChord, toolForKey, toolIcon, type ActionId, type ToolId } from "./tools";
 import { uploadsAllowed } from "../lib/network";
 import FirstUploadDialog from "../upload/FirstUploadDialog.vue";
 import { modelsMissing } from "../ocr/models";
 import { jobName } from "../ocr/text";
 import "./overlay.css";
 import * as modes from "./modes";
+import MoreMenu from "./MoreMenu.vue";
+import { usePickedWindow } from "./picked";
+import { useSharedChoices } from "./shared";
 import MarkPanel from "./MarkPanel.vue";
 import { MARK_TOOLS, marksWith, payload, placePanel, useMarking } from "./marking";
 import Ruler from "./ruler/Ruler.vue";
@@ -193,18 +196,27 @@ const savedSizes = ref<SavedSize[]>([]);
 /** The open send list (⌘↩, Send) with what it lists, and where it stands. */
 const sendList = shallowRef<SendTargets | null>(null);
 const sendAt = ref<Point>({ x: -9999, y: -9999 });
-/** The action bar's buttons; Send only where the core can press keys in another app, Copy
- * subject only where Vision lifts subjects (macOS 14), Upload only while Settings allow uploads. */
-const actions = computed(() =>
-  ACTIONS.filter(
-    (a) => (a?.id !== "send" || can("sendToApp")) && (a?.id !== "copy-subject" || can("subjectLift")) &&
-      (a?.id !== "upload" || uploadsAllowed.value) &&
-      (a?.id !== "beautify" || beautifiable.value) &&
-      (a?.id !== "pin-live" || can("livePin")) &&
-      (a?.id !== "scroll" || can("scrollCapture")),
-  ),
-);
-/** Copy subject has been looking for 300 ms: its button turns into a ring and a light passes
+/** The open menu behind More, and where it stands. */
+const moreOpen = ref(false);
+const moreAt = ref<Point>({ x: -9999, y: -9999 });
+/** Whether this platform and this capture offer an action: Send only where the core can press keys
+ * in another app, Copy subject only where Vision lifts subjects (macOS 14), Upload only while
+ * Settings allow uploads. */
+function offered(id: ActionId): boolean {
+  if (id === "send") return can("sendToApp");
+  if (id === "copy-subject") return can("subjectLift");
+  if (id === "upload") return uploadsAllowed.value;
+  if (id === "beautify") return beautifiable.value;
+  if (id === "pin-live") return can("livePin");
+  if (id === "scroll") return can("scrollCapture");
+  if (id === "watch") return can("areaWatch");
+  return true;
+}
+/** The action bar's buttons. */
+const actions = computed(() => ACTIONS.filter((a) => !a || offered(a.id)));
+/** The rows of the menu behind More; a group with no row left takes its separator along. */
+const moreItems = computed(() => MORE.filter((a) => !a || offered(a.id)).filter((a, i, all) => a || (i > 0 && i < all.length - 1)));
+/** Copy subject has been looking for 300 ms: the More button, which holds it, turns into a ring and a light passes
  * over the selection. */
 const subjectSlow = ref(false);
 /** The ruler is on: no dim, loupe, window hover or size label, and the measures take the pointer. */
@@ -217,8 +229,26 @@ const pickerEl = ref<InstanceType<typeof ColorCard> | null>(null);
 const beautify = useOverlayBeautify(say);
 const beautifyEl = ref<InstanceType<typeof BeautifyPanel> | null>(null);
 const beautifyAt = ref<Point>({ x: -9999, y: -9999 });
-/** The window's own image in frame pixels, shadow included, once a click took it. */
-const pickedSize = shallowRef<{ id: number; width: number; height: number } | null>(null);
+/** The window a click took, while the selection is still that window. */
+const picked = usePickedWindow(sel, displayId);
+/** The choices the user made for the whole capture, kept the same on every display. */
+const shared = useSharedChoices(
+  displayId,
+  () => frame.value?.captureId ?? null,
+  () => ({ windowMode: windowMode.value, ruler: rulerOn.value, picker: mode.value === "pick", size: choice.value, beautify: beautify.shared.value }),
+  (other) => {
+    choice.value = other.size;
+    beautify.adopt(other.beautify);
+    if (sel.value || (mode.value !== "idle" && mode.value !== "pick")) return;
+    if (other.ruler !== rulerOn.value) (other.ruler ? openRuler : closeRuler)();
+    if (other.picker && mode.value !== "pick") openPicker();
+    else if (!other.picker && mode.value === "pick") {
+      pickerEl.value?.stop();
+      pickerBack();
+    }
+    if (other.windowMode !== windowMode.value) setWindowMode(other.windowMode);
+  },
+);
 /** The scrolling capture's state while the mode is "scroll" (`capture://scroll`). */
 const scroll = shallowRef<ScrollProgress | null>(null);
 /** A wheel turned outside the selection, where it scrolls nothing the capture sees. */
@@ -240,6 +270,7 @@ const sizeEl = ref<HTMLElement | null>(null);
 const sizeLabel = ref<InstanceType<typeof SizeLabel> | null>(null);
 const sizeMenu = ref<InstanceType<typeof SizeMenu> | null>(null);
 const sendListEl = ref<InstanceType<typeof SendList> | null>(null);
+const moreEl = ref<InstanceType<typeof MoreMenu> | null>(null);
 const lineH = ref<HTMLElement | null>(null);
 const lineV = ref<HTMLElement | null>(null);
 const loupeEl = ref<HTMLElement | null>(null);
@@ -263,8 +294,8 @@ let start: Point | null = null;
 let replacing: Point | null = null;
 let grab: { offset: Point; origin: Rect; handle: [number, number] | null } | null = null;
 let busy = false;
-/** The window a click took, while the selection is still that window (for Record). */
-let pickedWindow: number | null = null;
+/** Counts the finished selections, so an output that waited knows whether its own is still there (`settled`). */
+let finishes = 0;
 let hintTimer = 0;
 let noticeTimer = 0;
 
@@ -432,10 +463,19 @@ const sensitiveAt = computed(() => {
   const fitsRight = right + SENSITIVE_W + 8 <= view.w;
   const inside = !fitsRight && left < 8;
   const x = fitsRight ? right : !inside ? left : clamp(r.x + r.w - 8 - SENSITIVE_W, 8, view.w - 8 - SENSITIVE_W);
-  const bottom = inside ? r.y + r.h - 8 : r.y + r.h;
+  let bottom = inside ? r.y + r.h - 8 : r.y + r.h;
   // A selection near the top of the screen leaves no room above its bottom edge: the panel then
   // hangs from its top instead.
-  if (bottom - 8 < 200) return { left: `${x}px`, top: `${Math.max(8, r.y)}px`, maxHeight: `${view.h - 8 - Math.max(8, r.y)}px` };
+  let top = bottom - 8 < 200 ? Math.max(8, r.y) : null;
+  // It stays off the tool bar, on the side of it with more room.
+  const bar = barRects.value[0];
+  if (bar && x < bar.x + bar.width && x + SENSITIVE_W > bar.x && (top !== null ? bar.y + bar.height > top : bar.y < bottom)) {
+    if (bar.y > view.h - bar.y - bar.height) {
+      top = null;
+      bottom = Math.min(bottom, bar.y - 8);
+    } else top = bar.y + bar.height + 8;
+  }
+  if (top !== null) return { left: `${x}px`, top: `${top}px`, maxHeight: `${view.h - 8 - top}px` };
   return { left: `${x}px`, bottom: `${view.h - bottom}px`, maxHeight: `${bottom - 8}px` };
 });
 
@@ -508,7 +548,10 @@ async function placeVoice(): Promise<void> {
   const over = top - 8 - h;
   const fitsUnder = under + h <= view.h - 8;
   const y = p.tSide === "below" ? (fitsUnder ? under : over) : over >= 8 ? over : under;
-  voiceAt.value = { x: Math.round(clamp(p.tools.x, 8, view.w - 8 - w)), y: Math.round(clamp(y, 8, view.h - 8 - h)) };
+  const want = { x: clamp(p.tools.x, 8, view.w - 8 - w), y: clamp(y, 8, view.h - 8 - h), w, h };
+  const bars = barRects.value.map((b) => ({ x: b.x, y: b.y, w: b.width, h: b.height }));
+  const free = clear(want, bars, view, sel.value ?? want);
+  voiceAt.value = { x: Math.round(free.x), y: Math.round(free.y) };
 }
 watch([voice.pill, voice.card, placement, stripTool], ([pill, card]) => {
   if (pill || card) void placeVoice();
@@ -541,7 +584,7 @@ async function askForVoice(): Promise<void> {
   try {
     engine.finishText();
     const rendered = renderedSelection(f, r);
-    await beautify.settled();
+    if (!(await settled())) return;
     if (rendered) {
       await keepDrawings(f);
       await voice_keep_capture_rendered(rendered);
@@ -763,6 +806,7 @@ async function layoutBars(): Promise<void> {
     { w: actions.offsetWidth, h: actions.offsetHeight },
     strip ? { w: strip.offsetWidth, h: strip.offsetHeight, center: active ? center : strip.offsetWidth / 2 } : null,
     widestTip,
+    { w: sizeEl.value?.offsetWidth ?? 0, h: sizeEl.value?.offsetHeight ?? 0 },
   );
   await nextTick();
   // A tool tip near a screen edge pins to the button's side.
@@ -793,8 +837,7 @@ function resetSelection(): void {
   start = null;
   replacing = null;
   grab = null;
-  pickedWindow = null;
-  pickedSize.value = null;
+  picked.drop();
   beautify.open.value = false;
   sensitive.close();
   closeSend();
@@ -842,6 +885,7 @@ async function begin(next: OverlayFrame): Promise<void> {
   windowMode.value = next.mode === "window";
   rulerOn.value = next.mode === "ruler";
   if (next.mode === "pickColor") mode.value = "pick";
+  shared.start();
   loadedId = null;
   // The core gives the keyboard to the display under the pointer; focus events say the rest.
   keyHeld.value = next.pointer !== null || document.hasFocus();
@@ -955,27 +999,39 @@ function rulerKey(e: KeyboardEvent): void {
 
 function finishSelection(r: Rect, windowId: number | null = null): void {
   sel.value = r;
-  pickedWindow = windowId;
-  pickedSize.value = null;
+  picked.drop();
+  // What an agent gets is always the drawn crop, so its window is not captured on its own.
+  const f = frame.value;
+  if (f && windowId !== null && f.afterSelection !== "mark") picked.take(f.captureId, windowId, r);
   annotations.setSelection(frameRect(r));
   hovered.value = null;
   mode.value = "sel";
   loupeShown.value = false;
   hintFaded.value = true;
-  void finishByMode(r, windowId);
+  void finishByMode(r);
+}
+
+/** Waits until the core has what an output of the selection depends on: the clicked window's own
+ * image and the beautify style. Answers whether that selection is still there; an output of one the
+ * user has replaced meanwhile must not leave. */
+async function settled(): Promise<boolean> {
+  const own = finishes;
+  const f = frame.value;
+  await picked.settled();
+  await beautify.settled();
+  return own === finishes && frame.value === f && sel.value !== null && mode.value !== "drag";
 }
 
 /** The mode's action on a finished selection (`modes.ts`): the bars, or copy, save or copy text. */
-async function finishByMode(r: Rect, windowId: number | null): Promise<void> {
+async function finishByMode(r: Rect): Promise<void> {
   const f = frame.value;
   if (!f) return;
   busy = true;
+  const own = ++finishes;
   try {
     const selection = { captureId: f.captureId, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } };
-    const finished = await modes.finish(f, selection, windowId, {
-      settled: beautify.settled,
-      picked: (w) => (pickedSize.value = { id: w.windowId, width: w.width, height: w.height }),
-    });
+    const finished = await modes.finish(f, selection, settled);
+    if (finished === "gone") return;
     if (finished === "empty") say(t("ocr.empty"));
     if (finished === "scroll") {
       busy = false;
@@ -1003,7 +1059,7 @@ async function finishByMode(r: Rect, windowId: number | null): Promise<void> {
     else say(errorText(error));
     void showBars();
   } finally {
-    busy = false;
+    if (own === finishes) busy = false;
   }
 }
 
@@ -1058,6 +1114,10 @@ async function act(id: ActionId): Promise<void> {
   if (id === "record") return record();
   if (id === "pin-live") return pinLive();
   if (id === "scroll") return startScroll();
+  if (id === "more") return toggleMore();
+  if (id === "open-editor") return void (await handOff());
+  if (id === "save-as") return saveAs();
+  if (id === "watch") return openWatch();
   if (id === "upload") {
     // ⌘U does nothing while the button is hidden.
     if (!(await notesWritten())) return;
@@ -1074,7 +1134,7 @@ async function act(id: ActionId): Promise<void> {
   try {
     engine.finishText();
     const rendered = renderedSelection(f, r);
-    await beautify.settled();
+    if (!(await settled())) return;
     if (id === "pin") {
       // A pin with drawings opens where the selection was, as a plain capture's pin does.
       await pin_open(rendered ? { kind: "rendered", path: await output_stage_rendered(rendered), selection } : { kind: "capture", selection });
@@ -1117,6 +1177,7 @@ async function pinLive(): Promise<void> {
 
 function barClick(id: ActionId): void {
   liveCard.value?.close();
+  if (id !== "more") moreOpen.value = false;
   void act(id);
 }
 function startAgain(): void {
@@ -1192,7 +1253,7 @@ async function saveAs(): Promise<void> {
     engine.finishText();
     const rendered = renderedSelection(f, r);
     const selection = { captureId: f.captureId, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } };
-    await beautify.settled();
+    if (!(await settled())) return;
     if (rendered) await keepDrawings(f);
     await (rendered ? output_save_as_rendered(rendered) : output_save_as(selection));
   } catch (error) {
@@ -1211,8 +1272,8 @@ async function record(): Promise<void> {
   busy = true;
   try {
     const target =
-      pickedWindow !== null
-        ? { mode: "window" as const, displayId, windowId: pickedWindow }
+      picked.current.value !== null
+        ? { mode: "window" as const, displayId, windowId: picked.current.value.id }
         : { mode: "area" as const, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } };
     await record_setup(target);
     await capture_close(f.captureId, "recording");
@@ -1296,6 +1357,7 @@ async function toggleSend(): Promise<void> {
   const f = frame.value;
   if (!f || !sel.value || busy || mode.value !== "sel" || !can("sendToApp")) return;
   menu.value = null;
+  moreOpen.value = false;
   beautify.open.value = false;
   try {
     const list = await send_list_targets();
@@ -1309,10 +1371,15 @@ async function toggleSend(): Promise<void> {
 
 async function placeSend(): Promise<void> {
   await nextTick();
-  const el = sendListEl.value?.$el as HTMLElement | undefined;
+  sendAt.value = besideBar(sendListEl.value?.$el, "send") ?? sendAt.value;
+}
+
+/** Where a list that button `id` opened stands: beside the action bar, level with the button, and
+ * whole on the screen. */
+function besideBar(el: HTMLElement | undefined, id: ActionId): Point | null {
   const bar = actionsEl.value;
   const p = placement.value;
-  if (!el || !bar || !p) return;
+  if (!el || !bar || !p) return null;
   const w = el.offsetWidth;
   const h = el.offsetHeight;
   const right = p.actions.x + bar.offsetWidth + 8;
@@ -1321,19 +1388,45 @@ async function placeSend(): Promise<void> {
   const fitsRight = right + w <= view.w - 8;
   const fitsLeft = left >= 8;
   const x = p.aSide === "left" ? (fitsLeft ? left : right) : fitsRight ? right : fitsLeft ? left : clamp(right, 8, view.w - 8 - w);
-  const button = bar.querySelector<HTMLElement>('.g-btn[data-id="send"]');
+  const button = bar.querySelector<HTMLElement>(`.g-btn[data-id="${id}"]`);
   const y = p.actions.y + (button ? button.parentElement!.offsetTop + button.offsetTop : 0) - 6;
-  sendAt.value = { x: Math.round(x), y: Math.round(clamp(y, 8, view.h - 8 - h)) };
+  // It stays beside its bar and moves up or down off the tool bar and the strip.
+  const top = clamp(y, 8, view.h - 8 - h);
+  const across = barRects.value.filter((b) => x < b.x + b.width && x + w > b.x);
+  const free = [top, ...across.flatMap((b) => [b.y - 8 - h, b.y + b.height + 8])].filter(
+    (v) => v >= 8 && v + h <= view.h - 8 && !across.some((b) => v < b.y + b.height && v + h > b.y),
+  );
+  return { x: Math.round(x), y: Math.round(free.length ? free.reduce((a, b) => (Math.abs(b - top) < Math.abs(a - top) ? b : a)) : top) };
 }
 
+/** Closes the list or the menu that stands beside the action bar. */
 function closeSend(): void {
   sendList.value = null;
   sendAt.value = { x: -9999, y: -9999 };
+  moreOpen.value = false;
+}
+
+/** More opens the menu of the actions used less often in the send list's place, or closes it. */
+async function toggleMore(): Promise<void> {
+  const open = !moreOpen.value;
+  closeSend();
+  if (!open || !sel.value || busy || mode.value !== "sel") return;
+  menu.value = null;
+  beautify.open.value = false;
+  moreAt.value = { x: -9999, y: -9999 };
+  moreOpen.value = true;
+  await nextTick();
+  moreAt.value = besideBar(moreEl.value?.$el, "more") ?? moreAt.value;
+}
+
+function pickMore(id: ActionId): void {
+  moreOpen.value = false;
+  void act(id);
 }
 
 // The list belongs to the selection it opened for: a moved or redrawn selection closes it.
 watch(sel, () => {
-  if (sendList.value) closeSend();
+  if (sendList.value || moreOpen.value) closeSend();
 });
 
 // ------------------------------------------------------------------------------ beautify
@@ -1346,10 +1439,10 @@ const beautifiable = computed(() => {
 });
 const beautifyShown = computed(() => beautify.open.value && barsShown.value && mode.value === "sel" && hasSel.value);
 /** The selection is the window a click took, so only the padding and the background apply. */
-const beautifyWindow = computed(() => pickedSize.value !== null);
+const beautifyWindow = computed(() => picked.current.value !== null && picked.current.value.size !== null);
 /** The image the panel sizes, in points: the window's own image or the selection. */
 const beautifyPoints = computed(() => {
-  const size = pickedSize.value;
+  const size = picked.current.value?.size;
   const area = sel.value ? frameRect(sel.value) : null;
   const px = size ?? area ?? { width: 0, height: 0 };
   return { width: px.width / ratio.value.x, height: px.height / ratio.value.y };
@@ -1370,8 +1463,8 @@ const beautifyMatch = computed<[number, number, number] | null>(() => {
 const beautifyPreview = computed<PreviewSource | null>(() => {
   const area = beautifyShown.value && sel.value ? frameRect(sel.value) : null;
   if (!area || !ctx) return null;
-  const picked = pickedSize.value;
-  const win = picked ? frame.value?.windows.find((w) => w.id === picked.id) : null;
+  const id = beautifyWindow.value ? picked.current.value?.id : undefined;
+  const win = id !== undefined ? frame.value?.windows.find((w) => w.id === id) : null;
   const corners = beautify.settings.value?.output.windowCorners ?? true;
   const imageRadius = win && corners ? (win.cornerRadius ?? 10) * ratio.value.x : 0;
   return { image: ctx.canvas, from: area, scale: ratio.value.x, imageRadius };
@@ -1455,7 +1548,7 @@ async function sendSelection(target: string | null): Promise<void> {
   try {
     engine.finishText();
     const rendered = renderedSelection(f, r);
-    await beautify.settled();
+    if (!(await settled())) return;
     if (rendered) await keepDrawings(f);
     if (rendered) await send_rendered(rendered, target);
     else if (target) await send_to_app({ kind: "selection", selection }, target);
@@ -1633,6 +1726,7 @@ function onWheel(e: WheelEvent): void {
  * kept on the screen: below its anchor, or above it when the bottom has no room. */
 async function openMenu(at: "label" | "pointer" | "window"): Promise<void> {
   if (!frame.value) return;
+  moreOpen.value = false;
   const chipBox = chipEl.value;
   if (at === "label" && sel.value) {
     const p = labelPoint(sel.value);
@@ -1745,8 +1839,14 @@ async function removeSaved(size: SavedSize): Promise<void> {
   }
 }
 
+/** The point a selection's edge takes for the pointer at `p`. The browser cuts the pointer to whole
+ * points, so on the last one it stands at the screen's own edge. */
+const toEdge = (p: Point): Point => ({ x: p.x >= view.w - 1 ? view.w : p.x, y: p.y >= view.h - 1 ? view.h : p.y });
+
 /** The selection a drag from `from` to `p` makes, held to the locked ratio if there is one. */
-function dragged(from: Point, p: Point): Rect {
+function dragged(start: Point, end: Point): Rect {
+  const from = toEdge(start);
+  const p = toEdge(end);
   const locked = lockedRatio(choice.value);
   return locked ? ratioBox(from, p, locked, view, ratio.value) : fromCorners(from, p);
 }
@@ -1763,7 +1863,7 @@ const uploads = uploadFlow({
       engine.finishText();
       const rendered = renderedSelection(f, r);
       const selection = { captureId: f.captureId, displayId, rect: { x: r.x, y: r.y, width: r.w, height: r.h } };
-      await beautify.settled();
+      if (!(await settled())) return;
       if (rendered) await keepDrawings(f);
       await (rendered ? upload_capture_rendered(rendered, provider) : upload_capture(selection, provider));
     } finally {
@@ -1838,6 +1938,7 @@ function setTool(id: ToolId): void {
   if (id === "sensitive") return toggleSensitive();
   // The microphone is held (`pressVoice`), so its click chooses nothing.
   if (id === "voice") return;
+  moreOpen.value = false;
   // A drawing tool puts the list of smart redaction away.
   if (sensitive.open.value) sensitive.close();
   tool.value = tool.value === id ? null : id;
@@ -1897,8 +1998,8 @@ function onMouseDown(e: MouseEvent): void {
   if (menu.value) return closeMenu();
   if (liveCard.value?.open) return liveCard.value.close();
   if (watchCard.value?.open) return watchCard.value.close();
-  // So does a press beside the send list.
-  if (sendList.value) return closeSend();
+  // So does a press beside the send list or the menu behind More.
+  if (sendList.value || moreOpen.value) return closeSend();
 
   if (mode.value === "sel" && sel.value) {
     const fp = toFrame(p);
@@ -2032,12 +2133,13 @@ function handleMove(e: MouseEvent): void {
         const o = grab.origin;
         const [fx, fy] = grab.handle;
         const locked = lockedRatio(choice.value);
+        const to = toEdge(p);
         if (locked) {
-          sel.value = ratioResize(o, [fx, fy], p, locked, view, ratio.value);
+          sel.value = ratioResize(o, [fx, fy], to, locked, view, ratio.value);
           break;
         }
-        const a = { x: fx === 0 ? p.x : o.x, y: fy === 0 ? p.y : o.y };
-        const b = { x: fx === 1 ? p.x : o.x + o.w, y: fy === 1 ? p.y : o.y + o.h };
+        const a = { x: fx === 0 ? to.x : o.x, y: fy === 0 ? to.y : o.y };
+        const b = { x: fx === 1 ? to.x : o.x + o.w, y: fy === 1 ? to.y : o.y + o.h };
         sel.value = fromCorners(a, b);
       }
       break;
@@ -2100,6 +2202,8 @@ watch(
 );
 // The strip's warning (`snapProblem`) makes it wider.
 watch([stripTool, snapProblem], () => void layoutBars());
+// The size label keeps clear of the bars, and what stands after its numbers makes it wider.
+watch([labelLock, beautifyGlyph], () => void layoutBars());
 
 function onMouseUp(e: MouseEvent): void {
   flushMove();
@@ -2124,9 +2228,12 @@ function onMouseUp(e: MouseEvent): void {
     return;
   }
   if (mode.value === "move" || mode.value === "resize") {
+    const origin = grab?.origin;
     grab = null;
     mode.value = "sel";
-    if (sel.value && (sel.value.w < 1 || sel.value.h < 1)) return resetSelection();
+    // A handle let go on the opposite edge leaves nothing: the selection goes back to where the
+    // resize began, since dropping it would drop its drawings with their undo.
+    if (origin && sel.value && (sel.value.w < 1 || sel.value.h < 1)) sel.value = origin;
     if (sel.value) annotations.setSelection(frameRect(sel.value));
     void showBars();
   }
@@ -2153,6 +2260,17 @@ async function placeChip(): Promise<void> {
   if (x !== chipAt.value.x || y !== chipAt.value.y) chipAt.value = { x, y };
 }
 
+/** Space: the pointer picks windows, or draws an area again. */
+function setWindowMode(picks: boolean): void {
+  windowMode.value = picks;
+  hintFaded.value = true;
+  if (mode.value !== "idle" || rulerOn.value) return;
+  hovered.value = picks && pointer.value ? windowAt(pointer.value) : null;
+  if (picks) loupeShown.value = false;
+  else if (pointer.value) updateLoupe(pointer.value);
+  void placeChip();
+}
+
 // ---------------------------------------------------------------------------- the keyboard
 
 function onKeyDown(e: KeyboardEvent): void {
@@ -2160,8 +2278,8 @@ function onKeyDown(e: KeyboardEvent): void {
   // A dialog that took the key (the first-upload question's Esc) has prevented its default.
   if (!frame.value || uploadAsk.value || e.defaultPrevented) return;
   // A text being typed takes its own keys, and so do the size label's fields and the size menu's
-  // name field.
-  if (e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLElement && e.target.isContentEditable)) return;
+  // name field. A text that just ended leaves its output chord to the page.
+  if (e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLElement && e.target.isContentEditable && engine.editingId)) return;
   // The beautify panel's sliders and switch keep only their own keys (`BeautifyPanel.vue`).
   if (e.target instanceof HTMLInputElement && e.target.type !== "range" && e.target.type !== "checkbox") return;
   // A key that reached this page shows that it holds the keyboard.
@@ -2198,6 +2316,19 @@ function onKeyDown(e: KeyboardEvent): void {
       e.preventDefault();
       return;
     }
+  }
+  if (moreOpen.value) {
+    // Esc and Tab only close the menu behind More; ↑↓ and Return are its own, and any other key
+    // closes it and does what it always does.
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      return closeSend();
+    }
+    if (moreEl.value?.key(e)) {
+      e.preventDefault();
+      return;
+    }
+    if (!["Alt", "Control", "Meta", "Shift"].includes(e.key)) moreOpen.value = false;
   }
   if (menu.value) {
     // Esc and Tab only close the size menu; its own keys go to it while it is open.
@@ -2262,12 +2393,7 @@ function onKeyDown(e: KeyboardEvent): void {
   // Space picks a window only where a single window can be captured (`windowCapture`).
   if (e.key === " " && mode.value === "idle" && can("windowCapture")) {
     e.preventDefault();
-    windowMode.value = !windowMode.value;
-    hintFaded.value = true;
-    hovered.value = windowMode.value && pointer.value ? windowAt(pointer.value) : null;
-    if (windowMode.value) loupeShown.value = false;
-    else if (pointer.value) updateLoupe(pointer.value);
-    void placeChip();
+    setWindowMode(!windowMode.value);
     return;
   }
   if (e.key === "Alt" && mode.value === "sel") {
@@ -2427,6 +2553,7 @@ onMounted(async () => {
   void annotations.init();
   stops.push(await onWindow<OverlayFrame>(CAPTURE_STARTED, (next) => void begin(next)));
   stops.push(await on<CaptureClosed>(CAPTURE_CLOSED, end));
+  stops.push(await shared.listen());
   stops.push(
     await on<{ captureId: number; displayId: number }>(OVERLAY_SELECTION_STARTED, (other) => {
       if (other.displayId === displayId || other.captureId !== frame.value?.captureId) return;
@@ -2585,6 +2712,14 @@ onUnmounted(() => {
         @edit="editTargets"
         @permission="openAccessibility"
       />
+      <MoreMenu
+        v-if="moreOpen"
+        ref="moreEl"
+        class="o-float o-sendlist"
+        :style="{ ...at(moreAt), position: 'absolute' }"
+        :items="moreItems"
+        @pick="pickMore"
+      />
       <!-- Why a selection cannot be pinned live. -->
       <LivePinCard
         v-if="sel && mode === 'sel'"
@@ -2650,6 +2785,7 @@ onUnmounted(() => {
         @close="close"
         @back="pickerBack"
         @say="say"
+        @failed="say(errorText($event))"
       />
       <!-- The ruler over the frozen frame, new for each capture so no measure outlives one. -->
       <Ruler
@@ -2662,6 +2798,7 @@ onUnmounted(() => {
         :source="rulerSource"
         :bar="keyHeld"
         @close="close"
+        @failed="say(errorText($event))"
       />
       <!-- The scrolling capture's strip, bar and pops (⌘↓). -->
       <ScrollMode
@@ -2690,8 +2827,8 @@ onUnmounted(() => {
       <div class="o-loupe-meta">
         <span ref="swatchEl" class="o-loupe-swatch" style="background: #000" />
         <span ref="hexEl">#000000</span>
-        <span ref="xyEl" class="o-loupe-xy">0, 0</span>
       </div>
+      <div ref="xyEl" class="o-loupe-xy">0, 0</div>
     </div>
 
     <div v-if="frame && !rulerOn && mode !== 'pick'" class="g-hint o-float hint" :class="{ 'o-hint-fade': hintFaded }">
@@ -2803,16 +2940,17 @@ onUnmounted(() => {
             class="g-btn"
             :data-id="item.id"
             :aria-label="t(item.label)"
-            :aria-expanded="item.id === 'send' ? !!sendList : item.id === 'beautify' ? beautifyShown : undefined"
-            :data-state="(item.id === 'send' && sendList) || (item.id === 'beautify' && beautifyShown) ? 'pressed' : undefined"
+            :aria-haspopup="item.id === 'more' ? 'menu' : undefined"
+            :aria-expanded="item.id === 'send' ? !!sendList : item.id === 'more' ? moreOpen : item.id === 'beautify' ? beautifyShown : undefined"
+            :data-state="(item.id === 'send' && sendList) || (item.id === 'more' && moreOpen) || (item.id === 'beautify' && beautifyShown) ? 'pressed' : undefined"
             :data-on="item.id === 'beautify' && beautify.on.value ? '' : undefined"
             @click="barClick(item.id)"
           >
-            <ProgressRing v-if="item.id === 'copy-subject' && subjectSlow" :progress="null" :label="t('editor.subject.working')" :size="18" />
+            <ProgressRing v-if="item.id === 'more' && subjectSlow" :progress="null" :label="t('editor.subject.working')" :size="18" />
             <GIcon v-else :name="item.icon" />
           </button>
           <span class="g-tip" role="tooltip" :data-state="allTips ? 'show' : undefined"
-            >{{ item.id === "beautify" && beautify.on.value ? t("beautify.turnOff") : t(item.label) }}<kbd class="g-kbd">{{ chord(item.key) }}</kbd></span
+            >{{ item.id === "beautify" && beautify.on.value ? t("beautify.turnOff") : t(item.label) }}<kbd v-if="item.key" class="g-kbd">{{ chord(item.key) }}</kbd></span
           >
         </span>
       </template>

@@ -202,6 +202,7 @@ const ACTIONS: RefRow[] = [
   ...(can("sendToApp") ? [{ name: "settings.shortcuts.overlay.send", caps: ["⌘", "↩"] } as RefRow] : []),
   { name: "settings.shortcuts.overlay.save", caps: ["⌘", "S"] },
   { name: "settings.shortcuts.overlay.saveAs", caps: ["⇧", "⌘", "S"] },
+  { name: "popover.act.editor", caps: ["⌘", "O"] },
   { name: "settings.shortcuts.overlay.upload", caps: ["⌘", "U"] },
   { name: "settings.shortcuts.overlay.copyText", caps: ["⇧", "⌘", "C"] },
   { name: "settings.shortcuts.overlay.pin", caps: ["⌘", "P"] },

@@ -25,6 +25,9 @@ import {
   withPresetStyle,
 } from "../annotate/beautify";
 
+/** What the pages of the other displays need to know, so the capture looks the same on each. */
+export type SharedBeautify = { on: boolean; decided: boolean; pngOnce: boolean; /** Once the user changed it. */ style: unknown };
+
 export function useOverlayBeautify(say: (text: string) => void) {
   const settings = shallowRef<Settings | null>(null);
   const captureId = ref<number | null>(null);
@@ -33,7 +36,9 @@ export function useOverlayBeautify(say: (text: string) => void) {
   const pngOnce = ref(false);
   const open = ref(false);
   /** F or the panel's switch set this capture's beautify, so opening the panel leaves it alone. */
-  let decided = false;
+  const decided = ref(false);
+  /** The user changed the state or the style the capture started with. */
+  const touched = ref(false);
   let pending: Promise<void> = Promise.resolve();
 
   const presets = computed(() => readPresets(settings.value?.beautify));
@@ -59,7 +64,8 @@ export function useOverlayBeautify(say: (text: string) => void) {
     captureId.value = frame.captureId;
     open.value = false;
     pngOnce.value = false;
-    decided = false;
+    decided.value = false;
+    touched.value = false;
     let given: BeautifyStyle | null = null;
     try {
       given = frame.beautify ? readBeautify(frame.beautify) : null;
@@ -91,15 +97,17 @@ export function useOverlayBeautify(say: (text: string) => void) {
   /** The action bar's button: the panel opens on the output it previews. */
   function show(): void {
     open.value = true;
-    if (on.value || decided) return;
+    if (on.value || decided.value) return;
     on.value = true;
+    touched.value = true;
     sync();
   }
 
   /** F and the panel's switch. */
   function toggle(next = !on.value): void {
-    decided = true;
+    decided.value = true;
     if (on.value === next) return;
+    touched.value = true;
     on.value = next;
     sync();
   }
@@ -108,7 +116,33 @@ export function useOverlayBeautify(say: (text: string) => void) {
   function change(next: BeautifyStyle): void {
     style.value = next;
     on.value = true;
+    touched.value = true;
     sync();
+  }
+
+  const shared = computed<SharedBeautify>(() => ({
+    on: on.value,
+    decided: decided.value,
+    pngOnce: pngOnce.value,
+    style: touched.value ? writeBeautify(style.value) : null,
+  }));
+
+  /** The user changed it on another display, whose page has told the core. */
+  function adopt(other: SharedBeautify): void {
+    if (other.style) {
+      touched.value = true;
+      style.value = readBeautify(other.style);
+      const id = style.value.preset;
+      // A preset made there a moment ago is not in this page's settings yet.
+      if (id && settings.value && !presets.value.some((p) => p.id === id)) {
+        void settings_get()
+          .then((s) => (settings.value = s))
+          .catch((error) => console.warn("[glimpsfy] the beautify presets were not read", error));
+      }
+    }
+    on.value = other.on;
+    decided.value = other.decided;
+    pngOnce.value = other.pngOnce;
   }
 
   function pick(id: string): void {
@@ -160,5 +194,5 @@ export function useOverlayBeautify(say: (text: string) => void) {
     }
   }
 
-  return { settings, on, style, pngOnce, open, presets, autoId, format, start, stop, sync, settled, show, toggle, change, pick, chooseImage, updatePreset, createPreset };
+  return { settings, on, style, pngOnce, open, presets, autoId, format, shared, adopt, start, stop, sync, settled, show, toggle, change, pick, chooseImage, updatePreset, createPreset };
 }

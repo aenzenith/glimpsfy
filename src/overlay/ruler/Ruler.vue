@@ -41,7 +41,7 @@ const props = defineProps<{
   /** This display holds the keyboard; the bar shows only here. */
   bar: boolean;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; /** The clipboard did not take the measure. */ failed: [error: unknown] }>();
 
 /** How far an end looks for an edge, in points. */
 const REACH = 6;
@@ -229,7 +229,7 @@ function copy(): void {
       clearTimeout(copiedTimer);
       copiedTimer = window.setTimeout(() => (copied.value = null), COPIED_MS);
     },
-    (error) => console.warn("app_copy_text", error),
+    (error) => emit("failed", error),
   );
 }
 

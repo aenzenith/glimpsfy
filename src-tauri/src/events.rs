@@ -22,6 +22,11 @@ pub const OVERLAY_SELECTION_ENDED: &str = "overlay://selection-ended";
 /// `{ captureId, displayId, held }`.
 #[allow(dead_code)] // Only the pages send and hear it.
 pub const OVERLAY_MARKS_HELD: &str = "overlay://marks-held";
+/// From an overlay window to the others: the choices that hold for the whole capture (window
+/// picking, the ruler, the colour picker, the locked size and beautify), after the user changed
+/// one. Payload: `{ captureId, displayId, choices }`.
+#[allow(dead_code)] // Only the pages send and hear it.
+pub const OVERLAY_CHOICES_CHANGED: &str = "overlay://choices-changed";
 
 /// The image of a capture reached the clipboard. Payload: `commands::output::OutputDone`.
 pub const OUTPUT_COPIED: &str = "output://copied";

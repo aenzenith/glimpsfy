@@ -49,6 +49,8 @@ const emit = defineEmits<{
   back: [];
   /** A short line for the page's notice: what ⌘C or 1–8 copied while the picker stays open. */
   say: [text: string];
+  /** The clipboard did not take the colour. */
+  failed: [error: unknown];
 }>();
 
 const LENS_CELLS = 17;
@@ -77,7 +79,7 @@ const lensHost = ref<HTMLElement | null>(null);
 let lens: CanvasRenderingContext2D | null = null;
 let busy = false;
 /** The card's measured size, for its placement beside the cross. */
-let size = { w: 148, h: 196 };
+let size = { w: 148, h: 212 };
 let observer: ResizeObserver | null = null;
 
 const formats = computed(() => formatsFor(props.frame.colorSpace));
@@ -118,8 +120,6 @@ const approx = computed(() => !!live.value?.out && fmt.value !== "p3");
 /** P3's three numbers and a saturated HSL run past 15 characters, which the 148 px card fits only a
  * size smaller. */
 const long = computed(() => value.value.length + (approx.value ? 2 : 0) > 15);
-/** Four tabs leave no room for the position. */
-const xyShown = computed(() => formats.value.length === 3);
 const xy = computed(() => (at.value ? `${at.value.x}, ${at.value.y}` : ""));
 /** At 2x a point is 2 × 2 pixels: the stronger grid lines fall on the points' edges. */
 const gridStyle = computed(() => {
@@ -183,7 +183,7 @@ async function copy(text: string, swatch: string, f: Format | null, then: "close
     if (then === "close") emit("close");
     else emit("say", `${t("toast.colorCopied")} · ${text}`);
   } catch (error) {
-    console.warn("color_copy", error);
+    emit("failed", error);
   } finally {
     busy = false;
   }
@@ -325,7 +325,13 @@ function key(e: KeyboardEvent): boolean {
   return false;
 }
 
-defineExpose({ open, move, press, leave, key });
+/** The picker was left on another display. */
+function stop(): void {
+  active.value = false;
+  shown.value = false;
+}
+
+defineExpose({ open, move, press, leave, key, stop });
 
 onMounted(() => {
   observer = new ResizeObserver(() => {
@@ -359,8 +365,9 @@ const mark = (ok: boolean) => (ok ? "check" : "close");
       </div>
       <div v-if="!blocked" class="pc-row">
         <span v-for="f in formats" :key="f" class="pc-tab" :data-on="f === fmt ? '' : undefined">{{ FORMAT_LABEL[f] }}</span>
-        <span v-if="xyShown" class="pc-xy">{{ xy }}</span>
       </div>
+      <!-- A row of its own: beside the tabs, two numbers of four digits ran out of the card. -->
+      <div v-if="!blocked" class="pc-xy">{{ xy }}</div>
       <template v-if="!compare">
         <div v-if="approx" class="pc-note">
           <GIcon name="warning" :size="12" />
@@ -406,8 +413,8 @@ const mark = (ok: boolean) => (ok ? "check" : "close");
 </template>
 
 <style scoped>
-/* The card grows from today's loupe (overlay.css .o-loupe, .o-lens): 148 × 196 with one colour,
-   148 × 226 with the recent colours, 306 × 216 for a comparison. */
+/* The card grows from today's loupe (overlay.css .o-loupe, .o-lens): 148 × 212 with one colour,
+   148 × 242 with the recent colours, 306 × 216 for a comparison. */
 .pc-card[data-compare] {
   display: grid;
   grid-template-columns: 136px 146px;
@@ -484,9 +491,9 @@ const mark = (ok: boolean) => (ok ? "check" : "close");
   box-shadow: inset 0 -1.5px 0 var(--iris-text);
 }
 .pc-xy {
-  margin-left: auto;
+  height: 16px;
+  padding: 0 4px 0 5px;
   font: var(--type-num-small);
-  letter-spacing: 0;
   color: var(--text-muted);
 }
 .pc-note {
