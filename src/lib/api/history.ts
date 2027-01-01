@@ -210,6 +210,8 @@ export type StepOutcome =
   | { state: "removed" }
   | { state: "missing" }
   | { state: "failed"; reason: string }
+  /** The file is on a drive that is not connected and stays there. */
+  | { state: "away"; drive: string }
   | { state: "skipped" }
   /** The host deletes on its own page, which is open in the browser; the entry keeps its link
    * until the user confirms with `history_forget_link`. */

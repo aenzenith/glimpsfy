@@ -248,6 +248,42 @@ fn the_sweep_removes_only_unpinned_entries_older_than_the_period() {
     }
 }
 
+/// A saved file on a drive that is not connected is not gone: neither a delete that asks for the
+/// Trash nor the sweep may drop the entry, the only thing that still knows the file.
+#[test]
+fn a_file_on_a_drive_that_is_not_connected_keeps_its_entry() {
+    let f = fixture(false);
+    let mut new = screenshot("away", NOW - 100 * DAY);
+    new.saved_path = Some("/Volumes/Glimpsfy test drive that is not connected/away.png".into());
+    let away = f.store.add(new, OwnFile::Bytes { bytes: b"own png", extension: "png" }).unwrap();
+    let mut new = screenshot("deleted by hand", NOW - 100 * DAY);
+    new.saved_path = Some(f.user.join("gone.png"));
+    let gone = f.store.add(new, OwnFile::Bytes { bytes: b"own png", extension: "png" }).unwrap();
+
+    let options = SweepOptions { trash_saved_files: true };
+    let report = f.store.sweep(NOW, Retention::Days30, options).unwrap();
+    assert_eq!(report.removed(), vec![gone.id]);
+    assert_eq!(report.kept(), vec![away.id.clone()]);
+
+    let ask = |trash_saved_file| DeleteOptions { trash_saved_file, delete_hosted_copy: false };
+    let hosts = Hosts { host: Host::Deletes, calls: Mutex::new(Vec::new()) };
+    let ids = [away.id.clone()];
+    assert!(f.store.delete(&ids, &ask(true), &hosts).unwrap().removed().is_empty());
+    assert!(f.store.get(&away.id).is_ok());
+    // Without the Trash the user asked for the entry alone.
+    assert_eq!(f.store.delete(&ids, &ask(false), &hosts).unwrap().removed(), vec![away.id]);
+
+    // A series always takes its folder along, so a drive that never returns must not hold it.
+    let mut new = screenshot("series away", NOW);
+    new.kind = Some(EntryKind::Series);
+    new.saved_path = Some("/Volumes/Glimpsfy test drive that is not connected/series".into());
+    new.series_interval_ms = Some(5000);
+    let series = f.store.add(new, OwnFile::None).unwrap();
+    let report = f.store.delete(std::slice::from_ref(&series.id), &ask(false), &hosts).unwrap();
+    assert_eq!(report.removed(), vec![series.id]);
+    assert!(matches!(report.outcomes[0].saved_file, StepOutcome::Away { .. }));
+}
+
 /// A delete removes the row and the history's own files; the saved file goes to the Trash only
 /// when asked and is never unlinked; a hosted copy whose deletion fails, or waits for the user on
 /// the host's own page, keeps the entry with its link, and the report says per entry what was and

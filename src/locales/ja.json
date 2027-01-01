@@ -1122,6 +1122,8 @@
   "history.toast.freed": "{size}の空きができました。",
   "history.toast.keptOne": "1件のキャプチャを残しました。",
   "history.toast.kept": "{n}件のキャプチャを残しました。",
+  "history.toast.awayLeft": "ドライブ「{drive}」が接続されていないため、ファイルはそこに残りました。",
+  "history.toast.away": "ドライブ「{drive}」が接続されていません。",
   "history.toast.clearedOne": "1件のキャプチャを消去しました。",
   "history.toast.cleared": "{n}件のキャプチャを消去しました。",
   "history.toast.exportedOne": "1件のキャプチャを書き出しました。",

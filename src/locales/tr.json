@@ -1122,6 +1122,8 @@
   "history.toast.freed": "{size} yer açıldı.",
   "history.toast.keptOne": "Bir yakalama korundu.",
   "history.toast.kept": "{n} yakalama korundu.",
+  "history.toast.awayLeft": "“{drive}” diski bağlı olmadığı için dosyalar orada kaldı.",
+  "history.toast.away": "“{drive}” diski bağlı değildir.",
   "history.toast.clearedOne": "1 yakalama temizlendi.",
   "history.toast.cleared": "{n} yakalama temizlendi.",
   "history.toast.exportedOne": "1 yakalama dışa aktarıldı.",

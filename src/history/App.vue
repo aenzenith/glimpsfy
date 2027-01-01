@@ -62,7 +62,7 @@ import {
   transcript_unread,
   type ScreenTextState,
 } from "../lib/api/transcript";
-import { onUploadDone, onUploadFailed, onUploadProgress, upload_cancel, upload_file, upload_providers, type ConsentInfo } from "../lib/api/upload";
+import { onUploadDone, onUploadFailed, onUploadProgress, upload_cancel, upload_file, upload_providers, type ConsentInfo, type UploadDone, type UploadFailed } from "../lib/api/upload";
 import { app_copy_text, app_open_url, pin_open, popover_drag_out, window_open, window_open_settings } from "../lib/api/windows";
 import { SETTINGS_CHANGED } from "../lib/events";
 import { language, t, tp } from "../lib/i18n";
@@ -551,6 +551,20 @@ function setUpload(id: EntryId, state: UploadState | null): void {
   else next.delete(id);
   uploads.value = next;
 }
+/** The uploads `upload_file` has not answered yet, which have no id to cancel by. */
+const starting = new Map<EntryId, { cancelled: boolean }>();
+/** How many answers are still due: a cancelled upload and its restart can wait for one each. */
+let unanswered = 0;
+/** What to do for the ends that came before their upload's answer, by the upload's id. */
+const early = new Map<string, () => void>();
+
+/** Cancels an upload. One that ended meanwhile reports its end itself, so that is no failure. */
+function stopUpload(uploadId: string): void {
+  upload_cancel(uploadId).catch((e) => {
+    if (!(e instanceof ApiError && e.code === "not_found")) failed(e, t("history.upload.cancel"));
+  });
+}
+
 /** Starts an upload; the upload area answers at once, reports progress, and ends it with
  * `upload://done` (whose `entryId` makes the core record the link on the entry) or
  * `upload://failed`. Without a provider the upload area uses the one Settings › Upload names. */
@@ -559,19 +573,29 @@ async function uploadOne(id: EntryId, provider: string | null): Promise<void> {
   const path = entry ? mediaPath(entry) : null;
   if (!entry || !path) return toast(t("history.toast.missing"), undefined, "warn");
   setUpload(id, { state: "uploading", uploadId: null, sent: 0, total: entry.fileBytes ?? 0, host: provider ?? "" });
+  const start = { cancelled: false };
+  starting.set(id, start);
+  unanswered++;
   try {
     const started = await upload_file(path, provider, id);
-    const now = uploads.value.get(id);
-    if (now?.state === "uploading" && !now.uploadId) {
-      setUpload(id, { state: "uploading", uploadId: started.uploadId, sent: now.sent, total: started.totalBytes, host: hostName(started.provider) });
+    if (start.cancelled) {
+      if (!early.has(started.uploadId)) stopUpload(started.uploadId);
+      return;
     }
+    setUpload(id, { state: "uploading", uploadId: started.uploadId, sent: 0, total: started.totalBytes, host: hostName(started.provider) });
+    early.get(started.uploadId)?.();
   } catch (error) {
+    // It was cancelled before it could fail.
+    if (start.cancelled) return;
     if (error instanceof ApiError && (error.code === "cancelled" || error.code === "not_implemented")) {
       setUpload(id, null);
       failed(error, t("history.action.upload"));
     } else {
       setUpload(id, { state: "failed", reason: reasonText(codeOf(error)) });
     }
+  } finally {
+    if (!--unanswered) early.clear();
+    if (starting.get(id) === start) starting.delete(id);
   }
 }
 
@@ -715,8 +739,12 @@ const act: Actions = {
   },
   cancelUpload(id) {
     const u = uploads.value.get(id);
-    if (u?.state === "uploading" && u.uploadId) upload_cancel(u.uploadId).catch((e) => failed(e, t("history.upload.cancel")));
-    else setUpload(id, null);
+    if (u?.state === "uploading" && u.uploadId) stopUpload(u.uploadId);
+    else {
+      const start = starting.get(id);
+      if (start) start.cancelled = true;
+      setUpload(id, null);
+    }
   },
   menu(id, at) {
     if (!selection.value.ids.includes(id)) pick(id, "one");
@@ -725,7 +753,8 @@ const act: Actions = {
   },
   dragOut(id) {
     // A capture leaves as a file only where the platform starts that drag (`dragOut`).
-    if (!can("dragOut") || entryOf(id)?.kind === "series") return;
+    const entry = entryOf(id);
+    if (!can("dragOut") || !entry || entry.kind === "series" || entry.kind === "textCopy" || !mediaPath(entry)) return;
     popover_drag_out(id).catch((e) => failed(e, t("history.action.drag")));
   },
   wantPreview(id) {
@@ -1037,7 +1066,8 @@ async function confirmDelete(options: DeleteOptions): Promise<void> {
       const title = removed.length === 1 ? t("history.toast.deletedOne") : t("history.toast.deleted", { n: removed.length });
       const trashed = removed.filter((o) => o.savedFile.state === "removed").length;
       const hosted = removed.filter((o) => o.hostedCopy.state === "removed").length;
-      const body = [trashed ? tp("history.toast.trashed", { n: trashed }) : "", hosted ? t("history.toast.hostedDeleted", { n: hosted }) : "", report.freedBytes ? t("history.toast.freed", { size: formatBytes(report.freedBytes, language.value) }) : ""]
+      const away = removed.map((o) => (o.savedFile.state === "away" ? o.savedFile.drive : "")).find(Boolean);
+      const body = [trashed ? tp("history.toast.trashed", { n: trashed }) : "", away ? t("history.toast.awayLeft", { drive: away }) : "", hosted ? t("history.toast.hostedDeleted", { n: hosted }) : "", report.freedBytes ? t("history.toast.freed", { size: formatBytes(report.freedBytes, language.value) }) : ""]
         .filter(Boolean)
         .join(" ");
       toast(title, body || undefined);
@@ -1045,7 +1075,7 @@ async function confirmDelete(options: DeleteOptions): Promise<void> {
     const onPage = kept.filter((o) => o.hostedCopy.state === "pageOpened");
     const refused = kept.filter((o) => o.hostedCopy.state !== "pageOpened");
     if (refused.length) {
-      const reason = refused.map((o) => (o.hostedCopy.state === "failed" ? o.hostedCopy.reason : o.savedFile.state === "failed" ? o.savedFile.reason : "")).find(Boolean) ?? "";
+      const reason = refused.map((o) => (o.hostedCopy.state === "failed" ? o.hostedCopy.reason : o.savedFile.state === "failed" ? o.savedFile.reason : o.savedFile.state === "away" ? t("history.toast.away", { drive: o.savedFile.drive }) : "")).find(Boolean) ?? "";
       toast(refused.length === 1 ? t("history.toast.keptOne") : t("history.toast.kept", { n: refused.length }), reason, "warn");
     }
     if (onPage.length) {
@@ -1272,14 +1302,30 @@ function focusIn(event: FocusEvent): void {
   }
 }
 
-/** The entry an upload belongs to: the one that started it, or the only one still waiting for its
- * id when the first progress arrives before `upload_file` answered. */
+/** The entry whose card shows this upload. */
 function uploadEntry(uploadId: string): EntryId | null {
-  const all = [...uploads.value].filter(([, u]) => u.state === "uploading");
-  const known = all.find(([, u]) => u.state === "uploading" && u.uploadId === uploadId);
-  if (known) return known[0];
-  const waiting = all.filter(([, u]) => u.state === "uploading" && !u.uploadId);
-  return waiting.length === 1 ? waiting[0][0] : null;
+  return [...uploads.value].find(([, u]) => u.state === "uploading" && u.uploadId === uploadId)?.[0] ?? null;
+}
+
+function onDone(done: UploadDone): void {
+  const id = uploadEntry(done.result.uploadId);
+  if (!id) {
+    if (unanswered) early.set(done.result.uploadId, () => onDone(done));
+    return;
+  }
+  setUpload(id, null);
+  toast(done.copied ? t("history.toast.uploadedCopied") : t("history.toast.uploaded"), done.result.url, "ok", true);
+}
+
+function onFailedUpload(f: UploadFailed): void {
+  const id = uploadEntry(f.uploadId);
+  if (!id) {
+    if (unanswered) early.set(f.uploadId, () => onFailedUpload(f));
+    return;
+  }
+  if (f.kind === "cancelled") setUpload(id, null);
+  // The host's own reason fits the card's one line; every other failure has a sentence.
+  else setUpload(id, { state: "failed", reason: f.kind === "provider" ? f.error.message : failureText(f, hostName(f.provider)) });
 }
 
 // ------------------------------------------------------------------------------- lifecycle
@@ -1336,23 +1382,8 @@ onMounted(async () => {
         if (id) setUpload(id, { state: "uploading", uploadId: p.uploadId, sent: p.sentBytes, total: p.totalBytes, host: hostName(p.provider) });
       }),
     ),
-    listen(
-      onUploadDone((done) => {
-        const id = done.entryId ?? uploadEntry(done.result.uploadId);
-        if (!id || !uploads.value.has(id)) return;
-        setUpload(id, null);
-        toast(done.copied ? t("history.toast.uploadedCopied") : t("history.toast.uploaded"), done.result.url, "ok", true);
-      }),
-    ),
-    listen(
-      onUploadFailed((f) => {
-        const id = uploadEntry(f.uploadId);
-        if (!id) return;
-        if (f.kind === "cancelled") setUpload(id, null);
-        // The host's own reason fits the card's one line; every other failure has a sentence.
-        else setUpload(id, { state: "failed", reason: f.kind === "provider" ? f.error.message : failureText(f, hostName(f.provider)) });
-      }),
-    ),
+    listen(onUploadDone(onDone)),
+    listen(onUploadFailed(onFailedUpload)),
   ]);
   settings_get()
     .then((s) => (settings.value = s))

@@ -1122,6 +1122,8 @@
   "history.toast.freed": "{size} wurden freigegeben.",
   "history.toast.keptOne": "Eine Aufnahme wurde behalten.",
   "history.toast.kept": "{n} Aufnahmen wurden behalten.",
+  "history.toast.awayLeft": "Die Dateien auf dem Laufwerk „{drive}“ sind dort geblieben, weil es nicht verbunden ist.",
+  "history.toast.away": "Das Laufwerk „{drive}“ ist nicht verbunden.",
   "history.toast.clearedOne": "1 Aufnahme wurde entfernt.",
   "history.toast.cleared": "{n} Aufnahmen wurden entfernt.",
   "history.toast.exportedOne": "1 Aufnahme wurde exportiert.",

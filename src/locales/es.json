@@ -1122,6 +1122,8 @@
   "history.toast.freed": "Se liberaron {size}.",
   "history.toast.keptOne": "Se conservó una captura.",
   "history.toast.kept": "Se conservaron {n} capturas.",
+  "history.toast.awayLeft": "Los archivos de la unidad «{drive}» se quedaron allí porque no está conectada.",
+  "history.toast.away": "La unidad «{drive}» no está conectada.",
   "history.toast.clearedOne": "Se borró 1 captura.",
   "history.toast.cleared": "Se borraron {n} capturas.",
   "history.toast.exportedOne": "Se exportó 1 captura.",

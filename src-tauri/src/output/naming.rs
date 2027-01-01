@@ -324,23 +324,10 @@ pub fn check_folder(folder: &Path) -> Result<(), FolderProblem> {
     if !folder.is_absolute() {
         return Err(FolderProblem::NotAbsolute);
     }
-    if let Some(volume) = unmounted_volume(folder) {
+    if let Some(volume) = glimpsfy_history::unmounted_volume(folder) {
         return Err(FolderProblem::Unmounted(volume));
     }
     Ok(())
-}
-
-/// The volume's name when `folder` lies under `/Volumes/<name>` and that mount point is gone.
-fn unmounted_volume(folder: &Path) -> Option<String> {
-    let mut parts = folder.components();
-    let _root = parts.next()?;
-    let volumes = parts.next()?;
-    if volumes.as_os_str() != "Volumes" {
-        return None;
-    }
-    let name = parts.next()?.as_os_str().to_string_lossy().into_owned();
-    let mount = Path::new("/Volumes").join(&name);
-    (!mount.exists()).then_some(name)
 }
 
 /// Whether another folder should be tried after a write error: always, unless the file's own name

@@ -1122,6 +1122,8 @@
   "history.toast.freed": "{size} was freed.",
   "history.toast.keptOne": "One capture was kept.",
   "history.toast.kept": "{n} captures were kept.",
+  "history.toast.awayLeft": "The files on the drive “{drive}” stayed there because it is not connected.",
+  "history.toast.away": "The drive “{drive}” is not connected.",
   "history.toast.clearedOne": "Cleared 1 capture.",
   "history.toast.cleared": "Cleared {n} captures.",
   "history.toast.exportedOne": "Exported 1 capture.",

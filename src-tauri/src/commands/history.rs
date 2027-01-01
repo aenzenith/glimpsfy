@@ -479,8 +479,19 @@ pub fn record_capture(app: &AppHandle, handoff: CaptureHandoff) -> CommandResult
     }
     let store = store(app)?;
     let kind = handoff.kind.unwrap_or(EntryKind::Screenshot);
-    let name = entry_name(&handoff, kind);
+    // Taken before any return, or the edit would keep its frame in memory.
     let edit = handoff.capture_id.filter(|id| *id != 0).and_then(|id| crate::retake::take_edit(CaptureId(id)));
+    // The inbox file of a copy could not be written: an entry without an image opens, copies and
+    // exports nothing.
+    if kind == EntryKind::Screenshot
+        && handoff.saved_path.is_none()
+        && handoff.image_path.is_none()
+        && handoff.png.is_none()
+    {
+        trace::log("[glimpsfy] history: a capture came without an image and was not recorded");
+        return Ok(None);
+    }
+    let name = entry_name(&handoff, kind);
     let (drawing, edited_from) = edit.map_or((None, None), |edit| (edit.drawing, edit.taken_from));
     // Without its drawings the capture is still recorded, as its flattened image.
     let annotations = drawing.and_then(|(document, base)| {
@@ -847,6 +858,13 @@ fn record_editor_output(app: &AppHandle, ticket: EditorTicket, handoff: CaptureH
             }
             return Ok(());
         }
+    }
+
+    // The inbox file of a copy could not be written: a new entry would have no image, and an old
+    // one would pair its earlier image with drawings that image does not show.
+    if handoff.saved_path.is_none() && handoff.image_path.is_none() {
+        trace::log("[glimpsfy] history: an output of the editor came without an image and was not recorded");
+        return Ok(());
     }
 
     // The document goes into the edit the entry already has, or into a new one with its image

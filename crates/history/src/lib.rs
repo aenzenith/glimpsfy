@@ -54,7 +54,7 @@ pub use paths::HistoryPaths;
 pub use rebuild::Rebuilt;
 pub use schema::SCHEMA_VERSION;
 pub use store::{HistoryStore, Media, OwnFile, ReconcileReport, Revision, TextJob};
-pub use trash::{SystemTrash, Trash};
+pub use trash::{unmounted_volume, SystemTrash, Trash};
 
 pub type Result<T, E = HistoryError> = std::result::Result<T, E>;
 
@@ -626,6 +626,10 @@ pub enum StepOutcome {
     /// The step was asked for and failed; the part is still there.
     Failed {
         reason: String,
+    },
+    /// The file lies on a drive that is not connected, so it could not be moved and stays there.
+    Away {
+        drive: String,
     },
     /// The step was not tried, because an earlier step of the same entry failed.
     Skipped,

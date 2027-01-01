@@ -13,7 +13,7 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use crate::fold::{fold_words, Query};
 use crate::paths::HistoryPaths;
 use crate::thumbnail::{Thumbnail, ThumbnailFormat};
-use crate::trash::Trash;
+use crate::trash::{missing_drive, Trash};
 use crate::{
     schema, search, AppCount, DeleteOptions, DeleteOutcome, DeleteReport, Entry, EntryDisplay, EntryId, EntryKind,
     EntrySource, Facets, HistoryError, HistoryItem, HistoryPage, HistoryQuery, HistoryUsage, HostDeletion,
@@ -1073,6 +1073,10 @@ impl HistoryStore {
     /// was asked for fails, the entry stays in the history with everything it still has (its link
     /// included), and the report says what was and was not removed. Ids that no longer exist are
     /// skipped, so a repeated delete is harmless.
+    ///
+    /// A saved file on a drive that is not connected keeps its entry too, since the user can still
+    /// delete the entry alone. A series offers no such choice, so its entry goes and the report
+    /// says that the folder stayed ([`StepOutcome::Away`]).
     pub fn delete(&self, ids: &[EntryId], options: &DeleteOptions, hosted: &dyn HostedCopies) -> Result<DeleteReport> {
         let mut seen = HashSet::new();
         let mut doomed = Vec::new();
@@ -1114,7 +1118,12 @@ impl HistoryStore {
             if trash_saved {
                 if let Some(saved) = &entry.saved_path {
                     outcome.saved_file = self.trash_file(saved);
-                    if matches!(outcome.saved_file, StepOutcome::Failed { .. }) {
+                    let stays = match outcome.saved_file {
+                        StepOutcome::Failed { .. } => true,
+                        StepOutcome::Away { .. } => entry.kind != EntryKind::Series,
+                        _ => false,
+                    };
+                    if stays {
                         outcome.own_files = StepOutcome::Skipped;
                         if outcome.hosted_copy == StepOutcome::Removed {
                             // The hosted copy is gone, so the entry kept for a retry loses its link.
@@ -1180,7 +1189,7 @@ impl HistoryStore {
             if options.trash_saved_files {
                 if let Some(saved) = entry.saved_path.as_deref().filter(|p| !self.paths.contains(p)) {
                     outcome.saved_file = self.trash_file(saved);
-                    if matches!(outcome.saved_file, StepOutcome::Failed { .. }) {
+                    if matches!(outcome.saved_file, StepOutcome::Failed { .. } | StepOutcome::Away { .. }) {
                         outcome.own_files = StepOutcome::Skipped;
                         kept.push(outcome);
                         continue;
@@ -1205,8 +1214,15 @@ impl HistoryStore {
     }
 
     fn trash_file(&self, path: &Path) -> StepOutcome {
-        if !path.exists() {
-            return StepOutcome::Missing;
+        // A file on a drive that is not connected is still there, and only the entry knows it.
+        if let Some(drive) = missing_drive(path) {
+            return StepOutcome::Away { drive };
+        }
+        match path.try_exists() {
+            Ok(true) => {}
+            Ok(false) => return StepOutcome::Missing,
+            // A folder that cannot be read does not say that the file is gone.
+            Err(error) => return StepOutcome::Failed { reason: error.to_string() },
         }
         match self.trash.trash(path) {
             Ok(()) => StepOutcome::Removed,

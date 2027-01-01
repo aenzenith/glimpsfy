@@ -1122,6 +1122,8 @@
   "history.toast.freed": "已释放 {size}。",
   "history.toast.keptOne": "已保留 1 项截取。",
   "history.toast.kept": "已保留 {n} 项截取。",
+  "history.toast.awayLeft": "由于驱动器“{drive}”未连接，文件仍保留在其中。",
+  "history.toast.away": "驱动器“{drive}”未连接。",
   "history.toast.clearedOne": "已清除 1 项截取。",
   "history.toast.cleared": "已清除 {n} 项截取。",
   "history.toast.exportedOne": "已导出 1 项截取。",

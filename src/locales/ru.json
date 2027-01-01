@@ -1122,6 +1122,8 @@
   "history.toast.freed": "Освобождено: {size}.",
   "history.toast.keptOne": "Один снимок сохранён.",
   "history.toast.kept": "Сохранено снимков: {n}.",
+  "history.toast.awayLeft": "Файлы остались на диске «{drive}», потому что он не подключён.",
+  "history.toast.away": "Диск «{drive}» не подключён.",
   "history.toast.clearedOne": "Очищен 1 снимок.",
   "history.toast.cleared": "Очищено снимков: {n}.",
   "history.toast.exportedOne": "Экспортирован 1 снимок.",

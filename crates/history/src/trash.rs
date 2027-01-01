@@ -9,6 +9,43 @@ pub trait Trash: Send + Sync {
     fn trash(&self, path: &Path) -> io::Result<()>;
 }
 
+/// The volume's name when `path` lies under `/Volumes/<name>` and that mount point is gone.
+pub fn unmounted_volume(path: &Path) -> Option<String> {
+    let mut parts = path.components();
+    let _root = parts.next()?;
+    let volumes = parts.next()?;
+    if volumes.as_os_str() != "Volumes" {
+        return None;
+    }
+    let name = parts.next()?.as_os_str().to_string_lossy().into_owned();
+    let mount = Path::new("/Volumes").join(&name);
+    (!mount.exists()).then_some(name)
+}
+
+/// The drive `path` lies on, when it is not connected: a volume of macOS, a drive letter or a
+/// network share of Windows, or a drive the Linux desktop mounted for the user, whose folder goes
+/// with the drive. A Linux mount made by hand elsewhere cannot be told from a deleted folder.
+pub(crate) fn missing_drive(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
+        let name = prefix.as_os_str().to_string_lossy().into_owned();
+        return (!Path::new(&format!("{name}\\")).exists()).then_some(name);
+    }
+    #[cfg(target_os = "linux")]
+    for root in ["/run/media", "/media"] {
+        // `<root>/<user>/<label>`, as udisks mounts a drive.
+        let Ok(rest) = path.strip_prefix(root) else { continue };
+        let parts: Vec<_> = rest.components().collect();
+        // A file straight under the user's folder is on no drive.
+        if parts.len() > 2 {
+            let label = parts[1].as_os_str();
+            let mount = Path::new(root).join(parts[0]).join(label);
+            return (!mount.exists()).then(|| label.to_string_lossy().into_owned());
+        }
+    }
+    unmounted_volume(path)
+}
+
 /// The system's Trash: `NSFileManager trashItemAtURL:` on macOS, which needs no permission to
 /// automate the Finder, the Recycle Bin on Windows, and the freedesktop.org Trash of the file's
 /// own mount on Linux. A file that cannot be trashed stays where it is and the reason comes back:

@@ -1150,6 +1150,8 @@ fn write_inbox(dir: &Path, origin: &Origin, index: usize, png: &[u8]) -> Option<
         Ok(()) => Some(path),
         Err(error) => {
             trace::log(format!("[glimpsfy] history inbox {}: {error}", path.display()));
+            // A full disk leaves the part that still fit.
+            let _ = fs::remove_file(&path);
             None
         }
     }
