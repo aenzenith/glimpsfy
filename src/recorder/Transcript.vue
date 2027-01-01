@@ -109,6 +109,9 @@ type Meta = { language: string; auto: boolean; probability: number | null };
 /** The languages written without spaces between words, as `engine::unspaced` in the speech crate
  * names them: their words join without a space. */
 const UNSPACED = new Set(["ja", "zh", "yue", "th", "lo", "my", "km", "bo"]);
+const unspaced = computed(() => UNSPACED.has(meta.value?.language ?? ""));
+/** Between two words of the transcript's language. */
+const gap = computed(() => (unspaced.value ? "" : " "));
 type Selection = { from: number; to: number };
 
 const root = ref<HTMLElement | null>(null);
@@ -361,7 +364,7 @@ function silenceLabel(k: number): string {
 }
 
 function markLabel(it: { from: number; to: number }): string {
-  return t("record.transcript.cutMark", { text: words.value.slice(it.from, it.to + 1).map((w) => shown(w).trim()).join(" ") });
+  return t("record.transcript.cutMark", { text: words.value.slice(it.from, it.to + 1).map((w) => shown(w).trim()).join(gap.value) });
 }
 
 // ----------------------------------------------------------------------------- clean-ups
@@ -929,8 +932,7 @@ function startFix(from: number, to: number): boolean {
   const list = words.value;
   if (!editable.value || from < 0 || to >= list.length || from > to) return false;
   closeMenu();
-  const spaced = !UNSPACED.has(meta.value?.language ?? "");
-  const draft = list.slice(from, to + 1).map((w) => shown(w).trim()).filter(Boolean).join(spaced ? " " : "");
+  const draft = list.slice(from, to + 1).map((w) => shown(w).trim()).filter(Boolean).join(gap.value);
   fixing.value = { from, to, draft, before: draft };
   selection.value = null;
   void nextTick(() => {
@@ -1037,7 +1039,7 @@ function copySelection(target?: EventTarget | null): boolean {
     .filter((_, k) => !cut[s.from + k])
     .map((w) => shown(w).trim())
     .filter(Boolean)
-    .join(" ");
+    .join(gap.value);
   navigator.clipboard?.writeText(text).catch((error) => console.warn("The text could not be copied.", error));
   return true;
 }
@@ -1061,6 +1063,27 @@ const normalized = computed(() => {
   return words.value.map((w) => bare(shown(w), locale));
 });
 
+/** The matches in a language without spaces, where a "word" is a piece of the model's and what the
+ * user searches for spans several: the query is looked for in the joined text. */
+function joinedMatches(norm: readonly string[], query: string): Selection[] {
+  const pieces = norm.map((w) => w.replace(/\s+/g, ""));
+  const text = pieces.join("");
+  const out: Selection[] = [];
+  let word = 0;
+  let start = 0;
+  const wordAt = (at: number) => {
+    while (start + pieces[word]!.length <= at) start += pieces[word++]!.length;
+    return word;
+  };
+  for (let at = text.indexOf(query); at >= 0 && out.length < 5000; at = text.indexOf(query, at + query.length)) {
+    const from = wordAt(at);
+    const to = wordAt(at + query.length - 1);
+    const last = out[out.length - 1];
+    if (last?.from !== from || last.to !== to) out.push({ from, to });
+  }
+  return out;
+}
+
 /** The runs of words that read as the query: one word holds it, or several words in a row start
  * with its end and end with its start. */
 const matches = computed(() => {
@@ -1073,6 +1096,7 @@ const matches = computed(() => {
   const n = tokens.length;
   if (!n) return [];
   const norm = normalized.value;
+  if (unspaced.value) return joinedMatches(norm, tokens.join(""));
   const out: Selection[] = [];
   for (let i = 0; i + n <= norm.length && out.length < 5000; i++) {
     if (n === 1) {
@@ -1097,9 +1121,13 @@ const hits = computed(() => {
   const starts = breaks.value;
   matches.value.forEach((m, k) => {
     const on = k === currentMatch.value;
-    for (let i = m.from; i <= m.to; i++) flags[i] = on ? 2 : 1;
-    const p = paragraphStart(starts, m.from);
-    sig.set(p, `${sig.get(p) ?? ""}${m.from}-${m.to}${on ? "*" : ""};`);
+    // Two matches can share a word, which then belongs to the current one.
+    for (let i = m.from; i <= m.to; i++) if (on || flags[i] !== 2) flags[i] = on ? 2 : 1;
+    // A match can run on into the next paragraph, which has to render again as well.
+    const last = paragraphStart(starts, m.to);
+    for (const p of new Set([paragraphStart(starts, m.from), last])) {
+      sig.set(p, `${sig.get(p) ?? ""}${m.from}-${m.to}${on ? "*" : ""};`);
+    }
   });
   return { flags, sig };
 });

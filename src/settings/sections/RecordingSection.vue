@@ -34,6 +34,7 @@ import {
 import { language, t, tp } from "../../lib/i18n";
 import { can } from "../../lib/platform";
 import type { Corner, KeysPosition, RecordingResolution, RingColor, Settings, Size2, Size3, VideoCodec, WebcamShape } from "../../lib/settings";
+import { GIF_WIDTHS } from "../../recorder/estimate";
 import { update } from "../store";
 import { describeError, formatBytes, isNotImplemented, uid } from "../text";
 import FolderRow from "./FolderRow.vue";
@@ -142,7 +143,7 @@ const corners = computed(() => [
 ]);
 const gifFpsOptions = computed(() => [10, 15, 20].map((n) => ({ value: n, label: t("settings.common.fps", { n }) })));
 const gifWidths = computed(() => {
-  const widths = [480, 640, 800, 1024];
+  const widths: number[] = [...GIF_WIDTHS];
   const saved = r.value.gifWidth;
   if (saved !== null && !widths.includes(saved)) widths.push(saved);
   // 0 stands for the original width, which the settings keep as `null`.

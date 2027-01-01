@@ -69,7 +69,9 @@ export function initialChoice(info: RecordingInfo, settings: Settings | null): E
   const r = settings?.recording;
   const widths = gifWidths(info);
   // `null` in the settings keeps the original width, which the panel writes as 0.
-  const wanted = r ? (r.gifWidth ?? 0) : 640;
+  const saved = r ? (r.gifWidth ?? 0) : 640;
+  // A recording no wider than the saved width keeps its own.
+  const wanted = r && saved >= info.result.size.width ? 0 : saved;
   return {
     format: info.startFormat,
     resolution: "native",

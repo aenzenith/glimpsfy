@@ -26,8 +26,9 @@ export const GIF_BYTES_PER_PIXEL_FRAME = 0.045;
 /** Above this a GIF earns the warning that chat apps may refuse it. */
 export const GIF_WARN_BYTES = 10_000_000;
 
-/** The GIF widths the panel offers; only those narrower than the recording are listed. */
-export const GIF_WIDTHS = [480, 640, 800, 1080] as const;
+/** The GIF widths the panel and Settings › Recording offer; the panel lists only those narrower
+ * than the recording. */
+export const GIF_WIDTHS = [480, 640, 800, 1024] as const;
 
 export type EstimateInput = {
   format: ExportFormat;
