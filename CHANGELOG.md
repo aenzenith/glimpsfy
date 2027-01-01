@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.11.3](https://github.com/aenzenith/glimpsfy/compare/v0.11.2...v0.11.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **capture:** moved windows, a sleeping computer and a stopped scroll were not noticed ([049951b](https://github.com/aenzenith/glimpsfy/commit/049951be6230b5f647887bc2e6cd13c02292f538))
+* **editor:** a crop lost its ratio at the image's edge, and a voice note stopped a save ([d43aa45](https://github.com/aenzenith/glimpsfy/commit/d43aa450102d5aac2e4a29153454da6a85c86553))
+* **history:** captures on a disconnected drive lost their entries, and a cancelled upload went on ([033c23f](https://github.com/aenzenith/glimpsfy/commit/033c23f53055c79d324fdcaf3d35498608d9c2c7))
+* **recorder:** the saved GIF width was ignored, and search missed Japanese and Chinese words ([21cf195](https://github.com/aenzenith/glimpsfy/commit/21cf1954630c5e64e9c2e0ae5a2dec6ab615c498))
+* **upload:** copies made for an upload and the agents' old log entries stayed on disk ([9b1d3d5](https://github.com/aenzenith/glimpsfy/commit/9b1d3d507c4e32e436377e0085c3d93f274964cd))
+
 ## [0.11.2](https://github.com/aenzenith/glimpsfy/compare/v0.11.1...v0.11.2) (2026-12-28)
 
 
