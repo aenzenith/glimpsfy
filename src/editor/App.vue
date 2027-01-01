@@ -514,7 +514,10 @@ async function createPreset(name: string): Promise<void> {
 // V held down listens and its release writes a numbered note where the pointer was
 // (`useVoiceNotes.ts`); the pill and the cards stand where the page's messages do.
 
-const voice = useVoiceNotes({ engine, say, ready: () => source.value !== null && !cropMode.value });
+const voice = useVoiceNotes({ engine, say, ready: () => source.value !== null && !cropMode.value, makeReady: () => {
+  // The output takes the crop as it stands, and Esc after it must not take the note back.
+  if (cropMode.value && !engine.busy()) engine.applyCrop();
+} });
 const voiceEl = ref<InstanceType<typeof VoiceNote> | null>(null);
 /** The pointer's last place over the exported part of the image. */
 let lastInside: { x: number; y: number } | null = null;

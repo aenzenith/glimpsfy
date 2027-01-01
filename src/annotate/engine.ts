@@ -13,6 +13,7 @@
 import { ref } from "vue";
 
 import { keyLetter } from "../lib/key-letter";
+import { ratioBox, ratioResize } from "../lib/sizes";
 import type { AnnotationDocument, AnnotationObject, BeautifyStyle, Color, MagnifyFactor, Point, Rect } from "../lib/annotate";
 import { textSize } from "./draw";
 import { boxTo, clamp, contains, frameOf, handlesOf, hits, moved, rectFrom, resized, snapAngle, type Handle } from "./geometry";
@@ -47,6 +48,9 @@ type Objects = readonly AnnotationObject[];
 type Kind = AnnotationObject["kind"];
 
 export const CROP_ID = "crop";
+
+/** The crop is measured in image pixels, so `lib/sizes` counts one pixel per point here. */
+const ONE: Point = { x: 1, y: 1 };
 
 /** The object kind a tool draws. */
 export const KIND_OF: Record<ToolId, Kind> = {
@@ -1178,7 +1182,15 @@ export class AnnotationEngine {
         this.set(this.replace(g.id, { ...ring, ...sizeRing(ring.source, ring.radius, this.doc.image.width, this.doc.image.height, this.scale) }));
         return;
       }
-      const ratio = object.kind === "crop" ? this.ratio() : mods.shift && object.kind !== "pen" && object.kind !== "highlighter" ? 1 : null;
+      const cropRatio = object.kind === "crop" ? this.ratio() : null;
+      if (cropRatio && g.origin.kind === "crop") {
+        const r = g.origin.rect;
+        const handle = g.handle.split(",").map(Number) as [number, number];
+        const box = ratioResize({ x: r.x, y: r.y, w: r.width, h: r.height }, handle, this.clampToImage(p), cropRatio, this.imageArea(), ONE);
+        this.set(this.replace(g.id, { ...g.origin, rect: { x: box.x, y: box.y, width: box.w, height: box.h } }));
+        return;
+      }
+      const ratio = object.kind === "crop" ? null : mods.shift && object.kind !== "pen" && object.kind !== "highlighter" ? 1 : null;
       let to = object.kind === "crop" ? this.clampToImage(p) : p;
       if ((object.kind === "arrow" || object.kind === "line") && mods.shift && g.origin.kind === object.kind) {
         to = snapAngle(g.handle === "from" ? g.origin.to : g.origin.from, p);
@@ -1238,7 +1250,7 @@ export class AnnotationEngine {
         break;
       }
       case "crop":
-        next = { ...object, rect: boxTo(g.start, at, this.ratio()) };
+        next = { ...object, rect: this.cropTo(g.start, at) };
         break;
       case "rectangle":
       case "ellipse":
@@ -1294,7 +1306,12 @@ export class AnnotationEngine {
     if (object && object.kind === "crop" && g.kind !== "draw") {
       const rect = this.roundRect(object.rect);
       const was = (g.kind === "group" ? null : g.origin) as Extract<AnnotationObject, { kind: "crop" }> | null;
-      // A click on the crop or its handle leaves it as it was, which is no edit and no undo step.
+      // A click on the crop or its handle leaves it as it was, which is no edit and no undo step. A
+      // handle let go on the opposite side leaves no crop at all, which nothing could export.
+      if (!rect.width || !rect.height) {
+        this.set(before);
+        return;
+      }
       if (was && was.rect.x === rect.x && was.rect.y === rect.y && was.rect.width === rect.width && was.rect.height === rect.height) {
         this.set(before);
         return;
@@ -1305,6 +1322,20 @@ export class AnnotationEngine {
       this.history.push(this.step(before));
       this.bump();
     }
+  }
+
+  /** The image as the area a crop at a ratio has to stay in. */
+  private imageArea(): { w: number; h: number } {
+    return { w: this.doc.image.width, h: this.doc.image.height };
+  }
+
+  /** The crop drawn from `start` to `p`: at a chosen ratio it is as large as the image allows on
+   * that side, so its edges never cut the ratio away. */
+  private cropTo(start: Point, p: Point): Rect {
+    const ratio = this.ratio();
+    if (!ratio) return rectFrom(start, p);
+    const box = ratioBox(start, p, ratio, this.imageArea(), ONE);
+    return { x: box.x, y: box.y, width: box.w, height: box.h };
   }
 
   /** A crop in whole pixels inside the image. */

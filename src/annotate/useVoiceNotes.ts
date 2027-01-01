@@ -59,6 +59,8 @@ export type VoiceHost = {
   /** Whether a note may enter the drawing now; the engine's own gestures and texts are looked at
    * here. It is read in a watcher, so it may read refs. */
   ready?: () => boolean;
+  /** Leaves what keeps a note out (the editor's crop mode), since an output waits for the notes. */
+  makeReady?: () => void;
   /** Tells the user something in the page's own message. */
   say: (text: string) => void;
 };
@@ -66,7 +68,7 @@ export type VoiceHost = {
 // Ids differ between two loads of a page, so a late answer to the last one is not taken for ours.
 let lastId = Date.now();
 
-export function useVoiceNotes({ engine, ready = () => true, say }: VoiceHost) {
+export function useVoiceNotes({ engine, ready = () => true, makeReady, say }: VoiceHost) {
   /** Settings › Recording › Voice notes with V. */
   const enabled = ref(false);
   const pressed = shallowRef<Press | null>(null);
@@ -276,7 +278,10 @@ export function useVoiceNotes({ engine, ready = () => true, say }: VoiceHost) {
       say(t("voice.failed"));
       return false;
     }
+    // A drag still held down would keep the note waiting; it ends where it is.
+    if (pending.value.length && engine.busy()) engine.pointerUp();
     engine.finishText();
+    if (pending.value.length && !ready()) makeReady?.();
     flush();
     return lost === before && !pending.value.length;
   }

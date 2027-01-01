@@ -98,18 +98,21 @@ export function ratioResize(origin: Box, [fx, fy]: [number, number], p: Point, r
   if (fx === 0.5) {
     // The top or the bottom edge: the height follows the pointer, the width follows the height.
     const edge = fy === 0 ? origin.y + origin.h : origin.y;
-    let h = Math.min(Math.abs(p.y - edge), fy === 0 ? edge : view.h - edge);
+    // A handle pulled past the opposite edge turns the box over, as a corner does.
+    const up = p.y < edge || (p.y === edge && fy === 0);
+    let h = Math.min(Math.abs(p.y - edge), up ? edge : view.h - edge);
     let w = h * rp;
     if (w > view.w) [w, h] = [view.w, view.w / rp];
     const x = clamp(origin.x + origin.w / 2 - w / 2, 0, view.w - w);
-    return { x, y: fy === 0 ? edge - h : edge, w, h };
+    return { x, y: up ? edge - h : edge, w, h };
   }
   const edge = fx === 0 ? origin.x + origin.w : origin.x;
-  let w = Math.min(Math.abs(p.x - edge), fx === 0 ? edge : view.w - edge);
+  const left = p.x < edge || (p.x === edge && fx === 0);
+  let w = Math.min(Math.abs(p.x - edge), left ? edge : view.w - edge);
   let h = w / rp;
   if (h > view.h) [w, h] = [view.h * rp, view.h];
   const y = clamp(origin.y + origin.h / 2 - h / 2, 0, view.h - h);
-  return { x: fx === 0 ? edge - w : edge, y, w, h };
+  return { x: left ? edge - w : edge, y, w, h };
 }
 
 /** The largest box of `ratio` inside `r`, around its centre, as the crop strip reshapes a crop. */
