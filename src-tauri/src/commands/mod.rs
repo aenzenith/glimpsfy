@@ -134,7 +134,6 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         upload::upload_capture,
         upload::upload_file,
         upload::upload_cancel,
-        upload::upload_delete,
         upload::upload_set_secret,
         upload::upload_remove_secret,
         upload::upload_rename_pair,
@@ -250,7 +249,6 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         agents::agents_disconnect,
         agents::agents_log,
         agents::agents_clear_log,
-        agents::agents_command,
         // marking for an agent
         marks::marks_for,
         marks::marks_confirm,

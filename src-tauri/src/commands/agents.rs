@@ -264,12 +264,6 @@ pub async fn agents_clear_log(app: AppHandle) -> CommandResult<()> {
         .map_err(|e| CommandError::internal(e.to_string()))?
 }
 
-/// The line an agent's settings take to start the server.
-#[tauri::command]
-pub fn agents_command() -> String {
-    agents::command_line()
-}
-
 /// A request is answered from the card's window alone: a page that any other window loads
 /// (Settings, the editor) never approves anything.
 fn refuse_other_window(label: &str, what: &str) -> CommandResult<()> {

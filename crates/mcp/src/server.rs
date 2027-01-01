@@ -60,7 +60,7 @@ pub trait Host: Send + Sync + 'static {
     /// Takes now what `ask` would send, and the card's picture of it. A request whose area the
     /// user selects takes nothing yet.
     fn prepare(&self, connection: ConnectionId, ask: &Ask) -> Result<(Vec<Content>, Self::Card), ToolError>;
-    /// Keeps the card of request `id` before the gate shows it.
+    /// Keeps the card of request `id` until it ends, before the gate shows it when it is asked.
     fn offer(&self, id: RequestId, connection: ConnectionId, card: Self::Card);
     /// Lets the user select the area of an allowed request and takes what it asks there; the
     /// user's cancel denies it.
@@ -421,24 +421,30 @@ fn call<H: Host>(
     let id = match gate.admit(connection, ask.is_pick()) {
         Admission::Locked => return end(None, Outcome::Locked, &[]),
         Admission::QueueFull => return end(None, Outcome::QueueFull, &[]),
-        Admission::Granted => {
+        Admission::Granted(id) => {
             return match host.prepare(connection, ask) {
-                Ok((content, _)) => end(None, Outcome::Sent { granted: true, timed: true }, &content),
-                Err(error) => end(None, Outcome::Failed(error), &[]),
+                Ok((content, card)) => {
+                    host.offer(id, connection, card);
+                    end(Some(id), Outcome::Sent { granted: true, timed: true }, &content)
+                }
+                Err(error) => end(Some(id), Outcome::Failed(error), &[]),
             };
         }
         Admission::Always(id) => {
             assign(id);
             // Preparing comes first for a selection too: it finds a missing permission before the
             // overlay opens.
-            let content = match host.prepare(connection, ask) {
-                Ok(_) if ask.is_pick() => select(id),
-                Ok((content, _)) => Ok(content),
-                Err(error) => Err(error),
-            };
+            let content = host.prepare(connection, ask).and_then(|(content, card)| {
+                host.offer(id, connection, card);
+                if ask.is_pick() {
+                    select(id)
+                } else {
+                    Ok(content)
+                }
+            });
             return match content {
-                Ok(content) => end(None, Outcome::Sent { granted: true, timed: false }, &content),
-                Err(error) => failed(None, error),
+                Ok(content) => end(Some(id), Outcome::Sent { granted: true, timed: false }, &content),
+                Err(error) => failed(Some(id), error),
             };
         }
         Admission::Queued(id) => id,

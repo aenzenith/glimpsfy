@@ -272,10 +272,14 @@ pub fn deliver(app: &AppHandle, capture: CaptureId, display: DisplayId, frame: F
 
 /// Gives the request's card the picture of what was sent, for its toast and its history entry.
 fn picture(inner: &mut super::Inner, request: RequestId, set: &MarkSet) {
-    let connection = inner.picking.as_ref().filter(|p| p.request == request).map(|p| p.connection);
-    let last = connection.and_then(|id| inner.connections.get_mut(&id)).and_then(|c| c.last.as_mut());
-    for card in inner.cards.get_mut(&request).into_iter().chain(last) {
+    if let Some(card) = inner.cards.get_mut(&request) {
         show_on(card, set);
+    }
+    let connection = inner.picking.as_ref().filter(|p| p.request == request).map(|p| p.connection);
+    if let Some(connection) = connection.and_then(|id| inner.connections.get_mut(&id)) {
+        let mut card = host::Card::empty(AgentAskKind::Mark);
+        show_on(&mut card, set);
+        connection.marks = Some(card);
     }
 }
 
@@ -357,7 +361,7 @@ pub(super) fn collect(app: &AppHandle, connection: u64) -> Result<Vec<Content>, 
         if let (Some(set), Some(connection)) = (&set, inner.connections.get_mut(&connection)) {
             let mut card = host::Card::empty(AgentAskKind::Mark);
             show_on(&mut card, set);
-            connection.last = Some(card);
+            connection.marks = Some(card);
         }
         set
     };

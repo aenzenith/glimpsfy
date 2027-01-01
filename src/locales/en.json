@@ -631,6 +631,7 @@
   "upload.issue.queryInUrl": "The query of this address is saved in the settings file as plain text. Move any key or token to Parameters.",
   "upload.issue.staticLink": "This link never reads the server's answer, so every upload would get the same link. Add {json:…}, {regex:…}, {header:…} or {response}.",
   "upload.issue.headerName": "“{name}” is not a valid header name. A header name uses letters, digits and hyphens.",
+  "upload.issue.reservedHeader": "Glimpsfy sets “{name}” itself, so remove that header.",
   "upload.issue.testFileKept": "The test file {key} stayed in the bucket, because deleting it failed. Delete it in your storage console and check that the key may delete objects.",
   "upload.syntax.unbalanced": "A brace is missing. Every template call starts with { and ends with }.",
   "upload.syntax.responseOnly": "This call reads the server's answer, which does not exist yet while the request is sent. Use it only in the link, deletion link and error message.",

@@ -97,7 +97,7 @@ pub mod events {
     #[derive(Clone, Debug, PartialEq, Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct UploadDone {
-        /// The link, the deletion handle (`deletion`, for `upload_delete`), when it was uploaded
+        /// The link, the deletion handle (`deletion`), when it was uploaded
         /// and when the host deletes it on its own (`expiresAtMs`, `null` when it does not say).
         pub result: UploadResult,
         /// The history entry that now records the hosted copy: the one `upload_file` was given,
@@ -142,7 +142,7 @@ pub mod events {
 static UPLOADER: OnceLock<Result<Uploader, CommandError>> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
-/// Keeps the app handle for `upload_delete`, which the history calls without one.
+/// Keeps the app handle for the HTTP client's gate, which reads the app's switches without one.
 pub fn setup(app: &AppHandle) {
     let _ = APP.set(app.clone());
 }
@@ -384,7 +384,7 @@ pub(crate) fn upload_rendered_capture(
             keep_capture(app, &origin, Kept { width, height, scale }, &png, &file_name, Some(path))
         }
         // The upload reads the same file and will report the failure itself.
-        Err(_) => Source { path: Some(path), ..Source::default() },
+        Err(_) => Source { path: Some(path), staged: true, ..Source::default() },
     };
     start(app, &settings, pending, source)
 }
@@ -444,7 +444,7 @@ fn keep_capture(
         return Source { entry_id, path: Some(path), staged: false };
     }
     if let Some(path) = staged {
-        return Source { entry_id, path: Some(path), staged: false };
+        return Source { entry_id, path: Some(path), staged: true };
     }
     let path = stage_for_retry(app, png, file_name);
     Source { entry_id, staged: path.is_some(), path }
@@ -452,13 +452,26 @@ fn keep_capture(
 
 /// The cache folder for copies of uploads that exist nowhere else (the history is off).
 const RETRY_FOLDER: &str = "uploads";
-/// A staged copy older than this is deleted by the next one; the upload is long over.
+/// A staged copy older than this is deleted ([`sweep_retries`]); the upload is long over.
 const RETRY_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Writes `png` under its own name into a fresh folder in the cache, so Retry sends it under the
-/// same name. Folders older than a day are removed first.
-fn stage_for_retry(app: &AppHandle, png: &[u8], file_name: &str) -> Option<PathBuf> {
-    let root = crate::paths::cache_dir(app).ok()?.join(RETRY_FOLDER);
+fn retry_dir(app: &AppHandle) -> Option<PathBuf> {
+    crate::paths::cache_dir(app).ok().map(|dir| dir.join(RETRY_FOLDER))
+}
+
+/// Whether `path` is a file staged only for an upload: a copy for Retry, or a rendered image.
+fn is_retry(app: &AppHandle, path: &Path) -> bool {
+    let rendered = crate::commands::render::rendered_dir(app).ok();
+    [retry_dir(app), rendered].into_iter().flatten().any(|dir| path.starts_with(dir))
+}
+
+/// Deletes the staged copies and the rendered images older than a day, whose uploads failed and
+/// were not sent again. The `glimpsfy-send` thread calls it at start and every hour.
+pub(crate) fn sweep_retries(app: &AppHandle) {
+    if let Ok(rendered) = crate::commands::render::rendered_dir(app) {
+        crate::commands::render::prune(&rendered, RETRY_KEEP);
+    }
+    let Some(root) = retry_dir(app) else { return };
     if let Ok(entries) = std::fs::read_dir(&root) {
         for entry in entries.flatten() {
             let old = entry
@@ -472,6 +485,12 @@ fn stage_for_retry(app: &AppHandle, png: &[u8], file_name: &str) -> Option<PathB
             }
         }
     }
+}
+
+/// Writes `png` under its own name into a fresh folder in the cache, so Retry sends it under the
+/// same name.
+fn stage_for_retry(app: &AppHandle, png: &[u8], file_name: &str) -> Option<PathBuf> {
+    let root = retry_dir(app)?;
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let folder = root.join(format!("{nanos:x}"));
     std::fs::create_dir_all(&folder).ok()?;
@@ -509,8 +528,9 @@ pub async fn upload_file(
         let provider = chosen(provider_id, &settings)?;
         let (file_name, content_type) = file_type(&path)?;
         let path_for_retry = path.clone();
-        // A video made only for this upload is of no use once the host has it.
-        let staged = crate::recording::media::is_copy(&app, &path);
+        // A video made only for this upload, or the copy a Retry sends, is of no use once the host
+        // has it.
+        let staged = crate::recording::media::is_copy(&app, &path) || is_retry(&app, &path);
         let pending = begin(&app, &provider, UploadData::File(path), &file_name, content_type)?;
         start(&app, &settings, pending, Source { entry_id, path: Some(path_for_retry), staged })
     })
@@ -751,36 +771,6 @@ pub async fn upload_cancel(upload_id: UploadId) -> CommandResult<()> {
 }
 
 // ---------------------------------------------------------------------------- delete and test
-
-/// Deletes the hosted copy of a history entry. A host that deletes with a request (0x0.st, an S3
-/// bucket) deletes it here. A host that deletes on its own page (ImgBB, a custom uploader's
-/// deletion link) gets that page opened in the browser, and the call fails with `provider`,
-/// because the copy is gone only once the user confirms there; the entry keeps its link.
-#[tauri::command]
-pub async fn upload_delete(entry_id: EntryId) -> CommandResult<()> {
-    let app = APP.get().cloned().ok_or_else(|| CommandError::internal("the upload area is not set up yet"))?;
-    off_main(move || {
-        let entry = crate::commands::history::store(&app)?.get(&entry_id)?;
-        let hosted = entry.hosted.ok_or_else(|| CommandError::not_found("the entry has no hosted copy"))?;
-        let deletion = hosted
-            .deletion
-            .ok_or_else(|| CommandError::invalid(format!("{} gives no way to delete an upload", hosted.provider)))?;
-        match delete_hosted(&app, &hosted.provider, &deletion)? {
-            DeleteOutcome::Deleted => Ok(()),
-            DeleteOutcome::OpenPage { url } => {
-                crate::commands::windows::app_open_url(app.clone(), url)?;
-                Err(CommandError::new(
-                    ErrorCode::Provider,
-                    format!(
-                        "{} deletes an upload on its own page, which is open in the browser now; the entry keeps its link until it is deleted there",
-                        hosted.provider
-                    ),
-                ))
-            }
-        }
-    })
-    .await
-}
 
 /// Deletes a hosted copy from its host, for the history: `Deleted` once the host confirmed, or
 /// the page to open when the host deletes on its own page. Call it from a blocking thread.

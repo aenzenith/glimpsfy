@@ -631,6 +631,7 @@
   "upload.issue.queryInUrl": "Bu adresin sorgu kısmı ayar dosyasına düz metin olarak kaydedilir. Anahtar ya da jetonları Parametreler satırına taşı.",
   "upload.issue.staticLink": "Bu bağlantı sunucunun yanıtını hiç okumaz, bu yüzden her yükleme aynı bağlantıyı alır. {json:…}, {regex:…}, {header:…} ya da {response} ekle.",
   "upload.issue.headerName": "“{name}” geçerli bir üst bilgi adı değildir. Üst bilgi adı harf, rakam ve kısa çizgiden oluşur.",
+  "upload.issue.reservedHeader": "“{name}” üst bilgisini Glimpsfy kendisi ayarlar, bu yüzden o satırı kaldır.",
   "upload.issue.testFileKept": "Silme başarısız olduğu için {key} deneme dosyası kovada kaldı. Dosyayı depolama konsolundan sil ve anahtarın nesne silme izni olup olmadığını denetle.",
   "upload.syntax.unbalanced": "Bir küme ayracı eksiktir. Her şablon çağrısı { ile başlar ve } ile biter.",
   "upload.syntax.responseOnly": "Bu çağrı sunucunun yanıtını okur, ancak istek gönderilirken yanıt henüz yoktur. Çağrıyı yalnızca bağlantıda, silme bağlantısında ve hata iletisinde kullan.",

@@ -30,8 +30,13 @@ pub const SECRET_PAIR_FIELDS: [&str; 3] = ["parameters", "headers", "arguments"]
 /// The largest `.sxcu` file Glimpsfy reads.
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 
-/// Headers the HTTP client sets itself and a file may not.
+/// Headers the HTTP client sets itself, and neither a file nor the form may.
 const RESERVED_HEADERS: [&str; 5] = ["host", "content-length", "transfer-encoding", "connection", "content-type"];
+
+/// Whether `name` is a header the HTTP client sets itself.
+pub(crate) fn is_reserved_header(name: &str) -> bool {
+    RESERVED_HEADERS.iter().any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
 
 /// What a file gives the custom provider.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,7 +133,7 @@ pub fn read(text: &str) -> Result<Imported, SxcuError> {
                 if key.is_empty() {
                     continue;
                 }
-                if field == "headers" && RESERVED_HEADERS.contains(&key.to_ascii_lowercase().as_str()) {
+                if field == "headers" && is_reserved_header(&key) {
                     return Err(refuse("headers", "upload.sxcu.reservedHeader"));
                 }
                 let value = match value {

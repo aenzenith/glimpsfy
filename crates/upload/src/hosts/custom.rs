@@ -351,6 +351,10 @@ impl Provider for Custom {
                         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
                     if !valid {
                         issues.push(Issue::error(field, "upload.issue.headerName").with("name", name));
+                    } else if sxcu::is_reserved_header(&name) {
+                        // Sent beside Glimpsfy's own, it would break the request (a form's
+                        // `Content-Type` carries the boundary).
+                        issues.push(Issue::error(field, "upload.issue.reservedHeader").with("name", name));
                     }
                 }
             }

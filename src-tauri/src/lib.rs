@@ -151,7 +151,7 @@ pub fn run() {
             // The history opens its database on its own thread.
             commands::history::setup(&handle);
             send::setup(&handle);
-            // Uploads keep the handle for deletions the history asks for.
+            // Uploads keep the handle for the switches their HTTP client asks about.
             commands::upload::setup(&handle);
             // Screen recording: the recorder, its windows and the trim window's library.
             recording::setup(&handle);

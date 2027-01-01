@@ -582,7 +582,7 @@ pub async fn send_rendered(app: AppHandle, request: Request<'_>) -> CommandResul
 
 /// Writes a rendered image to a PNG in the app's cache and returns its path, for the commands
 /// that take a file: `pin_open` with a `file` source, `upload_file`. A capture stays open. The
-/// files are deleted an hour later, by a later call.
+/// files are deleted a day later (`upload::sweep_retries`).
 #[tauri::command]
 pub async fn output_stage_rendered(app: AppHandle, request: Request<'_>) -> CommandResult<String> {
     let (header, pixels) = read_rendered(&request)?;
@@ -627,6 +627,11 @@ pub async fn upload_capture_rendered(app: AppHandle, request: Request<'_>) -> Co
     }
 }
 
+/// The folder of the rendered images that are staged for an upload or a pin.
+pub(crate) fn rendered_dir(app: &AppHandle) -> CommandResult<PathBuf> {
+    Ok(crate::paths::cache_dir(app).map_err(|e| CommandError::internal(e.to_string()))?.join("rendered"))
+}
+
 /// Encodes a rendered image as a new PNG in `<cache>/rendered/`, named by the template of
 /// Settings › Output. `for_upload` gives it the pixels an upload of a capture has: scaled to 1×
 /// when the settings say so, and beautified. A pin shows the drawing as it is.
@@ -639,8 +644,7 @@ fn stage(app: &AppHandle, header: RenderHeader, pixels: Vec<u8>, for_upload: boo
     } else {
         ready.frame
     };
-    let folder = crate::paths::cache_dir(app).map_err(|e| CommandError::internal(e.to_string()))?.join("rendered");
-    prune(&folder, std::time::Duration::from_secs(3600));
+    let folder = rendered_dir(app)?;
     let png = frame.encode_png(PngEffort::Fast)?;
     let (date, time) = crate::output::Naming::clock(chrono::Local::now());
     let naming = crate::output::Naming {

@@ -52,19 +52,35 @@ pub fn append(app: &AppHandle, entry: &AgentLogEntry) {
     let _ = app.emit(events::LOG_CHANGED, ());
 }
 
-/// The last 7 days, newest first. The lines that are older leave the file here.
+/// Takes the lines older than 7 days out of the file and gives the others, oldest first. The
+/// caller holds [`FILE`].
+fn prune(path: &PathBuf) -> std::io::Result<Vec<AgentLogEntry>> {
+    let all = std::fs::read_to_string(path).map(|t| t.lines().count()).unwrap_or(0);
+    let kept = lines(path, super::now_ms() - KEEP_MS);
+    if kept.len() < all {
+        let body: String = kept.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
+        crate::settings::write_atomically(path, body.as_bytes())?;
+    }
+    Ok(kept)
+}
+
+/// Prunes the log although nobody opens Settings › Agents. The `glimpsfy-send` thread calls it at
+/// start and every hour.
+pub fn sweep(app: &AppHandle) {
+    let Some(path) = path(app) else { return };
+    let _held = FILE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Err(error) = prune(&path) {
+        crate::trace::log(format!("[glimpsfy] agents: the log was not pruned: {error}"));
+    }
+}
+
+/// The last 7 days, newest first.
 pub fn read(app: &AppHandle) -> CommandResult<Vec<AgentLogEntry>> {
     let Some(path) = path(app) else {
         return Ok(Vec::new());
     };
     let _held = FILE.lock().unwrap_or_else(|p| p.into_inner());
-    let since = super::now_ms() - KEEP_MS;
-    let all = std::fs::read_to_string(&path).map(|t| t.lines().count()).unwrap_or(0);
-    let mut kept = lines(&path, since);
-    if kept.len() < all {
-        let body: String = kept.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
-        crate::settings::write_atomically(&path, body.as_bytes()).map_err(CommandError::from)?;
-    }
+    let mut kept = prune(&path).map_err(CommandError::from)?;
     kept.reverse();
     kept.truncate(SHOWN);
     Ok(kept)

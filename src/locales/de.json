@@ -631,6 +631,7 @@
   "upload.issue.queryInUrl": "Der Query-Teil dieser Adresse wird als Klartext in der Einstellungsdatei gespeichert. Verschiebe Schlüssel und Tokens in die Parameter.",
   "upload.issue.staticLink": "Dieser Link liest nie die Antwort des Servers, deshalb bekäme jeder Upload denselben Link. Füge {json:…}, {regex:…}, {header:…} oder {response} hinzu.",
   "upload.issue.headerName": "„{name}“ ist kein gültiger Header-Name. Ein Header-Name besteht aus Buchstaben, Ziffern und Bindestrichen.",
+  "upload.issue.reservedHeader": "Glimpsfy setzt „{name}“ selbst, entferne diesen Header also.",
   "upload.issue.testFileKept": "Die Testdatei {key} ist im Bucket geblieben, weil das Löschen fehlgeschlagen ist. Lösche sie in deiner Storage-Konsole und prüfe, ob der Schlüssel Objekte löschen darf.",
   "upload.syntax.unbalanced": "Eine Klammer fehlt. Jeder Vorlagenaufruf beginnt mit { und endet mit }.",
   "upload.syntax.responseOnly": "Dieser Aufruf liest die Antwort des Servers, die es beim Senden der Anfrage noch nicht gibt. Verwende ihn nur im Link, im Löschlink und in der Fehlermeldung.",

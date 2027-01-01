@@ -69,9 +69,9 @@ struct Connection {
     connected: bool,
     /// When its requests came, in milliseconds since the Unix epoch (today's only).
     requests: Vec<i64>,
-    /// The card of its last prepared request, for the toast and the log line of a capture a
-    /// timed permission sends without a card.
-    last: Option<Card>,
+    /// The card of the marks that went to it last, for the toast of `get_marks` and for marks
+    /// that find nobody at the other end.
+    marks: Option<Card>,
 }
 
 /// The selection an allowed request waits for.
@@ -495,7 +495,7 @@ fn command_line_request(
     let card = Card { action: Some(action), ..Card::empty(kind) };
     let outcome = match state.gate.admit_once(COMMAND_LINE) {
         // `admit_once` never grants; nothing runs without the card.
-        Admission::Granted | Admission::Always(_) => AgentOutcome::Failed,
+        Admission::Granted(_) | Admission::Always(_) => AgentOutcome::Failed,
         Admission::Locked => AgentOutcome::Locked,
         Admission::QueueFull => AgentOutcome::QueueFull,
         Admission::Queued(id) => {

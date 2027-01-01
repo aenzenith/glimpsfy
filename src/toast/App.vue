@@ -28,7 +28,7 @@ import TipWrap from "../components/TipWrap.vue";
 import { Window } from "@tauri-apps/api/window";
 
 import { agents_state, onAgentsQueueChanged, type AgentQueue } from "../lib/api/agents";
-import { on, onWindow } from "../lib/api/core";
+import { ApiError, on, onWindow, type ErrorCode } from "../lib/api/core";
 import { history_get, thumbUrl } from "../lib/api/history";
 import { output_open_failed, output_reveal } from "../lib/api/output";
 import { permissions_open_settings } from "../lib/api/permissions";
@@ -1105,12 +1105,36 @@ function openUploadSettings(item: Item): void {
 /** A retry is possible when the core said which file failed and the failure can pass. */
 const canRetry = (upload: Upload) => !!upload.failed?.path && !FINAL.has(upload.failed.kind);
 
+/** The upload's sentence for each reason the core refuses to start one. */
+const REFUSALS: Partial<Record<ErrorCode, string>> = {
+  not_confirmed: "notConfirmed",
+  invalid_argument: "invalidConfig",
+  secret_in_link: "secretInLink",
+  keychain: "keychain",
+  uploads_off: "uploadsOff",
+  offline: "offline",
+  not_found: "io",
+  io: "io",
+};
+const retrying = new Set<string>();
+
 function retry(item: Item): void {
   const failed = item.upload!.failed;
-  if (!failed?.path) return;
-  dismiss(item.key);
-  // The new upload's events bring its own toast.
-  upload_file(failed.path, failed.provider, failed.entryId ?? null).catch((error) => console.warn("upload_file", error));
+  if (!failed?.path || retrying.has(item.key)) return;
+  retrying.add(item.key);
+  // The new upload's events bring its own toast. A refusal has no events, so this one stays and
+  // says why.
+  upload_file(failed.path, failed.provider, failed.entryId ?? null)
+    .then(() => dismiss(item.key))
+    .catch((error) => {
+      console.warn("upload_file", error);
+      const code = error instanceof ApiError ? error.code : "internal";
+      // The proxy of the list, so the new sentence shows.
+      const shown = items.value.find((i) => i.key === item.key)?.upload;
+      if (shown) shown.failed = { ...failed, kind: (REFUSALS[code] ?? "other") as UploadFailed["kind"], status: null, error: { code, message: String(error) } };
+      void fit();
+    })
+    .finally(() => retrying.delete(item.key));
 }
 
 function cancel(upload: Upload): void {

@@ -100,8 +100,9 @@ impl Decision {
 /// What the gate says to a new request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
-    /// The connection's timed permission covers it: it goes without a card.
-    Granted,
+    /// The connection's timed permission covers it: it goes without a card. The number is the
+    /// request's own.
+    Granted(RequestId),
     /// The permanent permission covers it: it goes without a card. The number is the request's own,
     /// which a selection the user is asked for is known by.
     Always(RequestId),
@@ -319,7 +320,9 @@ impl Gate {
                 if let Some(grant) = state.grants.get_mut(&connection) {
                     if grant.uses.len() < GRANT_RATE {
                         grant.uses.push_back(now);
-                        return (Admission::Granted, false);
+                        let id = state.next;
+                        state.next += 1;
+                        return (Admission::Granted(id), false);
                     }
                 }
             }
@@ -766,7 +769,7 @@ mod tests {
         let (gate, clock) = gate();
         let id = shown(&gate, &clock, 1);
         assert_eq!(gate.answer(id, Answer::AllowTimed, click(&clock)), Ok(Decision::AllowTimed));
-        assert_eq!(gate.admit(1, false), Admission::Granted);
+        assert!(matches!(gate.admit(1, false), Admission::Granted(_)));
         // A second connection whose agent says the same name is a different connection.
         assert!(matches!(gate.admit(2, false), Admission::Queued(_)));
     }
@@ -778,11 +781,11 @@ mod tests {
         gate.answer(id, Answer::AllowTimed, click(&clock)).unwrap();
         assert!(matches!(gate.admit(1, true), Admission::Queued(_)), "a selection is always asked");
         for _ in 1..GRANT_RATE {
-            assert_eq!(gate.admit(1, false), Admission::Granted);
+            assert!(matches!(gate.admit(1, false), Admission::Granted(_)));
         }
         assert!(matches!(gate.admit(1, false), Admission::Queued(_)), "the 13th in a minute is asked");
         clock.advance(RATE_WINDOW);
-        assert_eq!(gate.admit(1, false), Admission::Granted);
+        assert!(matches!(gate.admit(1, false), Admission::Granted(_)));
     }
 
     #[test]

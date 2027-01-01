@@ -631,6 +631,7 @@
   "upload.issue.queryInUrl": "La consulta de esta dirección se guarda como texto sin cifrar en el archivo de ajustes. Pasa las claves y los tokens a Parámetros.",
   "upload.issue.staticLink": "Este enlace nunca lee la respuesta del servidor, así que cada subida recibiría el mismo enlace. Añade {json:…}, {regex:…}, {header:…} o {response}.",
   "upload.issue.headerName": "«{name}» no es un nombre de encabezado válido. Un nombre de encabezado usa letras, dígitos y guiones.",
+  "upload.issue.reservedHeader": "Glimpsfy establece «{name}» por sí mismo, así que quita ese encabezado.",
   "upload.issue.testFileKept": "El archivo de prueba {key} quedó en el bucket, porque falló al eliminarlo. Elimínalo en la consola de tu almacenamiento y comprueba que la clave puede eliminar objetos.",
   "upload.syntax.unbalanced": "Falta una llave. Cada llamada de plantilla empieza con { y termina con }.",
   "upload.syntax.responseOnly": "Esta llamada lee la respuesta del servidor, que aún no existe mientras se envía la solicitud. Úsala solo en el enlace, el enlace de eliminación y el mensaje de error.",

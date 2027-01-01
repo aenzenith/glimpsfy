@@ -265,7 +265,7 @@ impl Host for AppHost {
         ))
     }
 
-    fn prepare(&self, connection: ConnectionId, ask: &Ask) -> Result<(Vec<Content>, Card), ToolError> {
+    fn prepare(&self, _: ConnectionId, ask: &Ask) -> Result<(Vec<Content>, Card), ToolError> {
         let backend = self.app.state::<AppState>().backend.clone();
         if !matches!(backend.permission(), PermissionState::Granted | PermissionState::NotRequired) {
             return Err(ToolError::PermissionMissing);
@@ -304,10 +304,6 @@ impl Host for AppHost {
                 _ => Vec::new(),
             }
         };
-        let state = agents(&self.app);
-        if let Some(c) = state.locked().connections.get_mut(&connection) {
-            c.last = Some(card.clone());
-        }
         Ok((content, card))
     }
 
@@ -341,7 +337,7 @@ impl Host for AppHost {
             let connection = inner.connections.get(&connection);
             (
                 connection.and_then(|c| c.agent.clone()),
-                connection.and_then(|c| c.last.as_ref()).and_then(|c| c.thumbnail.clone()),
+                connection.and_then(|c| c.marks.as_ref()).and_then(|c| c.thumbnail.clone()),
             )
         };
         set.thumbnail = picture;
@@ -365,12 +361,16 @@ impl Host for AppHost {
             let card = id.and_then(|id| inner.cards.remove(&id));
             let connection = inner.connections.get_mut(&connection);
             let agent = connection.as_ref().and_then(|c| c.agent.clone());
-            let last = connection.as_ref().and_then(|c| c.last.clone());
+            // `get_marks` has no request of its own; its card is that of the marks it took.
+            let marks = connection
+                .as_ref()
+                .filter(|_| *ask == Ask::Marks && matches!(outcome, Outcome::Sent { .. }))
+                .and_then(|c| c.marks.clone());
             if let Some(c) = connection {
                 c.requests.retain(|at| *at >= midnight);
                 c.requests.push(now);
             }
-            (card.or(last), agent)
+            (card.or(marks), agent)
         };
         let outcome_name = match outcome {
             // Whatever permission let the request through, the user sent the marks by hand.

@@ -157,8 +157,6 @@ export const agents_disconnect = (connection: number) => call<boolean>("agents_d
 /** The log of the last 7 days, newest first. */
 export const agents_log = () => call<AgentLogEntry[]>("agents_log");
 export const agents_clear_log = () => call<void>("agents_clear_log");
-/** The line an agent's settings take to start the server. */
-export const agents_command = () => call<string>("agents_command");
 
 export const onAgentsQueueChanged = (handler: (queue: AgentQueue) => void) => on<AgentQueue>(AGENTS_QUEUE_CHANGED, handler);
 export const onAgentsChanged = (handler: (state: AgentsState) => void) => on<AgentsState>(AGENTS_CHANGED, handler);

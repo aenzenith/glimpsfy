@@ -312,13 +312,6 @@ export function upload_cancel(uploadId: UploadId): Promise<void> {
   return call("upload_cancel", { uploadId });
 }
 
-/** Deletes the hosted copy of a history entry. A host with a deletion page gets the page opened
- * in the browser, and the call fails with `provider`, because the copy is gone only once the
- * user confirms there. */
-export function upload_delete(entryId: EntryId): Promise<void> {
-  return call("upload_delete", { entryId });
-}
-
 /** Sends a request to the host, so it needs the confirmation like an upload. */
 export function upload_test(providerId: ProviderId): Promise<ProviderTestResult> {
   return call("upload_test", { providerId });
