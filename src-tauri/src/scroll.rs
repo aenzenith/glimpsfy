@@ -144,6 +144,8 @@ struct State {
     stitcher: Option<Stitcher>,
     auto: bool,
     ended: bool,
+    /// The stream ended by itself, so nothing more comes in.
+    stopped: bool,
     /// The preview's BMP and its version, which a new preview raises.
     preview: Option<Arc<Vec<u8>>>,
     version: u64,
@@ -182,6 +184,16 @@ impl StreamSink for Sink {
         if let Some(error) = error {
             trace::log(format!("[glimpsfy] scrolling capture's stream ended: {error}"));
         }
+        if self.0.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        // The rows so far stay, and the overlay says that no more come. Automatic scrolling would
+        // take the silence for the page's end.
+        let mut state = lock(&self.0.state);
+        state.stopped = true;
+        state.auto = false;
+        state.step = None;
+        state.dirty = true;
     }
 }
 
@@ -228,6 +240,7 @@ pub fn start(app: &AppHandle, selection: Selection) -> CommandResult<ScrollProgr
             stitcher: None,
             auto: false,
             ended: false,
+            stopped: false,
             preview: None,
             version: 0,
             dirty: false,
@@ -271,7 +284,7 @@ pub fn start(app: &AppHandle, selection: Selection) -> CommandResult<ScrollProgr
             return Err(CommandError::internal(error.to_string()));
         }
     };
-    let progress = progress_of(&shared, &lock(&shared.state));
+    let ours = shared.clone();
     let started = Active {
         capture_id: session.id,
         display: entry.display.id,
@@ -302,6 +315,9 @@ pub fn start(app: &AppHandle, selection: Selection) -> CommandResult<ScrollProgr
         "[glimpsfy] capture #{}: scrolling capture of {:.0}×{:.0} pt started",
         session.id.0, rect.width, rect.height
     ));
+    // Read last: the overlay takes no `capture://scroll` before this answer, so what happened
+    // since the stream started has to be in it.
+    let progress = progress_of(&ours, &lock(&ours.state));
     Ok(progress)
 }
 
@@ -315,7 +331,7 @@ pub fn set_auto(app: &AppHandle, on: bool) -> CommandResult<ScrollProgress> {
         return Err(CommandError::not_found("a window under the selection"));
     }
     let mut state = lock(&shared.state);
-    state.auto = on;
+    state.auto = on && !state.stopped;
     state.ended = false;
     state.step = None;
     state.still_steps = 0;
@@ -583,6 +599,7 @@ fn progress_of(shared: &Shared, state: &State) -> ScrollProgress {
         auto: state.auto,
         auto_allowed: auto_allowed() && shared.target.is_some(),
         ended: state.ended,
+        stopped: state.stopped,
         preview_url: state.preview.is_some().then(|| frames::scroll_url(shared.display, &shared.token, state.version)),
     }
 }

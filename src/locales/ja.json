@@ -87,6 +87,7 @@
   "scroll.limit": "上限まで残り {n} px です",
   "scroll.still": "選択範囲では何も動いていません",
   "scroll.ended": "ページの終わりに達しました。自動スクロールは止まり、結果は「完了」を待っています",
+  "scroll.stopped": "キャプチャが自動的に止まりました。「完了」を押すと、ここまでの結果が残ります",
   "scroll.autoButton": "自動",
   "scroll.stopButton": "停止",
   "scroll.done": "完了",

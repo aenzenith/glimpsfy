@@ -67,6 +67,7 @@ tauri-plugin-clipboard-manager = "2.4.1"
 tauri-plugin-single-instance = "2.5.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 # What the shell asks the X server itself (`desktop/linux.rs`): the pointer, the keys, the focus,
 # window ids, the tray's XEmbed selection, the clicks and keys a recording shows, and the shape
 # of a panel without a compositor; the release the capture crate uses.

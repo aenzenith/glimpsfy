@@ -87,6 +87,7 @@
   "scroll.limit": "Sınıra {n} px kaldı",
   "scroll.still": "Seçimde hiçbir şey kaymadı",
   "scroll.ended": "Sayfanın sonuna gelindi; otomatik kaydırma durdu ve sonuç Bitti’ye basmanı bekliyor",
+  "scroll.stopped": "Yakalama kendiliğinden durdu; Bitti şimdiye kadarki sonucu korur",
   "scroll.autoButton": "Otomatik",
   "scroll.stopButton": "Durdur",
   "scroll.done": "Bitti",

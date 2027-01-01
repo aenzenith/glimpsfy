@@ -87,6 +87,7 @@
   "scroll.limit": "距上限还剩 {n} px",
   "scroll.still": "选区内没有任何移动",
   "scroll.ended": "已到页面底部；自动滚动已停止，结果正等你按“完成”",
+  "scroll.stopped": "捕捉已自行停止；按“完成”会保留目前的结果",
   "scroll.autoButton": "自动",
   "scroll.stopButton": "停止",
   "scroll.done": "完成",

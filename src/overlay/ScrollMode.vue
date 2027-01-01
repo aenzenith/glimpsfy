@@ -103,6 +103,7 @@ const second = computed(() => {
 const status = computed<{ text: string; meta: string; warn: boolean }>(() => {
   const p = props.progress;
   const height = p ? px(p.height) : px(0);
+  if (p?.stopped) return { text: t("scroll.stopped"), meta: "", warn: true };
   if (props.outside) return { text: t("scroll.still"), meta: "", warn: true };
   if (p?.gap) return { text: t(p.gap === "above" ? "scroll.gap.above" : "scroll.gap.below"), meta: "", warn: true };
   if (p && near.value) return { text: t("scroll.limit", { n: number(Math.max(0, p.limit - p.height)) }), meta: "", warn: true };

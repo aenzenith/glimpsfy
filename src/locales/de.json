@@ -87,6 +87,7 @@
   "scroll.limit": "Bis zur Grenze bleiben {n} px",
   "scroll.still": "In der Auswahl hat sich nichts bewegt",
   "scroll.ended": "Das Seitenende ist erreicht; das automatische Scrollen hat angehalten, und das Ergebnis wartet auf Fertig",
+  "scroll.stopped": "Die Aufnahme hat von selbst angehalten; Fertig behält das bisherige Ergebnis",
   "scroll.autoButton": "Automatisch",
   "scroll.stopButton": "Stopp",
   "scroll.done": "Fertig",

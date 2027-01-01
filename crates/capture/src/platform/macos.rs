@@ -266,6 +266,46 @@ impl MacBackend {
         .ok_or(CaptureError::WindowNotFound(id))
     }
 
+    /// [`MacBackend::window_for`], with the window as it stands now: the content is a snapshot, and
+    /// a window resized or moved to another display since would be captured at its old size, scale
+    /// and colours. A move alone keeps the cached window, since fetching the content is slow. A
+    /// window that closed is `WindowNotFound`.
+    fn current_window(
+        &self,
+        id: WindowId,
+        displays: &[Display],
+        deadline: Deadline,
+        fetched: &mut Option<Duration>,
+    ) -> Result<Shared<Retained<SCWindow>>> {
+        let listed = self.window_for(id, deadline, fetched)?;
+        if fetched.is_some() {
+            return Ok(listed);
+        }
+        let then = listed_bounds(&listed.0);
+        let stands = super::macos_live::presence(id);
+        let unchanged = stands.as_ref().is_some_and(|window| {
+            let now = window.bounds;
+            (now.width - then.width).abs() < 0.5
+                && (now.height - then.height).abs() < 0.5
+                && display_of(displays, &now).map(|d| d.id) == display_of(displays, &then).map(|d| d.id)
+        });
+        if unchanged {
+            return Ok(listed);
+        }
+        let started = Instant::now();
+        let fresh = self.refresh(deadline);
+        *fetched = Some(started.elapsed());
+        let Shared(content) = fresh?;
+        let window = unsafe { content.content.windows() }.iter().find(|w| unsafe { w.windowID() } == id.0);
+        match window {
+            Some(window) => Ok(Shared(window)),
+            // The content lists the windows on screen alone. A minimised window, or one on another
+            // Space, is still open, and the cached window still reaches it.
+            None if stands.is_some() => Ok(listed),
+            None => Err(CaptureError::WindowNotFound(id)),
+        }
+    }
+
     /// Bundle ids by process, from the cached content only (never a fetch, so the window list
     /// stays fast); empty until the content is cached.
     fn bundle_ids(&self) -> HashMap<i32, String> {
@@ -453,16 +493,10 @@ impl MacBackend {
         if !CGPreflightScreenCaptureAccess() {
             return Err(CaptureError::PermissionDenied);
         }
-        let Shared(sc_window) = self.window_for(window, deadline, &mut report.content)?;
         let described = self.displays()?;
-        let bounds = unsafe { sc_window.frame() };
-        let bounds = LogicalRect::new(bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
+        let Shared(sc_window) = self.current_window(window, &described, deadline, &mut report.content)?;
         // The window's colour space and scale are those of the display that shows most of it.
-        let display = described
-            .iter()
-            .filter_map(|d| d.frame.intersection(&bounds).map(|common| (d, common.width * common.height)))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(d, _)| d)
+        let display = display_of(&described, &listed_bounds(&sc_window))
             .or(described.first())
             .ok_or(CaptureError::WindowNotFound(window))?;
         report.frames.push((display.id, None));
@@ -523,6 +557,21 @@ impl MacBackend {
         let fill = if options.opaque_body { window_fill(display.color_space) } else { None };
         Ok(finish_window(frame, BodyHint { size: body, radius: None, fill }, options))
     }
+}
+
+/// Where `window` stood when its content was fetched.
+fn listed_bounds(window: &SCWindow) -> LogicalRect {
+    let frame = unsafe { window.frame() };
+    LogicalRect::new(frame.origin.x, frame.origin.y, frame.size.width, frame.size.height)
+}
+
+/// The display that shows most of `bounds`.
+fn display_of<'a>(displays: &'a [Display], bounds: &LogicalRect) -> Option<&'a Display> {
+    displays
+        .iter()
+        .filter_map(|d| d.frame.intersection(bounds).map(|common| (d, common.width * common.height)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(d, _)| d)
 }
 
 impl Default for MacBackend {

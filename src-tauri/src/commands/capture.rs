@@ -298,6 +298,8 @@ pub struct ScrollProgress {
     pub auto_allowed: bool,
     /// Automatic scrolling stopped by itself, since the page no longer moved: its end.
     pub ended: bool,
+    /// The system ended the stream: the result so far stays, and nothing more is added to it.
+    pub stopped: bool,
     /// The strip's preview of the result (`frames.rs`), once there is one.
     pub preview_url: Option<String>,
 }

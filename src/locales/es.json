@@ -87,6 +87,7 @@
   "scroll.limit": "Quedan {n} px hasta el límite",
   "scroll.still": "Nada se movió en la selección",
   "scroll.ended": "Se llegó al final de la página; el desplazamiento automático se detuvo y el resultado espera a que pulses Listo",
+  "scroll.stopped": "La captura se detuvo sola; Listo conserva el resultado obtenido hasta ahora",
   "scroll.autoButton": "Automático",
   "scroll.stopButton": "Detener",
   "scroll.done": "Listo",

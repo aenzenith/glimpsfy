@@ -87,6 +87,7 @@
   "scroll.limit": "{n} px are left before the limit",
   "scroll.still": "Nothing moved in the selection",
   "scroll.ended": "The page ended; automatic scrolling stopped, and the result waits for Done",
+  "scroll.stopped": "Capturing stopped by itself; Done keeps the result so far",
   "scroll.autoButton": "Auto",
   "scroll.stopButton": "Stop",
   "scroll.done": "Done",

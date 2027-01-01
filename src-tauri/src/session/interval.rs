@@ -48,6 +48,10 @@ use crate::{capture_log, dev, events, i18n, output, trace, tray, windows, AppSta
 
 /// How long a tick waits for its frame before the frame counts as skipped.
 const FRAME_WAIT: Duration = Duration::from_secs(1);
+/// A tick this late (or a whole interval late, when that is less) fell into the computer's sleep:
+/// awake, a tick is held up for [`FRAME_WAIT`] at most. Taking it now would give it a time it does
+/// not show.
+const SLEPT_AFTER: Duration = Duration::from_secs(5);
 /// Skipped frames in a row that stop the series.
 const STALL_AFTER: u32 = 5;
 /// Frames waiting to be written at most; a tick that finds more counts as skipped, so a slow
@@ -397,7 +401,7 @@ impl Series {
         let interval = Duration::from_secs(self.plan.every_seconds.max(1) as u64);
         let total = self.plan.frame_limit();
         // An area's overlay is still fading out at the first tick otherwise.
-        let start = Instant::now()
+        let start = since_boot()
             + if matches!(self.target, Target::Area { .. }) { Duration::from_millis(250) } else { Duration::ZERO };
         let start_ms = self.started_at_ms + if matches!(self.target, Target::Area { .. }) { 250 } else { 0 };
 
@@ -457,22 +461,39 @@ impl Series {
             if !wait_until(due, &self.stop) {
                 break;
             }
-            let skip = |reason: &str, counts: bool, in_a_row: &mut u32| {
+            // The ticks the computer slept through: nothing could have taken them. A long sleep holds
+            // thousands of them, so they pass as one step.
+            let now = since_boot();
+            let slept = (index..total)
+                .take_while(|k| now.saturating_sub(start + interval * *k) > interval.min(SLEPT_AFTER))
+                .count() as u32;
+            if slept > 0 {
+                let time = |k: u32| start_ms + (interval * k).as_millis() as i64;
+                let what = format!("Interval frames {} to {}", index + 1, index + slept);
+                capture_log::skipped(&app, &what, "the computer was asleep");
+                for k in index..index + slept {
+                    let _ = jobs.send(Job::Skipped { index: k, due_ms: time(k) });
+                }
+                index += slept;
+                update(&app, self.generation, |s| {
+                    s.skipped += slept;
+                    s.last_skipped_at_ms = Some(time(index - 1));
+                    s.taken = index;
+                    s.next_at_ms = (index < total).then(|| time(index));
+                });
+                continue;
+            }
+            let skip = |reason: &str, in_a_row: &mut u32| {
                 capture_log::skipped(&app, &format!("Interval frame {}", index + 1), reason);
                 let _ = jobs.send(Job::Skipped { index, due_ms });
-                if counts {
-                    *in_a_row += 1;
-                }
+                *in_a_row += 1;
                 update(&app, self.generation, |s| {
                     s.skipped += 1;
                     s.last_skipped_at_ms = Some(due_ms);
                 });
             };
-            if Instant::now().saturating_duration_since(due) > interval {
-                // The computer slept through this tick: nothing could have taken it.
-                skip("the computer was asleep", false, &mut in_a_row);
-            } else if busy.load(Ordering::SeqCst) {
-                skip("the previous frame's request is still running", true, &mut in_a_row);
+            if busy.load(Ordering::SeqCst) {
+                skip("the previous frame's request is still running", &mut in_a_row);
             } else {
                 busy.store(true, Ordering::SeqCst);
                 let _ = requests.send(index);
@@ -486,13 +507,13 @@ impl Series {
                     }
                 };
                 match answer {
-                    None => skip(&format!("no frame within {} ms", FRAME_WAIT.as_millis()), true, &mut in_a_row),
+                    None => skip(&format!("no frame within {} ms", FRAME_WAIT.as_millis()), &mut in_a_row),
                     Some(Ok(frame)) if queued.load(Ordering::SeqCst) < QUEUE => {
                         queued.fetch_add(1, Ordering::SeqCst);
                         let _ = jobs.send(Job::Frame { index, due_ms, frame });
                         in_a_row = 0;
                     }
-                    Some(Ok(_)) => skip("the disk is still writing the frames before", true, &mut in_a_row),
+                    Some(Ok(_)) => skip("the disk is still writing the frames before", &mut in_a_row),
                     Some(Err(CaptureError::PermissionDenied)) => {
                         stopped = Some(SeriesStop::Permission);
                         break;
@@ -501,7 +522,7 @@ impl Series {
                         stopped = Some(SeriesStop::WindowGone);
                         break;
                     }
-                    Some(Err(error)) => skip(&error.to_string(), true, &mut in_a_row),
+                    Some(Err(error)) => skip(&error.to_string(), &mut in_a_row),
                 }
             }
             index += 1;
@@ -569,13 +590,36 @@ impl Series {
     }
 }
 
-/// Waits until `due`, or until the series is stopped (answers `false`).
-fn wait_until(due: Instant, stop: &AtomicBool) -> bool {
+/// The time since the computer started, its sleep included. `Instant` stands still while a Mac or
+/// a Linux machine sleeps, so a schedule on it would run late by the whole sleep; the wall clock
+/// counts the sleep, but also jumps when it is set.
+fn since_boot() -> Duration {
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "linux")]
+        const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+        #[cfg(not(target_os = "linux"))]
+        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the call only writes the time into `now`.
+        unsafe { libc::clock_gettime(CLOCK, &mut now) };
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows' `Instant` counts the sleep.
+        static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        FIRST.get_or_init(Instant::now).elapsed()
+    }
+}
+
+/// Waits until `due` ([`since_boot`]), or until the series is stopped (answers `false`).
+fn wait_until(due: Duration, stop: &AtomicBool) -> bool {
     loop {
         if stop.load(Ordering::SeqCst) {
             return false;
         }
-        let left = due.saturating_duration_since(Instant::now());
+        let left = due.saturating_sub(since_boot());
         if left.is_zero() {
             return true;
         }

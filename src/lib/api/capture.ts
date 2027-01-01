@@ -324,6 +324,8 @@ export type ScrollProgress = {
   autoAllowed: boolean;
   /** Automatic scrolling stopped by itself at the page's end. */
   ended: boolean;
+  /** The system ended the stream: the result so far stays, and nothing more is added to it. */
+  stopped: boolean;
   /** The strip's preview of the result, once there is one (`glimpsfy-frame://scroll/…`). */
   previewUrl: string | null;
 };
